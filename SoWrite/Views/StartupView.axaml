@@ -1,0 +1,119 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:SoWrite.ViewModels"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d" d:DesignWidth="1100" d:DesignHeight="700"
+             x:Class="SoWrite.Views.StartupView"
+             x:DataType="vm:StartupViewModel">
+
+    <!-- The one screen that takes a gradient or an image behind it. The folder
+         cards below keep their solid AppSurface fill, so a folder title stays
+         legible whatever this is set to; the wordmark and the empty-state text
+         are the only things that sit directly on it. -->
+    <Grid RowDefinitions="Auto,*,Auto" Margin="0"
+          Background="{DynamicResource AppStartupBackground}"
+          RenderOptions.BitmapInterpolationMode="HighQuality">
+        <!-- Header -->
+        <StackPanel Grid.Row="0" Margin="40,36,40,20" Spacing="18">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+                <!-- The 128px source is scaled down rather than the 32px one used
+                     straight: it stays crisp on a HiDPI screen, where this box is
+                     painted at twice these logical pixels. Sized to the wordmark
+                     beside it — the harness measures both and fails if they drift
+                     apart, since "about the height of the text" is the whole point. -->
+                <Image Source="/Assets/sowrite-icon-128.png"
+                       Width="32" Height="32"
+                       VerticalAlignment="Center"
+                       RenderOptions.BitmapInterpolationMode="HighQuality" />
+                <TextBlock Name="Wordmark" Text="SoWrite" Classes="h1" VerticalAlignment="Center" />
+            </StackPanel>
+
+            <StackPanel Orientation="Horizontal" Spacing="10">
+                <Button Content="New folder" Classes="primary" Command="{Binding NewFolderCommand}" />
+                <Button Content="Password generator" Command="{Binding GeneratePasswordCommand}" />
+                <Button Content="Refresh" Classes="flat" Command="{Binding RefreshCommand}" />
+                <Button Content="Settings" Classes="flat" Command="{Binding OpenSettingsCommand}" />
+            </StackPanel>
+        </StackPanel>
+
+        <!-- Folder list -->
+        <ScrollViewer Grid.Row="1" Padding="40,0,40,20">
+            <StackPanel Spacing="10">
+                <!-- Empty state -->
+                <Border Classes="card" IsVisible="{Binding !HasFolders}" Padding="26">
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="No folders yet" Classes="h2" />
+                        <TextBlock Classes="muted" TextWrapping="Wrap"
+                                   Text="Create a folder to get started. Each folder is a single encrypted file holding its own tabs and documents." />
+                    </StackPanel>
+                </Border>
+
+                <ItemsControl ItemsSource="{Binding Folders}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Spacing="8" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:FolderCardViewModel">
+                            <Border Classes="card" Padding="0">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <!-- Whole row opens the folder.
+                                         The right margin is not decoration: the
+                                         hover fill covers the button exactly, and
+                                         the button owns the whole star column, so
+                                         without it the highlight ends hard against
+                                         the modified-time text. Margin sits outside
+                                         the fill, so this pulls the highlight in
+                                         without moving the title. -->
+                                    <Button Grid.Column="0" Classes="flat"
+                                            HorizontalAlignment="Stretch"
+                                            HorizontalContentAlignment="Left"
+                                            Padding="18,14"
+                                            Margin="0,0,12,0"
+                                            Command="{Binding $parent[ItemsControl].((vm:StartupViewModel)DataContext).OpenCommand}"
+                                            CommandParameter="{Binding}">
+                                        <StackPanel Orientation="Horizontal" Spacing="10">
+                                            <TextBlock Text="🔒" FontSize="13" VerticalAlignment="Center"
+                                                       IsVisible="{Binding IsProtected}"
+                                                       ToolTip.Tip="Password protected" />
+                                            <TextBlock Text="{Binding Title}" FontSize="15"
+                                                       VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </Button>
+
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6"
+                                                Margin="0,0,14,0" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding ModifiedText}" Classes="faint"
+                                                   VerticalAlignment="Center" />
+                                        <!-- Renaming a folder belongs here beside Delete,
+                                             with the other things done *to* a folder,
+                                             rather than in the toolbar of the folder once
+                                             it is open. The title is stored in the clear,
+                                             so this works on a protected folder without
+                                             unlocking it. -->
+                                        <Button Classes="flat" Content="Rename"
+                                                ToolTip.Tip="Rename this folder without opening it"
+                                                Command="{Binding $parent[ItemsControl].((vm:StartupViewModel)DataContext).RenameCommand}"
+                                                CommandParameter="{Binding}" />
+                                        <Button Classes="flat" Content="Delete"
+                                                Command="{Binding $parent[ItemsControl].((vm:StartupViewModel)DataContext).DeleteCommand}"
+                                                CommandParameter="{Binding}" />
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Status bar -->
+        <Border Grid.Row="2" Background="{DynamicResource AppSurface}"
+                BorderBrush="{DynamicResource AppBorder}" BorderThickness="0,1,0,0"
+                Padding="40,8" IsVisible="{Binding StatusMessage, Converter={x:Static ObjectConverters.IsNotNull}}">
+            <TextBlock Text="{Binding StatusMessage}" Classes="muted" />
+        </Border>
+    </Grid>
+</UserControl>

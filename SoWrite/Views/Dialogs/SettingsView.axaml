@@ -1,0 +1,160 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:SoWrite.ViewModels.Dialogs"
+             xmlns:svc="using:SoWrite.Services"
+             x:Class="SoWrite.Views.Dialogs.SettingsView"
+             x:DataType="vm:SettingsViewModel"
+             Width="470">
+
+    <UserControl.Styles>
+        <Style Selector="ListBox.themes">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Padding" Value="0" />
+        </Style>
+        <Style Selector="ListBox.themes ListBoxItem">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Padding" Value="4" />
+            <Setter Property="Margin" Value="0,0,8,8" />
+            <Setter Property="CornerRadius" Value="8" />
+        </Style>
+        <Style Selector="ListBox.themes ListBoxItem:selected /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AppAccentDim}" />
+        </Style>
+        <Style Selector="ListBox.themes ListBoxItem:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AppSurfaceHover}" />
+        </Style>
+    </UserControl.Styles>
+
+    <Grid RowDefinitions="Auto,*,Auto">
+        <TextBlock Grid.Row="0" Text="{Binding Title}" Classes="h2" Margin="0,0,0,13" />
+
+        <!-- Only the body scrolls; Cancel and Save stay put however tall this
+             dialog grows or however short the window gets. -->
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled" Padding="0,0,4,0">
+        <StackPanel Spacing="13">
+
+        <!-- Theme -->
+        <StackPanel Spacing="8">
+            <TextBlock Text="Colour theme" Classes="muted" />
+            <!-- Bounded and scrolling: the grid wraps to another row every four
+                 themes, so without a cap enough custom themes would push the
+                 dialog's own buttons off the bottom of the window. Padded on the
+                 right so the overlay scrollbar does not sit on the swatches. -->
+            <ScrollViewer MaxHeight="164" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled" Padding="0,0,12,0">
+            <ListBox Classes="themes"
+                     ItemsSource="{Binding Themes}"
+                     SelectedItem="{Binding SelectedTheme, Mode=TwoWay}">
+                <ListBox.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <WrapPanel />
+                    </ItemsPanelTemplate>
+                </ListBox.ItemsPanel>
+                <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="svc:ThemePalette">
+                        <StackPanel Spacing="5" Width="92">
+                            <!-- A miniature of the app: page, panel, accent. -->
+                            <Border Height="34" CornerRadius="6" BorderThickness="1"
+                                    BorderBrush="{DynamicResource AppBorder}"
+                                    Background="{Binding PageSwatch}">
+                                <Grid ColumnDefinitions="*,*" Margin="5">
+                                    <Border Grid.Column="0" CornerRadius="3" Margin="0,0,3,0"
+                                            Background="{Binding SurfaceSwatch}" />
+                                    <Border Grid.Column="1" CornerRadius="3"
+                                            Background="{Binding AccentSwatch}" />
+                                </Grid>
+                            </Border>
+                            <StackPanel Orientation="Horizontal" Spacing="4"
+                                        HorizontalAlignment="Center">
+                                <!-- Marks the themes that are yours, and so the
+                                     ones Edit and Delete will act on. -->
+                                <TextBlock Text="✎" FontSize="10" VerticalAlignment="Center"
+                                           Classes="faint"
+                                           IsVisible="{Binding IsCustom}" />
+                                <TextBlock Text="{Binding Name}" FontSize="12"
+                                           TextTrimming="CharacterEllipsis" MaxWidth="76" />
+                            </StackPanel>
+                        </StackPanel>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+            </ScrollViewer>
+            <!-- Buttons on their own row: sharing one with the hint left no room
+                 for it and simply cut the sentence off. -->
+            <StackPanel Spacing="6">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="2"
+                            IsVisible="{Binding CanUseEditor}">
+                    <Button Content="New…" Classes="flat"
+                            ToolTip.Tip="Create a theme, starting from the selected one"
+                            Command="{Binding NewThemeCommand}" />
+                    <Button Content="Duplicate" Classes="flat"
+                            ToolTip.Tip="Copy the selected theme into one you can edit"
+                            Command="{Binding DuplicateSelectedThemeCommand}" />
+                    <Button Content="Edit" Classes="flat"
+                            ToolTip.Tip="Only your own themes can be edited"
+                            IsEnabled="{Binding CanEditSelected}"
+                            Command="{Binding EditSelectedThemeCommand}" />
+                    <Button Content="Delete" Classes="flat"
+                            IsEnabled="{Binding CanEditSelected}"
+                            Command="{Binding DeleteSelectedThemeCommand}" />
+                </StackPanel>
+                <TextBlock Classes="faint" TextWrapping="Wrap"
+                           Text="Applies immediately so you can see it; Cancel puts it back. Edit and Delete apply to your own themes, marked ✎." />
+            </StackPanel>
+        </StackPanel>
+
+        <!-- Editor text size -->
+        <StackPanel Spacing="6">
+            <TextBlock Text="Editor text size" Classes="muted" />
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <Slider Grid.Column="0" Minimum="9" Maximum="32"
+                        TickFrequency="1" IsSnapToTickEnabled="True"
+                        Value="{Binding EditorFontSize, Mode=TwoWay}" />
+                <TextBlock Grid.Column="1" VerticalAlignment="Center" Width="34"
+                           Text="{Binding EditorFontSizeAsInt}" />
+            </Grid>
+            <!-- Sized from the same setting, so this line is a true sample. -->
+            <Border Background="{DynamicResource AppBackground}"
+                    BorderBrush="{DynamicResource AppBorder}" BorderThickness="1"
+                    CornerRadius="6" Padding="10,6">
+                <TextBlock Text="The quick brown fox — Y*jSz]&amp;Aa}h@h2"
+                           FontSize="{Binding EditorFontSize}"
+                           TextTrimming="CharacterEllipsis" />
+            </Border>
+            <TextBlock Text="{Binding EditorFontSizeDescription}" Classes="faint" />
+        </StackPanel>
+
+        <!-- Idle lock -->
+        <StackPanel Spacing="6">
+            <TextBlock Text="Idle lock" Classes="muted" />
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <Slider Grid.Column="0" Minimum="0" Maximum="120"
+                        TickFrequency="1" IsSnapToTickEnabled="True"
+                        Value="{Binding IdleLockMinutes, Mode=TwoWay}" />
+                <TextBlock Grid.Column="1" VerticalAlignment="Center" Width="34"
+                           Text="{Binding IdleLockMinutesAsInt}" />
+            </Grid>
+            <TextBlock Text="{Binding IdleLockDescription}" Classes="faint" />
+        </StackPanel>
+
+        <!-- Password generator -->
+        <StackPanel Spacing="6">
+            <TextBlock Text="Password generator" Classes="muted" />
+            <CheckBox Content="Copy to clipboard as well as inserting"
+                      IsChecked="{Binding CopyPasswordOnInsert}" />
+            <TextBlock Classes="faint"
+                       Text="When off, the generator only inserts at the caret." />
+        </StackPanel>
+
+        </StackPanel>
+        </ScrollViewer>
+
+        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right"
+                    Spacing="8" Margin="0,13,0,0">
+            <Button Content="Cancel" Command="{Binding CancelCommand}" />
+            <Button Content="Save" Classes="primary" IsDefault="True"
+                    Command="{Binding SaveCommand}" />
+        </StackPanel>
+    </Grid>
+</UserControl>

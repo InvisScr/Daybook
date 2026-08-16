@@ -1,0 +1,395 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:SoWrite.ViewModels"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d" d:DesignWidth="1100" d:DesignHeight="700"
+             x:Class="SoWrite.Views.FolderView"
+             x:DataType="vm:FolderViewModel">
+
+    <UserControl.Styles>
+        <!-- Tab strip -->
+        <Style Selector="ListBox.tabs">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Padding" Value="0" />
+        </Style>
+        <Style Selector="ListBox.tabs ListBoxItem">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource AppTextMuted}" />
+            <Setter Property="Padding" Value="14,8" />
+            <Setter Property="Margin" Value="0,0,4,0" />
+            <Setter Property="CornerRadius" Value="7,7,0,0" />
+        </Style>
+        <Style Selector="ListBox.tabs ListBoxItem:selected /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AppSurface}" />
+            <Setter Property="TextBlock.Foreground" Value="{DynamicResource AppText}" />
+        </Style>
+        <Style Selector="ListBox.tabs ListBoxItem:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AppSurfaceHover}" />
+        </Style>
+
+        <!-- The open folder's name, the top header of this screen. Larger than
+             the document title below it: the folder is the outer context, and
+             it was previously easy to mistake for just another toolbar label. -->
+        <Style Selector="TextBlock.folder-title">
+            <Setter Property="FontSize" Value="20" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="Foreground" Value="{DynamicResource AppText}" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
+
+        <!-- The open document's name above the editor, which is also the field
+             that renames it. Deliberately heavier and brighter than body text so
+             it reads as a title rather than content.
+
+             The border stays 1px thick in every state and only changes colour,
+             because a thickness that appeared on hover would shift the text by a
+             pixel as the pointer crossed it. -->
+        <Style Selector="TextBox.doc-title">
+            <Setter Property="FontSize" Value="18" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="Foreground" Value="{DynamicResource AppText}" />
+            <Setter Property="Padding" Value="6,2" />
+            <Setter Property="Cursor" Value="Ibeam" />
+        </Style>
+        <!-- At rest it is a heading: no surface, no border, no field at all. -->
+        <Style Selector="TextBox.doc-title /template/ Border">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+        <!-- Hovering is the only visual hint that a heading is editable, next to
+             the I-beam cursor, so it is subtle but has to be visible. -->
+        <Style Selector="TextBox.doc-title:pointerover /template/ Border">
+            <Setter Property="Background" Value="{DynamicResource AppSurfaceHover}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AppBorder}" />
+        </Style>
+        <!-- Focused it really is a field, so it stops pretending otherwise. -->
+        <Style Selector="TextBox.doc-title:focus /template/ Border">
+            <Setter Property="Background" Value="{DynamicResource AppSurfaceRaised}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}" />
+        </Style>
+
+        <!-- Document listing: one line per document -->
+        <Style Selector="ListBox.docs">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Padding" Value="6" />
+        </Style>
+        <Style Selector="ListBox.docs ListBoxItem">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Padding" Value="10,7" />
+            <Setter Property="CornerRadius" Value="6" />
+        </Style>
+        <Style Selector="ListBox.docs ListBoxItem:selected /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AppAccentDim}" />
+        </Style>
+        <Style Selector="ListBox.docs ListBoxItem:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AppSurfaceHover}" />
+        </Style>
+    </UserControl.Styles>
+
+    <Grid RowDefinitions="Auto,Auto,*,Auto,Auto">
+
+        <!-- Toolbar -->
+        <Border Grid.Row="0" Background="{DynamicResource AppSurface}"
+                BorderBrush="{DynamicResource AppBorder}" BorderThickness="0,0,0,1"
+                Padding="14,10">
+            <Grid ColumnDefinitions="Auto,*,Auto">
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10">
+                    <Button Content="← Folders" Classes="flat"
+                            ToolTip.Tip="Save, lock and close this folder (Ctrl+W)"
+                            Command="{Binding CloseFolderCommand}" />
+                    <Border Width="1" Background="{DynamicResource AppBorder}" Margin="2,4" />
+                    <!-- The folder is what you are inside of, so its name is the
+                         page header: an accent rule and a FOLDER label, matching
+                         how the open document announces itself above the editor.
+                         Renaming lives on the startup screen now, next to Delete. -->
+                    <Border Width="3" CornerRadius="2" MinHeight="26" Margin="2,0,3,0"
+                            Background="{DynamicResource AppAccent}" />
+                    <StackPanel Spacing="1" VerticalAlignment="Center">
+                        <TextBlock Text="FOLDER" Classes="faint"
+                                   FontSize="10" FontWeight="SemiBold" LetterSpacing="1.4" />
+                        <StackPanel Orientation="Horizontal" Spacing="7">
+                            <TextBlock Text="🔒" VerticalAlignment="Center" FontSize="12"
+                                       IsVisible="{Binding IsFolderProtected}"
+                                       ToolTip.Tip="This folder is password protected" />
+                            <TextBlock Text="{Binding FolderTitle}" Classes="folder-title" />
+                        </StackPanel>
+                    </StackPanel>
+                </StackPanel>
+
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4">
+                    <Button Content="Generate password" Classes="flat"
+                            ToolTip.Tip="Generate a strong password and insert it at the caret"
+                            Command="{Binding GeneratePasswordCommand}" />
+                    <Button Content="Folder password" Classes="flat"
+                            Command="{Binding ProtectFolderCommand}" />
+                    <Button Content="Lock all" Classes="flat"
+                            ToolTip.Tip="Re-lock every protected tab and document now"
+                            Command="{Binding LockAllCommand}" />
+                    <Button Content="Settings" Classes="flat"
+                            Command="{Binding OpenSettingsCommand}" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Tab strip -->
+        <Border Grid.Row="1" Background="{DynamicResource AppBackground}" Padding="12,8,12,0">
+            <Grid ColumnDefinitions="*,Auto">
+                <!-- The scrollbar is hidden rather than absent: an overlay
+                     scrollbar expands on hover and covered most of the tab
+                     labels. The wheel scrolls the strip instead. -->
+                <ListBox Grid.Column="0" Name="TabList" Classes="tabs"
+                         ItemsSource="{Binding Tabs}"
+                         SelectedItem="{Binding ActiveTab}"
+                         PointerWheelChanged="OnTabStripWheel"
+                         ScrollViewer.HorizontalScrollBarVisibility="Hidden"
+                         ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                         ToolTip.Tip="Scroll with the mouse wheel when there are more tabs than fit">
+                    <ListBox.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Orientation="Horizontal" />
+                        </ItemsPanelTemplate>
+                    </ListBox.ItemsPanel>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate x:DataType="vm:TabViewModel">
+                            <StackPanel Orientation="Horizontal" Spacing="7">
+                                <TextBlock Text="🔒" FontSize="11" VerticalAlignment="Center"
+                                           IsVisible="{Binding IsProtected}" />
+                                <TextBlock Text="{Binding Title}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                    <Button Content="+ Tab" Classes="flat" ToolTip.Tip="New tab (Ctrl+T)"
+                            Command="{Binding NewTabCommand}" />
+                    <Button Content="Rename" Classes="flat" Command="{Binding RenameTabCommand}" />
+                    <Button Content="Tab password" Classes="flat"
+                            ToolTip.Tip="Protect this tab — locking it hides its document titles too"
+                            Command="{Binding ProtectTabCommand}" />
+                    <Button Content="Delete tab" Classes="flat" Command="{Binding CloseTabCommand}" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Body: document listing + editor -->
+        <Grid Grid.Row="2" ColumnDefinitions="270,Auto,*">
+
+            <!-- Document listing -->
+            <Border Grid.Column="0" Background="{DynamicResource AppSurface}"
+                    BorderBrush="{DynamicResource AppBorder}" BorderThickness="0,1,0,0">
+                <Grid RowDefinitions="Auto,*">
+                    <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="14,12,8,6">
+                        <TextBlock Grid.Column="0" Text="Documents" Classes="muted"
+                                   VerticalAlignment="Center" />
+                        <Button Grid.Column="1" Content="+ New" Classes="flat"
+                                ToolTip.Tip="New document (Ctrl+N)"
+                                IsEnabled="{Binding !ShowTabLocked}"
+                                Command="{Binding NewDocumentCommand}" />
+                    </Grid>
+
+                    <ListBox Grid.Row="1" Name="DocList" Classes="docs"
+                             ItemsSource="{Binding ActiveTab.Documents}"
+                             SelectedItem="{Binding ActiveDocument, Mode=TwoWay}">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate x:DataType="vm:DocumentViewModel">
+                                <!-- Single line per document, as a collapsed listing. -->
+                                <Grid ColumnDefinitions="Auto,*,Auto" ToolTip.Tip="{Binding Preview}">
+                                    <TextBlock Grid.Column="0" Text="🔒" FontSize="11"
+                                               Margin="0,0,7,0" VerticalAlignment="Center"
+                                               IsVisible="{Binding IsProtected}" />
+                                    <TextBlock Grid.Column="1" Text="{Binding Title}"
+                                               TextTrimming="CharacterEllipsis"
+                                               VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="2" Text="•" Classes="faint"
+                                               VerticalAlignment="Center"
+                                               ToolTip.Tip="Unsaved changes"
+                                               IsVisible="{Binding IsDirty}" />
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Grid>
+            </Border>
+
+            <Border Grid.Column="1" Width="1" Background="{DynamicResource AppBorder}" />
+
+            <!-- Editor area: exactly one panel is visible at a time -->
+            <Panel Grid.Column="2">
+
+                <!-- Locked tab -->
+                <StackPanel IsVisible="{Binding ShowTabLocked}" Spacing="14"
+                            HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <TextBlock Text="🔒" FontSize="34" HorizontalAlignment="Center" />
+                    <TextBlock Text="This tab is locked" Classes="h2" HorizontalAlignment="Center" />
+                    <TextBlock Classes="muted" HorizontalAlignment="Center"
+                               Text="Its document titles and contents are encrypted." />
+                    <Button Content="Unlock tab" Classes="primary" HorizontalAlignment="Center"
+                            Command="{Binding UnlockTabCommand}" />
+                </StackPanel>
+
+                <!-- No document selected -->
+                <StackPanel IsVisible="{Binding ShowNoDocument}" Spacing="12"
+                            HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <TextBlock Text="No document selected" Classes="h2" HorizontalAlignment="Center" />
+                    <TextBlock Classes="muted" HorizontalAlignment="Center"
+                               Text="Pick one from the list, or create a new document." />
+                    <Button Content="New document" Classes="primary" HorizontalAlignment="Center"
+                            Command="{Binding NewDocumentCommand}" />
+                </StackPanel>
+
+                <!-- Locked document -->
+                <StackPanel IsVisible="{Binding ShowDocumentLocked}" Spacing="14"
+                            HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <TextBlock Text="🔒" FontSize="34" HorizontalAlignment="Center" />
+                    <TextBlock Text="{Binding ActiveDocument.Title}" Classes="h2"
+                               HorizontalAlignment="Center" />
+                    <TextBlock Classes="muted" HorizontalAlignment="Center"
+                               Text="This document is password protected." />
+                    <Button Content="Unlock document" Classes="primary" HorizontalAlignment="Center"
+                            Command="{Binding UnlockDocumentCommand}" />
+                </StackPanel>
+
+                <!-- Editor -->
+                <Grid IsVisible="{Binding ShowEditor}" RowDefinitions="Auto,*">
+                    <Border Grid.Row="0" Padding="16,12" Background="{DynamicResource AppSurface}"
+                            BorderBrush="{DynamicResource AppBorder}" BorderThickness="0,1,0,1">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <!-- A Grid rather than a horizontal StackPanel so the
+                                 title column takes the leftover width: the title
+                                 is the rename field, and the click target should
+                                 be the width of the header rather than just the
+                                 width of the glyphs. -->
+                            <Grid Grid.Column="0" ColumnDefinitions="Auto,*"
+                                  Margin="0,0,12,0" VerticalAlignment="Center">
+                                <!-- Accent rule: marks the title as a header at a glance. -->
+                                <Border Grid.Column="0" Width="3" CornerRadius="2" MinHeight="22"
+                                        Margin="0,0,11,0"
+                                        Background="{DynamicResource AppAccent}" />
+                                <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                                    <!-- Indented to line up with the field's text,
+                                         which sits inside 6px padding and a 1px border. -->
+                                    <TextBlock Text="DOCUMENT" Classes="faint"
+                                               FontSize="10" FontWeight="SemiBold"
+                                               LetterSpacing="1.4" Margin="7,0,0,0" />
+                                    <TextBox Name="TitleEditor" Classes="doc-title"
+                                             ToolTip.Tip="Click to rename"
+                                             Text="{Binding DocumentTitleDraft, Mode=TwoWay}"
+                                             GotFocus="OnTitleEditorGotFocus"
+                                             KeyDown="OnTitleEditorKeyDown"
+                                             LostFocus="OnTitleEditorLostFocus" />
+                                </StackPanel>
+                            </Grid>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2"
+                                        VerticalAlignment="Center">
+                                <Button Content="Password" Classes="flat"
+                                        ToolTip.Tip="Protect just this document"
+                                        Command="{Binding ProtectDocumentCommand}" />
+                                <Button Content="Lock" Classes="flat"
+                                        ToolTip.Tip="Lock this document now"
+                                        IsVisible="{Binding ActiveDocument.IsProtected}"
+                                        Command="{Binding LockDocumentCommand}" />
+                                <Button Content="Export" Classes="flat"
+                                        ToolTip.Tip="Save a plain-text copy outside the vault"
+                                        Command="{Binding ExportDocumentCommand}" />
+                                <Button Content="Delete" Classes="flat"
+                                        Command="{Binding DeleteDocumentCommand}" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <TextBox Grid.Row="1" Name="Editor" Classes="editor"
+                             DoubleTapped="OnEditorDoubleTapped"
+                             Text="{Binding ActiveDocument.Content, Mode=TwoWay}"
+                             AcceptsReturn="True" AcceptsTab="True"
+                             TextWrapping="Wrap"
+                             Padding="18,14"
+                             FontSize="{DynamicResource AppEditorFontSize}"
+                             VerticalContentAlignment="Top"
+                             ScrollViewer.VerticalScrollBarVisibility="Auto">
+                        <TextBox.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="Cut" Click="OnCut" InputGesture="Ctrl+X" />
+                                <MenuItem Header="Copy" Click="OnCopy" InputGesture="Ctrl+C" />
+                                <MenuItem Header="Paste" Click="OnPaste" InputGesture="Ctrl+V" />
+                                <Separator />
+                                <MenuItem Header="Select word" Click="OnSelectWord"
+                                          ToolTip.Tip="Selects up to the surrounding spaces" />
+                                <MenuItem Header="Select line" Click="OnSelectLine" />
+                                <MenuItem Header="Select all" Click="OnSelectAll" InputGesture="Ctrl+A" />
+                                <Separator />
+                                <MenuItem Header="Find / Replace…" Click="OnShowFind" InputGesture="Ctrl+F" />
+                                <MenuItem Header="Insert generated password" Click="OnInsertPassword" />
+                            </ContextMenu>
+                        </TextBox.ContextMenu>
+                    </TextBox>
+                </Grid>
+            </Panel>
+        </Grid>
+
+        <!-- Find / Replace -->
+        <Border Grid.Row="3" IsVisible="{Binding IsFindReplaceVisible}"
+                Background="{DynamicResource AppSurfaceRaised}"
+                BorderBrush="{DynamicResource AppBorder}" BorderThickness="0,1,0,0"
+                Padding="14,10">
+            <!-- One grid for both rows so the fields and buttons line up. -->
+            <Grid ColumnDefinitions="Auto,*,110,110,Auto"
+                  RowDefinitions="Auto,Auto,Auto"
+                  ColumnSpacing="8" RowSpacing="8">
+
+                <TextBlock Grid.Row="0" Grid.Column="0" Text="Find" Classes="muted" Width="52"
+                           VerticalAlignment="Center" />
+                <TextBox Grid.Row="0" Grid.Column="1" Name="FindBox"
+                         Text="{Binding FindReplace.SearchText, Mode=TwoWay}"
+                         KeyDown="OnFindBoxKeyDown" />
+                <Button Grid.Row="0" Grid.Column="2" Content="Previous"
+                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                        Command="{Binding FindReplace.FindPreviousCommand}" />
+                <Button Grid.Row="0" Grid.Column="3" Content="Next" Classes="primary"
+                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                        Command="{Binding FindReplace.FindNextCommand}" />
+                <Button Grid.Row="0" Grid.Column="4" Content="✕" Classes="flat"
+                        ToolTip.Tip="Close (Esc)"
+                        Command="{Binding FindReplace.HideCommand}" />
+
+                <TextBlock Grid.Row="1" Grid.Column="0" Text="Replace" Classes="muted" Width="52"
+                           VerticalAlignment="Center" />
+                <TextBox Grid.Row="1" Grid.Column="1"
+                         Text="{Binding FindReplace.ReplaceText, Mode=TwoWay}" />
+                <Button Grid.Row="1" Grid.Column="2" Content="Replace"
+                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                        Command="{Binding FindReplace.ReplaceCommand}" />
+                <Button Grid.Row="1" Grid.Column="3" Content="Replace all"
+                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                        Command="{Binding FindReplace.ReplaceAllCommand}" />
+
+                <StackPanel Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="4"
+                            Orientation="Horizontal" Spacing="16">
+                    <CheckBox Content="Match case" IsChecked="{Binding FindReplace.MatchCase}" />
+                    <CheckBox Content="Whole word" IsChecked="{Binding FindReplace.WholeWord}" />
+                    <TextBlock Text="{Binding FindReplace.Status}" Classes="muted"
+                               VerticalAlignment="Center" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Status bar -->
+        <Border Grid.Row="4" Background="{DynamicResource AppSurface}"
+                BorderBrush="{DynamicResource AppBorder}" BorderThickness="0,1,0,0"
+                Padding="14,4">
+            <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Grid.Column="0" Text="{Binding StatusMessage}" Classes="muted"
+                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">
+                    <Button Content="Find" Classes="flat" ToolTip.Tip="Find and replace (Ctrl+F)"
+                            IsEnabled="{Binding ShowEditor}"
+                            Command="{Binding FindReplace.ShowCommand}" />
+                    <Button Content="Save" Classes="flat" ToolTip.Tip="Ctrl+S"
+                            Command="{Binding SaveCommand}" />
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

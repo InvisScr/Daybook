@@ -1,0 +1,42 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:SoWrite.ViewModels"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d" d:DesignWidth="1100" d:DesignHeight="700"
+        x:Class="SoWrite.Views.MainWindow"
+        x:DataType="vm:MainViewModel"
+        Icon="/Assets/sowrite.ico"
+        Width="1100" Height="700"
+        MinWidth="720" MinHeight="480"
+        Background="{DynamicResource AppBackground}"
+        Title="SoWrite">
+
+    <Design.DataContext>
+        <vm:MainViewModel />
+    </Design.DataContext>
+
+    <Panel>
+        <!-- Startup screen or open folder, resolved through ViewLocator. -->
+        <ContentControl Content="{Binding Current}" />
+
+        <!-- Modal overlay. Clicking the backdrop dismisses the dialog. -->
+        <Border IsVisible="{Binding HasDialog}" Background="#B3000000">
+            <!-- MaxWidth caps the whole card, padding included, so a dialog's
+                 own Width must stay 44 under it. Centred rather than stretched,
+                 so raising the cap leaves narrower dialogs exactly as they were;
+                 the theme editor is the one that needs the extra room. -->
+            <!-- Deliberately not wrapped in a ScrollViewer. Scrolling the whole
+                 card lets it grow past the window, which takes a dialog's
+                 buttons off screen and — worse — makes TranslatePoint report
+                 them as still inside it, so the tests cannot see the problem.
+                 The card is constrained by the window instead, and the tall
+                 dialogs scroll their own bodies with their buttons pinned. -->
+            <Border Classes="dialog"
+                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                    MaxWidth="600" Margin="24">
+                <ContentControl Content="{Binding Dialog}" />
+            </Border>
+        </Border>
+    </Panel>
+</Window>

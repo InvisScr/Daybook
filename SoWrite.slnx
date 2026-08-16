@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="SoWrite.Tests/SoWrite.Tests.csproj" />
+  <Project Path="SoWrite.UiTests/SoWrite.UiTests.csproj" />
+  <Project Path="SoWrite/SoWrite.csproj" />
+</Solution>

@@ -1,0 +1,124 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using SoWrite.Models;
+
+namespace SoWrite.Services;
+
+/// <summary>
+/// Loads and saves <see cref="AppSettings"/> as JSON under the XDG config
+/// directory — deliberately not next to the vaults, so preferences can be
+/// synced or reset without touching encrypted data.
+/// </summary>
+public sealed class SettingsService
+{
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        WriteIndented = true,
+    };
+
+    public string FilePath { get; }
+
+    public AppSettings Current { get; private set; } = new();
+
+    public SettingsService(string? filePath = null)
+    {
+        FilePath = filePath ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "SoWrite", "settings.json");
+
+        Load();
+    }
+
+    /// <summary>
+    /// Reads settings from disk. A missing or unreadable file falls back to
+    /// defaults rather than failing to start — preferences are never worth
+    /// blocking the app over.
+    /// </summary>
+    public void Load()
+    {
+        try
+        {
+            if (!File.Exists(FilePath))
+            {
+                Current = new AppSettings();
+                return;
+            }
+
+            Current = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), Json)
+                      ?? new AppSettings();
+        }
+        catch (Exception)
+        {
+            Current = new AppSettings();
+        }
+
+        Normalize();
+    }
+
+    /// <summary>Writes settings via a temp file and atomic replace.</summary>
+    public void Save()
+    {
+        Normalize();
+
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+
+            var tmp = FilePath + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(Current, Json), Utf8NoBom);
+
+            if (File.Exists(FilePath))
+                File.Replace(tmp, FilePath, null);
+            else
+                File.Move(tmp, FilePath);
+        }
+        catch (Exception)
+        {
+            // Losing a preference is not worth interrupting the user's work.
+        }
+    }
+
+    /// <summary>Clamps values a hand-edited or older settings file might get wrong.</summary>
+    private void Normalize()
+    {
+        Current.CustomThemes ??= new List<CustomTheme>();
+
+        // Registering here rather than at the call sites is what keeps the
+        // available themes and the settings file from drifting apart: every
+        // load and every save goes through this method, so there is no path
+        // that updates one without the other. SetCustomThemes drops entries a
+        // hand-edited file got wrong, so this also normalizes the list.
+        ThemeManager.SetCustomThemes(Current.CustomThemes);
+        Current.CustomThemes = ThemeManager.Custom.Select(t => t.ToCustom()).ToList();
+
+        if (string.IsNullOrWhiteSpace(Current.Theme))
+            Current.Theme = "Dark";
+
+        // A theme that no longer exists — deleted, or renamed by hand — would
+        // otherwise leave the app resolving to the default with no explanation.
+        if (!ThemeManager.Available.Any(
+                t => string.Equals(t.Key, Current.Theme, StringComparison.OrdinalIgnoreCase)))
+            Current.Theme = ThemeManager.Default.Key;
+
+        // 0 is meaningful (idle locking off); anything negative is not.
+        if (Current.IdleLockMinutes < 0) Current.IdleLockMinutes = 0;
+        if (Current.IdleLockMinutes > 24 * 60) Current.IdleLockMinutes = 24 * 60;
+
+        Current.EditorFontSize = TypographyManager.Clamp(Current.EditorFontSize);
+
+        Current.Window ??= new WindowPlacement();
+
+        // A zero-sized window would be unrecoverable without editing the file.
+        if (Current.Window.IsValid && (Current.Window.Width < 320 || Current.Window.Height < 240))
+            Current.Window.IsValid = false;
+    }
+
+    /// <summary>Idle timeout as the <see cref="TimeSpan"/> the folder view model wants.</summary>
+    public TimeSpan IdleTimeout => TimeSpan.FromMinutes(Current.IdleLockMinutes);
+}

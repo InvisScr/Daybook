@@ -1,0 +1,37 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:SoWrite.ViewModels.Dialogs"
+             x:Class="SoWrite.Views.Dialogs.UnlockView"
+             x:DataType="vm:UnlockViewModel"
+             Width="400">
+    <StackPanel Spacing="14">
+        <StackPanel Orientation="Horizontal" Spacing="10">
+            <TextBlock Text="🔒" FontSize="16" VerticalAlignment="Center" />
+            <TextBlock Text="{Binding Title}" Classes="h2" VerticalAlignment="Center" />
+        </StackPanel>
+
+        <TextBlock Text="{Binding Prompt}" Classes="muted" TextWrapping="Wrap" />
+
+        <StackPanel Spacing="6">
+            <TextBox Name="Input" PasswordChar="●"
+                     Text="{Binding Password, Mode=TwoWay}"
+                     PlaceholderText="Password"
+                     IsEnabled="{Binding !IsBusy}"
+                     KeyDown="OnKeyDown" />
+
+            <TextBlock Classes="muted" IsVisible="{Binding HasHint}"
+                       TextWrapping="Wrap" Text="{Binding Hint, StringFormat='Hint: {0}'}" />
+
+            <TextBlock Classes="error" IsVisible="{Binding Error, Converter={x:Static ObjectConverters.IsNotNull}}"
+                       Text="{Binding Error}" />
+
+            <TextBlock Classes="muted" IsVisible="{Binding IsBusy}" Text="Deriving key…" />
+        </StackPanel>
+
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+            <Button Content="Cancel" Command="{Binding CancelCommand}" />
+            <Button Content="Unlock" Classes="primary" IsDefault="True"
+                    Command="{Binding UnlockCommand}" />
+        </StackPanel>
+    </StackPanel>
+</UserControl>

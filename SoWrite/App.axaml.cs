@@ -1,0 +1,41 @@
+using Avalonia;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Markup.Xaml;
+using SoWrite.Services;
+using SoWrite.ViewModels;
+using SoWrite.Views;
+
+namespace SoWrite;
+
+public partial class App : Application
+{
+    public override void Initialize()
+    {
+        AvaloniaXamlLoader.Load(this);
+    }
+
+    public override void OnFrameworkInitializationCompleted()
+    {
+        if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        {
+            var settings = new SettingsService();
+
+            // Before the window exists, so it never flashes the default palette.
+            ThemeManager.Apply(settings.Current.Theme, this);
+            TypographyManager.Apply(settings.Current.EditorFontSize, this);
+
+            var viewModel = new MainViewModel(settings);
+            var window = new MainWindow { DataContext = viewModel };
+
+            WindowPlacementService.Restore(window, settings.Current.Window);
+
+            // Captured on Closing rather than after close, while the window still
+            // reports a real position and size.
+            window.Closing += (_, _) => viewModel.SaveWindowPlacement(window);
+
+            desktop.MainWindow = window;
+        }
+
+        base.OnFrameworkInitializationCompleted();
+    }
+}

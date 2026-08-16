@@ -1,0 +1,20 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:SoWrite.ViewModels.Dialogs"
+             x:Class="SoWrite.Views.Dialogs.ConfirmView"
+             x:DataType="vm:ConfirmViewModel"
+             Width="420">
+    <StackPanel Spacing="16">
+        <TextBlock Text="{Binding Title}" Classes="h2" />
+        <TextBlock Text="{Binding Message}" Classes="muted" TextWrapping="Wrap" />
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+            <Button Content="Cancel" Command="{Binding CancelCommand}" />
+            <Button Content="{Binding ConfirmLabel}" Classes="destructive"
+                    IsVisible="{Binding IsDestructive}"
+                    Command="{Binding ConfirmCommand}" />
+            <Button Content="{Binding ConfirmLabel}" Classes="primary"
+                    IsVisible="{Binding !IsDestructive}"
+                    IsDefault="True" Command="{Binding ConfirmCommand}" />
+        </StackPanel>
+    </StackPanel>
+</UserControl>

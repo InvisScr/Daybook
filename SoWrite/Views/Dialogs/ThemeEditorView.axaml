@@ -1,0 +1,241 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:SoWrite.ViewModels.Dialogs"
+             x:Class="SoWrite.Views.Dialogs.ThemeEditorView"
+             x:DataType="vm:ThemeEditorViewModel"
+             Width="556">
+
+    <!-- Header and footer are fixed; the colour list is the part that scrolls,
+         so Save is reachable however short the window is. -->
+    <Grid RowDefinitions="Auto,*,Auto">
+        <StackPanel Grid.Row="0" Spacing="16" Margin="0,0,0,16">
+        <TextBlock Text="{Binding Title}" Classes="h2" />
+
+        <!-- Name -->
+        <StackPanel Spacing="6">
+            <TextBlock Text="Name" Classes="muted" />
+            <TextBox Name="NameBox" Text="{Binding Name, Mode=TwoWay}" />
+            <TextBlock Classes="error" Text="{Binding NameError}"
+                       IsVisible="{Binding NameError, Converter={x:Static ObjectConverters.IsNotNull}}" />
+        </StackPanel>
+
+        <CheckBox Content="Dark theme"
+                  IsChecked="{Binding IsDark, Mode=TwoWay}"
+                  ToolTip.Tip="Tells scrollbars and checkboxes which way to draw themselves" />
+
+        </StackPanel>
+
+        <!-- Colours, grouped so this reads as sections rather than 14 rows.
+             Padded on the right so the overlay scrollbar sits beside the hex
+             values rather than on top of them. -->
+        <ScrollViewer Grid.Row="1" MinHeight="120" VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled" Padding="0,0,14,0">
+          <StackPanel>
+            <ItemsControl ItemsSource="{Binding Groups}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:ThemeColorGroup">
+                        <StackPanel Spacing="7" Margin="0,0,0,16">
+                            <TextBlock Text="{Binding Title}" Classes="muted" />
+                            <ItemsControl ItemsSource="{Binding Colors}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:ThemeColorViewModel">
+                                        <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,0,0,7"
+                                              ColumnSpacing="12">
+                                            <!-- A swatch button opening a colour
+                                                 picker, rather than a bare
+                                                 ColorPicker: that control's own
+                                                 template carries a MinWidth wide
+                                                 enough to push this dialog past
+                                                 its width and clip both edges. -->
+                                            <Button Grid.Column="0" Classes="flat" Padding="3"
+                                                    VerticalAlignment="Center"
+                                                    ToolTip.Tip="{Binding Label}">
+                                                <Border Width="46" Height="24" CornerRadius="5"
+                                                        Background="{Binding Swatch}"
+                                                        BorderBrush="{DynamicResource AppBorder}"
+                                                        BorderThickness="1" />
+                                                <Button.Flyout>
+                                                    <Flyout Placement="Right">
+                                                        <ColorView Color="{Binding Color, Mode=TwoWay}"
+                                                                   IsAlphaEnabled="False"
+                                                                   IsAlphaVisible="False" />
+                                                    </Flyout>
+                                                </Button.Flyout>
+                                            </Button>
+                                            <StackPanel Grid.Column="1" Spacing="1"
+                                                        VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding Label}" />
+                                                <TextBlock Text="{Binding Description}"
+                                                           Classes="faint" />
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="2" Text="{Binding Hex}"
+                                                       Classes="faint" FontFamily="monospace"
+                                                       VerticalAlignment="Center" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <!-- Startup background.
+                 Last, because it is the one section that is not a colour, and
+                 because it applies to a single screen rather than the whole
+                 app. The gradient and image rows appear only in their own mode:
+                 an image path box sitting greyed out under a solid background
+                 is three controls asking to be ignored. -->
+            <StackPanel Spacing="8">
+                <TextBlock Text="Startup background" Classes="muted" />
+                <TextBlock Classes="faint" TextWrapping="Wrap"
+                           Text="Behind the folder list you land on. The rest of the app always uses the flat Page colour." />
+
+                <ItemsControl ItemsSource="{Binding BackgroundModes}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Orientation="Horizontal" Spacing="16" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:BackgroundChoiceViewModel">
+                            <RadioButton GroupName="{Binding GroupName}"
+                                         Content="{Binding Label}"
+                                         IsChecked="{Binding IsSelected, Mode=TwoWay}" />
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <!-- Gradient -->
+                <StackPanel Spacing="8" IsVisible="{Binding IsGradientBackground}"
+                            Margin="0,4,0,0">
+                    <!-- Same swatch-plus-flyout as the colour rows above, so this
+                         reads as one of them rather than as a new kind of
+                         control. Bound through GradientToColor rather than by
+                         reassigning DataContext, which would put these bindings
+                         out of reach of the compiled-binding type check. -->
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                        <Button Grid.Column="0" Classes="flat" Padding="3"
+                                VerticalAlignment="Center"
+                                ToolTip.Tip="{Binding GradientToColor.Label}">
+                            <Border Width="46" Height="24" CornerRadius="5"
+                                    Background="{Binding GradientToColor.Swatch}"
+                                    BorderBrush="{DynamicResource AppBorder}"
+                                    BorderThickness="1" />
+                            <Button.Flyout>
+                                <Flyout Placement="Right">
+                                    <ColorView Color="{Binding GradientToColor.Color, Mode=TwoWay}"
+                                               IsAlphaEnabled="False"
+                                               IsAlphaVisible="False" />
+                                </Flyout>
+                            </Button.Flyout>
+                        </Button>
+                        <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding GradientToColor.Label}" />
+                            <TextBlock Text="{Binding GradientToColor.Description}" Classes="faint" />
+                        </StackPanel>
+                        <TextBlock Grid.Column="1" Text="{Binding GradientToColor.Hex}"
+                                   Classes="faint" FontFamily="monospace"
+                                   HorizontalAlignment="Right" VerticalAlignment="Center" />
+                    </Grid>
+
+                    <ItemsControl ItemsSource="{Binding GradientDirections}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <WrapPanel Orientation="Horizontal" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:BackgroundChoiceViewModel">
+                                <RadioButton GroupName="{Binding GroupName}"
+                                             Content="{Binding Label}"
+                                             Margin="0,0,16,0"
+                                             IsChecked="{Binding IsSelected, Mode=TwoWay}" />
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+
+                <!-- Image -->
+                <StackPanel Spacing="8" IsVisible="{Binding IsImageBackground}"
+                            Margin="0,4,0,0">
+                    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                        <!-- The file name only. The full path is in the tooltip:
+                             a home directory path names you, and this dialog can
+                             be open with somebody else in the room. -->
+                        <TextBlock Grid.Column="0" Text="{Binding ImageFileName}"
+                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                   ToolTip.Tip="{Binding BackgroundImagePath}" />
+                        <Button Grid.Column="1" Content="Choose…"
+                                Command="{Binding ChooseImageCommand}" />
+                        <Button Grid.Column="2" Classes="flat" Content="Clear"
+                                IsVisible="{Binding HasImage}"
+                                Command="{Binding ClearImageCommand}" />
+                    </Grid>
+
+                    <StackPanel Orientation="Horizontal" Spacing="6"
+                                IsVisible="{Binding ImageUnreadable}">
+                        <TextBlock Text="⚠" Foreground="{DynamicResource AppWarn}"
+                                   VerticalAlignment="Center" />
+                        <TextBlock Classes="muted" TextWrapping="Wrap"
+                                   Text="That file cannot be read right now — the Page colour is used instead." />
+                    </StackPanel>
+
+                    <ItemsControl ItemsSource="{Binding ImageFits}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <WrapPanel Orientation="Horizontal" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:BackgroundChoiceViewModel">
+                                <RadioButton GroupName="{Binding GroupName}"
+                                             Content="{Binding Label}"
+                                             Margin="0,0,16,0"
+                                             IsChecked="{Binding IsSelected, Mode=TwoWay}" />
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+
+                <TextBlock Classes="faint" TextWrapping="Wrap"
+                           Text="{Binding BackgroundAdvice}" />
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
+
+        <StackPanel Grid.Row="2" Spacing="16" Margin="0,16,0,0">
+        <!-- Contrast: reported, never enforced -->
+        <Border Background="{DynamicResource AppSurfaceRaised}"
+                BorderBrush="{DynamicResource AppBorder}" BorderThickness="1"
+                CornerRadius="8" Padding="12,10">
+            <StackPanel Spacing="5">
+                <Grid ColumnDefinitions="*,*">
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6">
+                        <TextBlock Text="⚠" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource AppWarn}"
+                                   IsVisible="{Binding BodyContrastLow}" />
+                        <TextBlock Text="{Binding BodyContrastText}" Classes="muted" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                        <TextBlock Text="⚠" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource AppWarn}"
+                                   IsVisible="{Binding MutedContrastLow}" />
+                        <TextBlock Text="{Binding MutedContrastText}" Classes="muted" />
+                    </StackPanel>
+                </Grid>
+                <TextBlock Text="{Binding ContrastAdvice}" Classes="faint" TextWrapping="Wrap" />
+            </StackPanel>
+        </Border>
+
+        <TextBlock Classes="faint" TextWrapping="Wrap"
+                   Text="The app is painted as you edit; Cancel puts your theme back." />
+
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+            <Button Content="Cancel" Command="{Binding CancelCommand}" />
+            <Button Content="Save theme" Classes="primary" IsDefault="True"
+                    Command="{Binding SaveCommand}" />
+        </StackPanel>
+        </StackPanel>
+    </Grid>
+</UserControl>

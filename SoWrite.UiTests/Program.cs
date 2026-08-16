@@ -1,0 +1,2390 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Input;
+using Avalonia.Threading;
+using Avalonia.Media;
+using Avalonia.VisualTree;
+using SoWrite;
+using Avalonia.Controls.Primitives;
+using SoWrite.Models;
+using SoWrite.Security;
+using SoWrite.Services;
+using SoWrite.ViewModels;
+using SoWrite.ViewModels.Dialogs;
+
+// Keep the test's vault files out of the real user data directory.
+var dataHome = Path.Combine(Path.GetTempPath(), "sowrite-ui-" + Guid.NewGuid().ToString("n"));
+Directory.CreateDirectory(dataHome);
+Environment.SetEnvironmentVariable("XDG_DATA_HOME", dataHome);
+
+var outDir = Path.Combine(AppContext.BaseDirectory, "shots");
+Directory.CreateDirectory(outDir);
+
+// Wipe the previous run's PNGs. Shots are numbered in the order they are taken,
+// so inserting a test shifts every number after it and the old files linger
+// under names this run never reuses. Reading one of those and believing it
+// describes the current build is a genuinely easy mistake to make — a stale
+// startup screen was once read as proof that a button had failed to render.
+foreach (var stale in Directory.EnumerateFiles(outDir, "*.png"))
+    File.Delete(stale);
+
+AppBuilder.Configure<App>()
+    .UseSkia()
+    .WithInterFont()
+    .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false })
+    .SetupWithoutStarting();
+
+var errors = new List<string>();
+var shot = 0;
+
+void Pump()
+{
+    for (var i = 0; i < 60; i++)
+        Dispatcher.UIThread.RunJobs();
+}
+
+void Capture(Window w, string name)
+{
+    Pump();
+    var frame = w.CaptureRenderedFrame();
+    if (frame is null)
+    {
+        errors.Add($"no frame rendered for '{name}'");
+        Console.WriteLine($"FAIL  render {name}");
+        return;
+    }
+
+    var path = Path.Combine(outDir, $"{++shot:D2}-{name}.png");
+    frame.Save(path);
+    Console.WriteLine($"PASS  render {name} -> {path}");
+}
+
+// Reads one rendered pixel.
+//
+// Backgrounds are the one thing that cannot be checked from view-model state at
+// all: a brush that is built correctly and never painted looks identical from
+// up here. Earlier colour questions in this project were settled by opening the
+// PNGs in PIL afterwards, which is fine for a one-off answer and useless as a
+// regression test — so the sampling moves into the harness.
+Color? Sample(Window w, int x, int y)
+{
+    Pump();
+    using var frame = w.CaptureRenderedFrame();
+    if (frame is null) return null;
+
+    var buffer = System.Runtime.InteropServices.Marshal.AllocHGlobal(4);
+    try
+    {
+        frame.CopyPixels(new PixelRect(x, y, 1, 1), buffer, 4, 4);
+        var bytes = new byte[4];
+        System.Runtime.InteropServices.Marshal.Copy(buffer, bytes, 0, 4);
+        // Rgba8888. Worth stating rather than assuming: the first attempt here
+        // read it as Bgra and every probe using a red/blue-symmetric colour
+        // still passed, so the channel order is checked explicitly below
+        // against an asymmetric one before anything else is believed.
+        return Color.FromArgb(bytes[3], bytes[0], bytes[1], bytes[2]);
+    }
+    finally
+    {
+        System.Runtime.InteropServices.Marshal.FreeHGlobal(buffer);
+    }
+}
+
+// Sampled colours are compared with a tolerance: the gradient probes land on a
+// fade rather than on a flat fill, and an exact match there would be asserting
+// the interpolation maths rather than the direction.
+bool Near(Color? got, string hex, int tolerance = 6)
+{
+    if (got is not { } c) return false;
+    var want = Color.Parse(hex);
+    return Math.Abs(c.R - want.R) <= tolerance
+        && Math.Abs(c.G - want.G) <= tolerance
+        && Math.Abs(c.B - want.B) <= tolerance;
+}
+
+string Show(Color? c) => c is { } v ? $"#{v.R:X2}{v.G:X2}{v.B:X2}" : "none";
+
+void Check(string name, bool ok, string? detail = null)
+{
+    Console.WriteLine($"{(ok ? "PASS" : "FAIL")}  {name}{(detail is null ? "" : "  — " + detail)}");
+    if (!ok) errors.Add(name);
+}
+
+var settingsPath = Path.Combine(dataHome, "settings.json");
+var settingsService = new SettingsService(settingsPath);
+var vm = new MainViewModel(settingsService);
+var window = new Window
+{
+    Width = 1100,
+    Height = 700,
+    Content = null,
+};
+
+// Use the real MainWindow so its styles, template and key handling are exercised.
+var main = new SoWrite.Views.MainWindow { DataContext = vm };
+main.Show();
+Pump();
+
+Check("startup screen is showing", vm.Current is StartupViewModel);
+
+// ---- Startup header: icon plus wordmark, and nothing else ----
+{
+    var wordmark = main.GetVisualDescendants().OfType<TextBlock>()
+        .FirstOrDefault(t => t.Name == "Wordmark");
+    var logo = main.GetVisualDescendants().OfType<Image>().FirstOrDefault();
+
+    Check("wordmark found", wordmark is not null);
+    Check("the redundant 'Folders' label is gone",
+        !main.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Folders"));
+
+    Check("header icon present", logo is not null);
+    // Source non-null is not enough: a resource that fails to decode still
+    // leaves an Image in the tree, just one that paints nothing.
+    Check("header icon actually loaded",
+        logo?.Source is not null && logo.Source.Size.Width > 0,
+        logo?.Source?.Size.ToString());
+    Check("header icon actually occupies space",
+        logo is not null && logo.Bounds.Width > 0 && logo.Bounds.Height > 0,
+        $"{logo?.Bounds.Width:F0}x{logo?.Bounds.Height:F0}");
+
+    if (logo is not null && wordmark is not null)
+    {
+        // "Closely matches the height of the text" is the requirement, so it is
+        // measured rather than assumed: a font-size change to h1 that left the
+        // icon behind should fail here.
+        var drift = Math.Abs(logo.Bounds.Height - wordmark.Bounds.Height);
+        Check("icon height tracks the wordmark",
+            drift <= 6, $"icon {logo.Bounds.Height:F0} vs text {wordmark.Bounds.Height:F0}");
+
+        // Centred against the wordmark, not sitting on its baseline or top.
+        //
+        // Honest caveat: while the two are the same height the row is exactly as
+        // tall as both, so Top, Center and Bottom all land in the same place and
+        // this cannot fail — flipping the Image to VerticalAlignment="Top" was
+        // tried and stayed green. It is kept because it starts discriminating
+        // the moment the heights diverge, which is precisely when the check is
+        // wanted and when nobody will think to add it. Do not read a pass here
+        // as evidence that the alignment is doing any work today.
+        var iconMid = logo.Bounds.Y + logo.Bounds.Height / 2;
+        var textMid = wordmark.Bounds.Y + wordmark.Bounds.Height / 2;
+        Check("icon is vertically centred on the wordmark",
+            Math.Abs(iconMid - textMid) <= 2, $"{iconMid:F1} vs {textMid:F1}");
+
+        Check("icon sits to the left of the wordmark",
+            logo.Bounds.Right <= wordmark.Bounds.X,
+            $"icon right {logo.Bounds.Right:F0}, text left {wordmark.Bounds.X:F0}");
+    }
+}
+
+Capture(main, "startup-empty");
+
+// ---- Startup background: solid, gradient, image ----
+//
+// Probe points chosen to be clear of everything the startup screen draws: the
+// header's controls are all on the left, the empty-state card is at the top of
+// the list area, and the status bar is collapsed while StatusMessage is null.
+// Every assertion below is a sampled pixel, because a background brush that is
+// built perfectly and never bound to anything is invisible from the view model.
+{
+    const int Left = 60, Right = 1040, Top = 30, Bottom = 660, MidY = 400;
+
+    var dark = ThemeManager.Default;
+
+    // Solid first, which doubles as the check that the sampler reads the
+    // channels in the right order — a swapped R and B would make #16181D come
+    // back as #1D1816 and fail here rather than silently poisoning the rest.
+    ThemeManager.ApplyPalette(dark);
+    Check("solid background paints the page colour",
+        Near(Sample(main, Right, Bottom), dark.Background),
+        Show(Sample(main, Right, Bottom)));
+
+    // Deliberately garish primaries: a fade between two near-identical greys
+    // would pass whatever the direction, and the point of these is to fail
+    // loudly when the endpoints are wrong.
+    ThemePalette Grad(GradientDirection dir) => dark with
+    {
+        Background = "#FF0000",
+        GradientTo = "#0000FF",
+        BackgroundMode = StartupBackgroundMode.Gradient,
+        GradientDirection = dir,
+    };
+
+    ThemeManager.ApplyPalette(Grad(GradientDirection.Vertical));
+    var vTop = Sample(main, Right, Top);
+    var vBottom = Sample(main, Right, Bottom);
+    var vLeft = Sample(main, Left, MidY);
+    var vRight = Sample(main, Right, MidY);
+
+    Check("vertical gradient starts at the page colour", Near(vTop, "#FF0000", 20), Show(vTop));
+    Check("vertical gradient ends at the far colour", Near(vBottom, "#0000FF", 20), Show(vBottom));
+    // The discriminating half: without this, a gradient hardcoded to run
+    // horizontally would satisfy nothing above but still look plausible.
+    Check("vertical gradient does not vary across the width",
+        Near(vLeft, Show(vRight), 2), $"{Show(vLeft)} vs {Show(vRight)}");
+
+    ThemeManager.ApplyPalette(Grad(GradientDirection.Horizontal));
+    var hLeft = Sample(main, Left, MidY);
+    var hRight = Sample(main, Right, MidY);
+    var hTop = Sample(main, Right, Top);
+    var hBottom = Sample(main, Right, Bottom);
+
+    Check("horizontal gradient starts at the page colour", Near(hLeft, "#FF0000", 20), Show(hLeft));
+    Check("horizontal gradient ends at the far colour", Near(hRight, "#0000FF", 20), Show(hRight));
+    Check("horizontal gradient does not vary down the height",
+        Near(hTop, Show(hBottom), 2), $"{Show(hTop)} vs {Show(hBottom)}");
+
+    Capture(main, "startup-gradient");
+
+    // An empty far colour is documented to fade to the panel colour, which is
+    // what makes a hand-written partial entry produce a real gradient.
+    ThemeManager.ApplyPalette(dark with
+    {
+        BackgroundMode = StartupBackgroundMode.Gradient,
+        GradientTo = "",
+    });
+    Check("an unset gradient colour falls back to the panel colour",
+        Near(Sample(main, Right, Bottom), dark.Surface, 20),
+        Show(Sample(main, Right, Bottom)));
+
+    // ---- Images ----
+    //
+    // A 64px tile, green on the left half and magenta on the right. The split
+    // is what separates the three fits: at x=500 and x=600 the two halves land
+    // the opposite way round under stretching and under tiling, so a fit that
+    // silently did the wrong one cannot pass both.
+    var imagePath = Path.Combine(dataHome, "tile.png");
+    {
+        var rtb = new Avalonia.Media.Imaging.RenderTargetBitmap(
+            new PixelSize(64, 64), new Vector(96, 96));
+        using (var ctx = rtb.CreateDrawingContext())
+        {
+            ctx.DrawRectangle(new SolidColorBrush(Color.Parse("#FFAA00")), null,
+                new Rect(0, 0, 32, 64));
+            ctx.DrawRectangle(new SolidColorBrush(Color.Parse("#00AAFF")), null,
+                new Rect(32, 0, 32, 64));
+        }
+        rtb.Save(imagePath);
+        rtb.Dispose();
+    }
+    Check("test image written", File.Exists(imagePath));
+
+    ThemePalette Img(BackgroundImageFit fit, string path) => dark with
+    {
+        BackgroundMode = StartupBackgroundMode.Image,
+        BackgroundImage = path,
+        BackgroundImageFit = fit,
+    };
+
+    // Stretched: scaled to cover 1100x700, so the halves split at the window's
+    // middle — green left of 550, magenta right of it.
+    ThemeManager.ApplyPalette(Img(BackgroundImageFit.Stretch, imagePath));
+    Check("stretched image covers the left of the split",
+        Near(Sample(main, 500, MidY), "#FFAA00"), Show(Sample(main, 500, MidY)));
+    Check("stretched image covers the right of the split",
+        Near(Sample(main, 600, MidY), "#00AAFF"), Show(Sample(main, 600, MidY)));
+    Check("stretched image reaches the far corner",
+        Near(Sample(main, Right, Bottom), "#00AAFF"), Show(Sample(main, Right, Bottom)));
+    Capture(main, "startup-image-stretched");
+
+    // Tiled: 64px tiles from the origin, so 500 falls in a tile's magenta half
+    // (500 mod 64 = 52) and 600 in a green one (600 mod 64 = 24) — the exact
+    // opposite of stretching at the same two points.
+    ThemeManager.ApplyPalette(Img(BackgroundImageFit.Tile, imagePath));
+    Check("tiled image repeats rather than scaling",
+        Near(Sample(main, 500, MidY), "#00AAFF"), Show(Sample(main, 500, MidY)));
+    Check("tiled image repeats rather than scaling (second probe)",
+        Near(Sample(main, 600, MidY), "#FFAA00"), Show(Sample(main, 600, MidY)));
+    Check("tiled image reaches the far corner",
+        Sample(main, Right, Bottom) is { } tc
+        && (Near(tc, "#FFAA00") || Near(tc, "#00AAFF")),
+        Show(Sample(main, Right, Bottom)));
+    Capture(main, "startup-image-tiled");
+
+    // Centred: drawn once at 64x64 in the middle, so it covers 518..582 and
+    // nothing else. The far corner falling back to the page colour is what
+    // separates this from both of the above.
+    ThemeManager.ApplyPalette(Img(BackgroundImageFit.Center, imagePath));
+    Check("centred image is drawn at the centre",
+        Near(Sample(main, 530, 350), "#FFAA00"), Show(Sample(main, 530, 350)));
+    Check("centred image is not scaled up",
+        Near(Sample(main, Right, Bottom), dark.Background),
+        Show(Sample(main, Right, Bottom)));
+    Capture(main, "startup-image-centred");
+
+    // A path that no longer resolves must fall back rather than fail to draw.
+    ThemeManager.ApplyPalette(Img(BackgroundImageFit.Stretch,
+        Path.Combine(dataHome, "does-not-exist.png")));
+    Check("a missing image falls back to the page colour",
+        Near(Sample(main, Right, Bottom), dark.Background),
+        Show(Sample(main, Right, Bottom)));
+
+    // Not an image at all — a hand-edited settings file can name anything.
+    var notAnImage = Path.Combine(dataHome, "notes.txt");
+    File.WriteAllText(notAnImage, "this is not a png");
+    ThemeManager.ApplyPalette(Img(BackgroundImageFit.Stretch, notAnImage));
+    Check("a file that is not an image falls back to the page colour",
+        Near(Sample(main, Right, Bottom), dark.Background),
+        Show(Sample(main, Right, Bottom)));
+
+    ThemeManager.ApplyPalette(dark);
+    Check("background returns to solid after the theme is put back",
+        Near(Sample(main, Right, Bottom), dark.Background),
+        Show(Sample(main, Right, Bottom)));
+}
+
+// ---- Create a folder through the actual dialog flow ----
+var startup = (StartupViewModel)vm.Current!;
+var newFolderTask = startup.NewFolderCommand.ExecuteAsync(null);
+Pump();
+
+Check("new-folder prompt appeared", vm.Dialog is TextPromptViewModel);
+Capture(main, "dialog-new-folder");
+
+if (vm.Dialog is TextPromptViewModel prompt)
+{
+    prompt.Value = "Passwords";
+    prompt.AcceptCommand.Execute(null);
+}
+Pump();
+
+// Creating a folder opens it immediately.
+for (var i = 0; i < 40 && vm.Current is not FolderViewModel; i++) Pump();
+
+Check("folder opened after creation", vm.Current is FolderViewModel,
+    vm.Current?.GetType().Name);
+Capture(main, "folder-empty");
+
+var folder = vm.Current as FolderViewModel;
+if (folder is null)
+{
+    Console.WriteLine("\nCannot continue without an open folder.");
+    return 1;
+}
+
+Check("folder has one tab", folder.Tabs.Count == 1, $"{folder.Tabs.Count} tabs");
+Check("no document selected yet", folder.ShowNoDocument);
+
+// The titlebar must never name the open folder: other processes can read window
+// titles, so a folder name there leaks what the vault holds. Asserted on the
+// Window itself rather than a view-model property, since the binding is the
+// thing that could put it back.
+Check("titlebar does not name the open folder",
+    main.Title == "SoWrite", main.Title);
+
+// ---- Add a document ----
+var newDocTask = folder.NewDocumentCommand.ExecuteAsync(null);
+Pump();
+if (vm.Dialog is TextPromptViewModel docPrompt)
+{
+    docPrompt.Value = "Email logins";
+    docPrompt.AcceptCommand.Execute(null);
+}
+Pump();
+
+Check("document created", folder.ActiveDocument?.Title == "Email logins",
+    folder.ActiveDocument?.Title);
+Check("editor is visible", folder.ShowEditor);
+
+folder.ActiveDocument!.Content =
+    "gmail — alice@example.com\npassword: hunter2\n\nwork mail\npassword: hunter2\n";
+Pump();
+Capture(main, "editor-with-text");
+
+// ---- Find / Replace ----
+folder.FindReplace.Show();
+folder.FindReplace.SearchText = "hunter2";
+Pump();
+Capture(main, "find-replace-open");
+
+folder.FindReplace.ReplaceText = "REDACTED";
+folder.FindReplace.ReplaceAllCommand.Execute(null);
+Pump();
+
+Check("replace all rewrote both matches",
+    folder.ActiveDocument!.Content.Split("REDACTED").Length - 1 == 2,
+    folder.FindReplace.Status);
+Check("replace-all reported count", folder.FindReplace.Status == "Replaced 2 occurrences.",
+    folder.FindReplace.Status);
+
+folder.FindReplace.SearchText = "work";
+folder.FindReplace.FindNextCommand.Execute(null);
+Pump();
+Check("find next located a match", folder.FindReplace.Status is null, folder.FindReplace.Status);
+
+folder.FindReplace.SearchText = "nothing-here";
+folder.FindReplace.FindNextCommand.Execute(null);
+Pump();
+Check("missing term reports no matches", folder.FindReplace.Status == "No matches.",
+    folder.FindReplace.Status);
+folder.FindReplace.Hide();
+Pump();
+
+// ---- Password generator dialog ----
+var genTask = folder.GeneratePasswordCommand.ExecuteAsync(null);
+Pump();
+Check("generator dialog appeared", vm.Dialog is PasswordGeneratorViewModel);
+Capture(main, "dialog-generator");
+
+var generated = "";
+if (vm.Dialog is PasswordGeneratorViewModel gen)
+{
+    generated = gen.Generated;
+    Check("generator produced a password", generated.Length >= 8, generated);
+    gen.InsertCommand.Execute(null);
+}
+Pump();
+Check("generated password inserted into document",
+    folder.ActiveDocument!.Content.Contains(generated));
+Capture(main, "editor-after-insert");
+
+// ---- Double-click token selection, against the real TextBox ----
+{
+    var view = main.GetVisualDescendants().OfType<SoWrite.Views.FolderView>().FirstOrDefault();
+    Check("folder view found in visual tree", view is not null);
+
+    var editor = main.GetVisualDescendants().OfType<TextBox>()
+        .FirstOrDefault(t => t.Name == "Editor");
+    Check("editor TextBox found", editor is not null);
+
+    if (view is not null && editor is not null)
+    {
+        const string password = "Y*jSz]&Aa}h@h2*qHU";
+        folder.ActiveDocument!.Content = $"gmail\npassword: {password} (work)\n";
+        Pump();
+
+        var at = editor.Text!.IndexOf(password, StringComparison.Ordinal);
+
+        // Caret in the middle of the password, then select as a double-click would.
+        editor.CaretIndex = at + 6;
+        view.SelectTokenAtCaret();
+        Pump();
+
+        var lo = Math.Min(editor.SelectionStart, editor.SelectionEnd);
+        var hi = Math.Max(editor.SelectionStart, editor.SelectionEnd);
+        var selected = editor.Text[lo..hi];
+        Check("real TextBox selects whole password token", selected == password, selected);
+        Check("selection excludes surrounding spaces",
+            !selected.StartsWith(' ') && !selected.EndsWith(' '));
+
+        // A token bounded by newline on the left and space on the right.
+        editor.CaretIndex = editor.Text.IndexOf("password:", StringComparison.Ordinal) + 3;
+        view.SelectTokenAtCaret();
+        Pump();
+        lo = Math.Min(editor.SelectionStart, editor.SelectionEnd);
+        hi = Math.Max(editor.SelectionStart, editor.SelectionEnd);
+        Check("token bounded by newline and space", editor.Text[lo..hi] == "password:",
+            editor.Text[lo..hi]);
+
+        Capture(main, "double-click-token-selected");
+    }
+}
+
+// ---- Rename the document in place, by actually clicking its title ----
+{
+    // The title is a TextBox at all times now, styled to look like a heading
+    // until it is hovered or focused. There is no TextBlock to swap with.
+    var titleBox = main.GetVisualDescendants().OfType<TextBox>()
+        .FirstOrDefault(t => t.Name == "TitleEditor");
+
+    Check("header title field found", titleBox is not null);
+    Check("no separate title block remains",
+        !main.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Classes.Contains("doc-title")));
+
+    if (titleBox is not null)
+    {
+        // Clicks the centre of the title through the headless input stack, so
+        // hit-testing and the focus wiring are exercised rather than assumed.
+        //
+        // Every call asserts that the edit actually armed. Without that the
+        // later checks pass vacuously: a click that does nothing leaves the
+        // title untouched, which is exactly what "Escape left the title alone"
+        // is looking for.
+        void ClickTitle(string what)
+        {
+            var origin = titleBox.TranslatePoint(default, main) ?? default;
+            var point = origin + new Point(titleBox.Bounds.Width / 2, titleBox.Bounds.Height / 2);
+
+            main.MouseDown(point, MouseButton.Left);
+            main.MouseUp(point, MouseButton.Left);
+            Pump();
+
+            // Both halves matter: armed but unfocused would not receive typing,
+            // and focused but unarmed would swallow it.
+            Check($"clicking the title starts an edit ({what})",
+                folder.IsRenamingDocument && titleBox.IsFocused,
+                $"armed={folder.IsRenamingDocument} focused={titleBox.IsFocused}");
+        }
+
+        Check("title field shows the title before any click", titleBox.Text == "Email logins",
+            titleBox.Text);
+        Check("title field is not armed before the click", !folder.IsRenamingDocument);
+        Check("title field is not focused before the click", !titleBox.IsFocused);
+
+        // The whole header width is the click target, not just the glyphs. The
+        // header's own width less the buttons and the accent rule is the bar to
+        // clear; a field sized to its text would be a fraction of it.
+        var headerWidth = titleBox.FindAncestorOfType<Border>()?.Bounds.Width ?? 0;
+        Check("the click target spans most of the header",
+            headerWidth > 0 && titleBox.Bounds.Width > headerWidth * 0.5,
+            $"{titleBox.Bounds.Width:F0} of {headerWidth:F0}");
+
+        ClickTitle("first");
+
+        Check("title field keeps showing the title", titleBox.Text == "Email logins",
+            titleBox.Text);
+        Check("title field has focus", titleBox.IsFocused);
+        Capture(main, "title-rename-open");
+
+        // Enter commits.
+        titleBox.Text = "Mail accounts";
+        Pump();
+        main.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+        Pump();
+
+        Check("Enter applied the new title", folder.ActiveDocument!.Title == "Mail accounts",
+            folder.ActiveDocument!.Title);
+        Check("edit disarmed after Enter", !folder.IsRenamingDocument);
+        Check("header shows the new title", titleBox.Text == "Mail accounts", titleBox.Text);
+        Check("document listing shows the new title",
+            folder.ActiveTab!.Documents.Any(d => d.Title == "Mail accounts"));
+        Capture(main, "title-renamed");
+
+        // Escape abandons.
+        ClickTitle("for escape");
+        titleBox.Text = "Discarded";
+        Pump();
+        main.KeyPressQwerty(PhysicalKey.Escape, RawInputModifiers.None);
+        Pump();
+
+        Check("Escape disarmed the edit", !folder.IsRenamingDocument);
+        Check("Escape left the title alone", folder.ActiveDocument!.Title == "Mail accounts",
+            folder.ActiveDocument!.Title);
+        // The field is the header, so abandoning an edit has to put the real
+        // title back on screen rather than leave the discarded text showing.
+        Check("Escape restored the title in the field", titleBox.Text == "Mail accounts",
+            titleBox.Text);
+
+        // A blank name is a no-op, not a document with no title.
+        ClickTitle("for blank");
+        titleBox.Text = "   ";
+        Pump();
+        main.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+        Pump();
+
+        Check("blank title rejected", folder.ActiveDocument!.Title == "Mail accounts",
+            folder.ActiveDocument!.Title);
+        Check("the rejected blank is wound back in the field",
+            titleBox.Text == "Mail accounts", $"'{titleBox.Text}'");
+
+        // Surrounding whitespace is trimmed, as the rename dialog used to do.
+        ClickTitle("for trim");
+        titleBox.Text = "  Mail accounts  ";
+        Pump();
+        main.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+        Pump();
+        Check("typed title is trimmed", folder.ActiveDocument!.Title == "Mail accounts",
+            $"'{folder.ActiveDocument!.Title}'");
+        Check("the untrimmed text does not stay in the field",
+            titleBox.Text == "Mail accounts", $"'{titleBox.Text}'");
+
+        // Clicking away accepts the edit, the way an in-place rename is
+        // expected to behave — no explicit confirm step.
+        ClickTitle("for click-away");
+        titleBox.Text = "Committed by leaving";
+        Pump();
+        main.GetVisualDescendants().OfType<TextBox>().First(t => t.Name == "Editor").Focus();
+        Pump();
+
+        Check("leaving the box applied the title",
+            folder.ActiveDocument!.Title == "Committed by leaving", folder.ActiveDocument!.Title);
+        Check("edit disarmed after clicking away", !folder.IsRenamingDocument);
+
+        ClickTitle("to undo the click-away rename");
+        titleBox.Text = "Mail accounts";
+        Pump();
+        main.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+        Pump();
+
+        // Switching documents mid-edit must abandon the rename, not land the
+        // half-typed name on whichever document is open by then.
+        var scratchTask = folder.NewDocumentCommand.ExecuteAsync(null);
+        Pump();
+        if (vm.Dialog is TextPromptViewModel scratchPrompt)
+        {
+            scratchPrompt.Value = "Scratch";
+            scratchPrompt.AcceptCommand.Execute(null);
+        }
+        Pump();
+        Check("scratch document created", folder.ActiveDocument?.Title == "Scratch",
+            folder.ActiveDocument?.Title);
+
+        var mailDoc = folder.ActiveTab!.Documents.First(d => d.Title == "Mail accounts");
+        var scratchDoc = folder.ActiveTab!.Documents.First(d => d.Title == "Scratch");
+
+        ClickTitle("on the scratch document");
+        titleBox.Text = "Hijacked";
+        Pump();
+
+        folder.ActiveDocument = mailDoc;
+        Pump();
+
+        // The edit no longer targets the document being left. It is the target
+        // rather than the armed flag that matters: the field keeps focus across
+        // the switch and re-arms against the incoming document, so the flag goes
+        // back to true. What must never happen is a commit still pointing at the
+        // document that was switched away from.
+        Check("switching documents drops the rename target",
+            !ReferenceEquals(folder.RenamingDocument, scratchDoc),
+            folder.RenamingDocument?.Title);
+        Check("half-typed name did not land on the document switched away from",
+            scratchDoc.Title == "Scratch", scratchDoc.Title);
+        Check("half-typed name did not land on the document switched to",
+            mailDoc.Title == "Mail accounts", mailDoc.Title);
+
+        // The field is permanently on screen, so it can still hold the caret
+        // after a switch it did not initiate. It has to re-point itself at the
+        // document that is open now: showing its title, and armed against it.
+        // Left disarmed while focused it would quietly eat what was typed next.
+        Check("focused title field survived the switch", titleBox.IsFocused);
+        Check("the field shows the document switched to", titleBox.Text == "Mail accounts",
+            titleBox.Text);
+        Check("the field re-armed against the document switched to",
+            folder.IsRenamingDocument);
+
+        // Typed without another click, to prove the re-arm actually took.
+        titleBox.Text = "Email logins";
+        Pump();
+        main.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+        Pump();
+
+        Check("typing after the switch renames the document now open",
+            mailDoc.Title == "Email logins", mailDoc.Title);
+        Check("renamed back for the remaining checks",
+            folder.ActiveDocument!.Title == "Email logins", folder.ActiveDocument!.Title);
+        Check("the switched-away document was left alone",
+            scratchDoc.Title == "Scratch", scratchDoc.Title);
+
+        // Drop the scratch document through the real delete path.
+        var deleteTask = folder.DeleteDocumentCommand.ExecuteAsync(scratchDoc);
+        Pump();
+        if (vm.Dialog is ConfirmViewModel scratchConfirm)
+            scratchConfirm.ConfirmCommand.Execute(null);
+        Pump();
+        Check("scratch document removed",
+            folder.ActiveTab!.Documents.All(d => d.Title != "Scratch"));
+
+        folder.ActiveDocument = mailDoc;
+        Pump();
+    }
+}
+
+// ---- Protect the document ----
+var protectTask = folder.ProtectDocumentCommand.ExecuteAsync(null);
+Pump();
+Check("set-password dialog appeared", vm.Dialog is SetPasswordViewModel);
+
+if (vm.Dialog is SetPasswordViewModel setPw)
+{
+    setPw.Password = "s3cret-doc-pass";
+    setPw.Confirm = "s3cret-doc-pass";
+    setPw.Hint = "the usual";
+    Pump();
+    Check("strength meter reports strong", setPw.StrengthText.Contains("trong"), setPw.StrengthText);
+    Check("no mismatch when confirmed", setPw.Mismatch is null);
+    Capture(main, "dialog-set-password");
+    setPw.ApplyCommand.Execute(null);
+}
+Pump();
+
+Check("document now protected", folder.ActiveDocument!.IsProtected);
+Check("document still readable while unlocked", !folder.ActiveDocument!.IsLocked);
+
+// ---- Lock it and confirm the body is gone from memory ----
+var bodyBefore = folder.ActiveDocument!.Content;
+
+// Locking replaces the header with the locked panel, so a rename left open
+// across it must be abandoned rather than applied to an invisible header.
+folder.RenameDocumentCommand.Execute(null);
+Pump();
+Check("edit armed before locking", folder.IsRenamingDocument);
+folder.DocumentTitleDraft = "Renamed while locking";
+Pump();
+
+folder.LockDocumentCommand.Execute(null);
+Pump();
+
+Check("locking cancelled the open rename", !folder.IsRenamingDocument);
+Check("title survived the lock unchanged", folder.ActiveDocument!.Title == "Email logins",
+    folder.ActiveDocument!.Title);
+
+// A locked document cannot be renamed at all — its title is all that is left.
+folder.RenameDocumentCommand.Execute(null);
+Pump();
+Check("locked document refuses to arm a rename", !folder.IsRenamingDocument);
+
+
+Check("document locked", folder.ActiveDocument!.IsLocked);
+Check("plaintext cleared on lock", folder.ActiveDocument!.Content.Length == 0);
+Check("locked panel showing", folder.ShowDocumentLocked);
+Check("preview hides content", folder.ActiveDocument!.Preview == "Locked");
+Capture(main, "document-locked");
+
+// ---- Unlock: wrong password then right one ----
+var unlockTask = folder.UnlockDocumentCommand.ExecuteAsync(null);
+Pump();
+Check("unlock dialog appeared", vm.Dialog is UnlockViewModel);
+
+if (vm.Dialog is UnlockViewModel unlock)
+{
+    Check("hint shown on unlock prompt", unlock.Hint == "the usual", unlock.Hint);
+    Capture(main, "dialog-unlock");
+
+    unlock.Password = "wrong";
+    unlock.UnlockCommand.Execute(null);
+    for (var i = 0; i < 200 && unlock.Error is null; i++) { Pump(); Thread.Sleep(10); }
+    Check("wrong password reported", unlock.Error == "Incorrect password.", unlock.Error);
+    Check("still locked after wrong password", folder.ActiveDocument!.IsLocked);
+
+    unlock.Password = "s3cret-doc-pass";
+    unlock.UnlockCommand.Execute(null);
+    for (var i = 0; i < 200 && folder.ActiveDocument!.IsLocked; i++) { Pump(); Thread.Sleep(10); }
+}
+Pump();
+
+Check("document unlocked with right password", !folder.ActiveDocument!.IsLocked);
+Check("body restored exactly", folder.ActiveDocument!.Content == bodyBefore);
+Capture(main, "document-unlocked");
+
+// ---- Second tab ----
+var tabTask = folder.NewTabCommand.ExecuteAsync(null);
+Pump();
+if (vm.Dialog is TextPromptViewModel tabPrompt)
+{
+    tabPrompt.Value = "Bank";
+    tabPrompt.AcceptCommand.Execute(null);
+}
+Pump();
+Check("second tab added", folder.Tabs.Count == 2, $"{folder.Tabs.Count}");
+Check("new tab is active", folder.ActiveTab?.Title == "Bank", folder.ActiveTab?.Title);
+Capture(main, "second-tab");
+
+// ---- Protect the whole tab: locking it must hide document titles ----
+folder.ActiveTab = folder.Tabs[0];
+Pump();
+var protectTabTask = folder.ProtectTabCommand.ExecuteAsync(null);
+Pump();
+if (vm.Dialog is SetPasswordViewModel tabPw)
+{
+    tabPw.Password = "tab-pass-123";
+    tabPw.Confirm = "tab-pass-123";
+    tabPw.ApplyCommand.Execute(null);
+}
+Pump();
+Check("tab now protected", folder.ActiveTab!.IsProtected);
+
+// ---- Lock all (the same path the idle timer uses) ----
+var lockedSomething = folder.LockAllProtected();
+Pump();
+Check("lock-all reported work done", lockedSomething);
+Check("tab is locked", folder.ActiveTab!.IsLocked);
+Check("document titles hidden while tab locked", folder.ActiveTab!.Documents.Count == 0);
+Check("locked-tab panel showing", folder.ShowTabLocked);
+Capture(main, "tab-locked");
+
+// Unlock the tab again and confirm the document came back intact.
+var unlockTabTask = folder.UnlockTabCommand.ExecuteAsync(null);
+Pump();
+if (vm.Dialog is UnlockViewModel tabUnlock)
+{
+    tabUnlock.Password = "tab-pass-123";
+    tabUnlock.UnlockCommand.Execute(null);
+    for (var i = 0; i < 200 && folder.ActiveTab!.IsLocked; i++) { Pump(); Thread.Sleep(10); }
+}
+Pump();
+Check("tab unlocked", !folder.ActiveTab!.IsLocked);
+Check("document list restored", folder.ActiveTab!.Documents.Count == 1);
+Check("document inside is still individually protected",
+    folder.ActiveTab!.Documents[0].IsProtected && folder.ActiveTab!.Documents[0].IsLocked);
+
+// ---- Saving is event-driven, not timed ----
+{
+    var storeNow = new VaultStore();
+    var entryNow = storeNow.ListFolders().First(f => f.Title == "Passwords");
+
+    string OnDisk() =>
+        File.ReadAllText(entryNow.FilePath);
+
+    // Work in the unprotected "Bank" tab: the Main tab is password protected by
+    // this point, so its documents are ciphertext and plaintext markers could
+    // never show up on disk regardless of when we save.
+    folder.ActiveTab = folder.Tabs.First(t => t.Title == "Bank");
+    Pump();
+    Check("switched to the unprotected tab", folder.ActiveTab!.IsProtected == false);
+
+    // Add a second document so we can leave one for the other.
+    var d2Task = folder.NewDocumentCommand.ExecuteAsync(null);
+    Pump();
+    if (vm.Dialog is TextPromptViewModel p2) { p2.Value = "Scratch"; p2.AcceptCommand.Execute(null); }
+    Pump();
+    Check("first document created in Bank", folder.ActiveTab!.Documents.Count == 1,
+        $"{folder.ActiveTab!.Documents.Count}");
+
+    var d3Task = folder.NewDocumentCommand.ExecuteAsync(null);
+    Pump();
+    if (vm.Dialog is TextPromptViewModel p3) { p3.Value = "Scratch 2"; p3.AcceptCommand.Execute(null); }
+    Pump();
+    Check("second document created in Bank", folder.ActiveTab!.Documents.Count == 2,
+        $"{folder.ActiveTab!.Documents.Count}");
+
+    // Type into it. Nothing should reach disk yet.
+    const string marker = "UNSAVED-MARKER-9f3a";
+    folder.ActiveDocument!.Content = marker;
+    Pump();
+    Check("edit marks the document dirty", folder.HasUnsavedEdits);
+    Check("edit not written to disk yet", !OnDisk().Contains(marker));
+
+    // Waiting must not write anything: there is no periodic auto-save. Idle is
+    // parked far away so this isolates the "is there a save timer?" question.
+    folder.IdleTimeout = TimeSpan.FromMinutes(10);
+    folder.NoteActivity();
+    var before = OnDisk();
+    for (var i = 0; i < 40; i++) { Thread.Sleep(100); Pump(); }
+    Check("no timed auto-save after waiting", OnDisk() == before);
+    Check("still dirty after waiting", folder.HasUnsavedEdits);
+
+    // Leaving the document is what commits it.
+    folder.ActiveTab!.ActiveDocument = folder.ActiveTab!.Documents[0];
+    Pump();
+    Check("leaving the document saved it", OnDisk().Contains(marker));
+    Check("no longer dirty after leaving", !folder.HasUnsavedEdits);
+
+    // ---- Idle commits without leaving the document ----
+    folder.ActiveTab!.ActiveDocument = folder.ActiveTab!.Documents[1];
+    Pump();
+    const string idleMarker = "IDLE-MARKER-71bc";
+    folder.ActiveDocument!.Content = idleMarker;
+    Pump();
+    Check("idle marker not on disk yet", !OnDisk().Contains(idleMarker));
+
+    // A disabled idle window must never write, however long we wait.
+    folder.IdleTimeout = TimeSpan.Zero;
+    for (var i = 0; i < 30; i++) { Thread.Sleep(100); Pump(); }
+    Check("disabled idle window never saves", !OnDisk().Contains(idleMarker));
+    Check("still dirty while idle is disabled", folder.HasUnsavedEdits);
+
+    // Now let a short window genuinely elapse. CheckIdle is invoked directly
+    // because a DispatcherTimer does not tick under the headless platform; the
+    // elapsed-time decision, the save, the lock and the once-only guard are all
+    // still exercised for real.
+    folder.IdleTimeout = TimeSpan.FromMilliseconds(50);
+    folder.NoteActivity();
+
+    folder.CheckIdle();
+    Pump();
+    Check("idle does not fire before the window elapses", folder.HasUnsavedEdits);
+
+    Thread.Sleep(120);
+    folder.CheckIdle();
+    Pump();
+
+    Check("idle saved the open document", OnDisk().Contains(idleMarker));
+    Check("no longer dirty after idle save", !folder.HasUnsavedEdits);
+    Check("idle reported in the status bar",
+        folder.StatusMessage?.Contains("inactivity") == true, folder.StatusMessage);
+
+    // Idle must fire once per stretch, not on every tick.
+    var afterIdle = OnDisk();
+    folder.StatusMessage = null;
+    Thread.Sleep(120);
+    folder.CheckIdle();
+    folder.CheckIdle();
+    Pump();
+    Check("idle does not re-fire within the same stretch", OnDisk() == afterIdle);
+    Check("no repeat idle message", folder.StatusMessage is null, folder.StatusMessage);
+
+    // After real activity it must be able to fire again.
+    folder.ActiveDocument!.Content = idleMarker + " more";
+    folder.NoteActivity();
+    Thread.Sleep(120);
+    folder.CheckIdle();
+    Pump();
+    Check("idle fires again after new activity", OnDisk().Contains(idleMarker + " more"));
+
+    folder.IdleTimeout = TimeSpan.FromMinutes(10);
+    folder.NoteActivity();
+}
+
+// ---- Last-open document and caret position are remembered ----
+{
+    var bank = folder.Tabs.First(t => t.Title == "Bank");
+    folder.ActiveTab = bank;
+    Pump();
+
+    Check("Bank has two documents", bank.Documents.Count == 2, $"{bank.Documents.Count}");
+    var first = bank.Documents[0];
+    var second = bank.Documents[1];
+
+    var editorBox = main.GetVisualDescendants().OfType<TextBox>().First(t => t.Name == "Editor");
+
+    // Deliberately mismatched lengths and positions. If the caret were merely
+    // left wherever the TextBox happened to have it, the short document could
+    // not show 3 while the long one shows 150 — a caret carried over from the
+    // long document would clamp, not land on 3.
+    bank.ActiveDocument = first;
+    Pump();
+    first.Content = "short text";                      // 10 chars
+    Pump();
+    editorBox.CaretIndex = 3;
+    Pump();
+    Check("caret mirrored into the short document", first.CaretIndex == 3, $"{first.CaretIndex}");
+
+    bank.ActiveDocument = second;
+    Pump();
+    second.Content = new string('x', 200);
+    Pump();
+    editorBox.CaretIndex = 150;
+    Pump();
+    Check("caret mirrored into the long document", second.CaretIndex == 150, $"{second.CaretIndex}");
+
+    // Back to the short one: 150 is not even a valid offset there.
+    bank.ActiveDocument = first;
+    Pump();
+    Check("short document restored its own caret", editorBox.CaretIndex == 3,
+        $"{editorBox.CaretIndex}");
+    Check("long document kept its stored caret", second.CaretIndex == 150, $"{second.CaretIndex}");
+
+    bank.ActiveDocument = second;
+    Pump();
+    Check("long document restored its own caret", editorBox.CaretIndex == 150,
+        $"{editorBox.CaretIndex}");
+
+    // Switch tabs and back: the tab must reopen its own last document.
+    folder.ActiveTab = folder.Tabs.First(t => t.Title == "Main");
+    Pump();
+    folder.ActiveTab = bank;
+    Pump();
+    Check("tab reopened its last document", bank.ActiveDocument == second,
+        bank.ActiveDocument?.Title);
+
+    // The list must visibly agree with the view model: it is possible for the
+    // editor to show the right document while the ListBox highlights nothing.
+    var docList = main.GetVisualDescendants().OfType<ListBox>()
+        .First(l => l.Classes.Contains("docs"));
+    Check("document list highlights the reopened document",
+        ReferenceEquals(docList.SelectedItem, second),
+        (docList.SelectedItem as DocumentViewModel)?.Title ?? "<none>");
+    Check("caret restored after tab switch", editorBox.CaretIndex == 150, $"{editorBox.CaretIndex}");
+
+    folder.SaveCommand.Execute(null);
+    Pump();
+}
+
+// ---- The *view*, not just the caret, comes back where it was ----
+//
+// Restoring only the caret index passes every view-model assertion and still
+// looks wrong on screen: the editor scrolls just far enough to bring the caret
+// into sight, so the same stored caret lands at the bottom of the viewport when
+// you arrive from a document scrolled above it and at the top when you arrive
+// from one scrolled below. Measured at 444px apart on a 461px viewport before
+// the scroll offset was stored alongside the caret.
+//
+// The anchor here is the offset itself rather than the caret, because the caret
+// was already correct in both cases — asserting on it cannot see this bug.
+double scrollToSurviveDisk;
+{
+    var bank = folder.Tabs.First(t => t.Title == "Bank");
+    folder.ActiveTab = bank;
+    Pump();
+
+    var a = bank.Documents[0];
+    var b = bank.Documents[1];
+    var editorBox = main.GetVisualDescendants().OfType<TextBox>().First(t => t.Name == "Editor");
+    ScrollViewer? Scroller() => editorBox.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault();
+
+    // Both documents must be long enough to scroll, or there is no offset to
+    // get wrong and every assertion below passes vacuously.
+    bank.ActiveDocument = a;
+    Pump();
+    a.Content = string.Join("\n", Enumerable.Range(0, 400).Select(i => $"alpha line {i}"));
+    b.Content = string.Join("\n", Enumerable.Range(0, 400).Select(i => $"beta line {i}"));
+    Pump();
+
+    bank.ActiveDocument = a;
+    Pump();
+    editorBox.CaretIndex = a.Content.IndexOf("alpha line 300", StringComparison.Ordinal);
+    Pump();
+
+    var viewport = Scroller()?.Viewport.Height ?? 0;
+    var parked = Scroller()?.Offset.Y ?? -1;
+    Check("the editor actually scrolls in this test", viewport > 0 && parked > viewport,
+        $"offset {parked:F0}, viewport {viewport:F0}");
+    Check("scroll offset mirrored into the document", Math.Abs(a.ScrollOffset - parked) < 1,
+        $"{a.ScrollOffset:F1} vs {parked:F1}");
+
+    // Return to A from B scrolled *above* A's position, then from *below* it.
+    // These are the two cases that used to disagree by nearly a full screen.
+    double ReturnToA(int caretInB)
+    {
+        bank.ActiveDocument = b;
+        Pump();
+        editorBox.CaretIndex = caretInB;
+        Pump();
+        bank.ActiveDocument = a;
+        Pump();
+        return Scroller()?.Offset.Y ?? -1;
+    }
+
+    var fromAbove = ReturnToA(0);
+    var fromBelow = ReturnToA(b.Content.Length);
+
+    Check("returning from a document scrolled above lands where we left off",
+        Math.Abs(fromAbove - parked) < 2, $"{fromAbove:F1} vs {parked:F1}");
+    Check("returning from a document scrolled below lands in the same place",
+        Math.Abs(fromBelow - parked) < 2, $"{fromBelow:F1} vs {parked:F1}");
+    Check("the direction you arrive from no longer moves the view",
+        Math.Abs(fromAbove - fromBelow) < 2,
+        $"{Math.Abs(fromAbove - fromBelow):F1}px apart, viewport {viewport:F0}");
+
+    // The restore must not leave a corrupted offset behind for the next switch:
+    // the caret's own scrolling is mirrored into the document before we correct
+    // it, so a stale value here would resurface one switch later.
+    Check("the restored offset is what gets stored, not the caret's guess",
+        Math.Abs(a.ScrollOffset - parked) < 2, $"{a.ScrollOffset:F1} vs {parked:F1}");
+
+    // Scrolling away from the caret and switching must come back to where the
+    // scrollbar was, not to the caret. This is the case that decides *when* the
+    // offset is restored: the caret's own scrolling is deferred to a layout
+    // pass, so an offset written before that pass gets dragged back to the
+    // caret. Above, the stored offset happens to contain the caret and the two
+    // are indistinguishable — here they are a thousand pixels apart.
+    var away = parked - 1200;
+    Scroller()!.Offset = Scroller()!.Offset.WithY(away);
+    Pump();
+    Check("scrolled away from the caret", Math.Abs((Scroller()?.Offset.Y ?? -1) - away) < 2,
+        $"{Scroller()?.Offset.Y:F1} vs {away:F1}");
+    Check("the caret did not move with the scroll", editorBox.CaretIndex == a.CaretIndex,
+        $"{editorBox.CaretIndex} vs {a.CaretIndex}");
+
+    var backAfterScroll = ReturnToA(0);
+    Check("a scroll away from the caret is what gets restored",
+        Math.Abs(backAfterScroll - away) < 2, $"{backAfterScroll:F1} vs {away:F1}");
+
+    // Put it back on the caret for the disk round trip below.
+    Scroller()!.Offset = Scroller()!.Offset.WithY(parked);
+    Pump();
+
+    // Handed to the reopen-from-disk block further down, which is where the
+    // round trip through the vault file is checked.
+    scrollToSurviveDisk = parked;
+
+    // Leave Bank on the document the later disk checks expect.
+    bank.ActiveDocument = b;
+    Pump();
+    editorBox.CaretIndex = 150;
+    Pump();
+    folder.SaveCommand.Execute(null);
+    Pump();
+}
+
+// ---- Switching lands the keyboard in the editor, so the caret is visible ----
+//
+// A TextBox paints no caret while unfocused, so a perfectly restored position
+// is invisible if focus is left on the list that was clicked. IsFocused on the
+// control is the anchor rather than anything on the view model, which cannot
+// see focus at all.
+{
+    var bank = folder.Tabs.First(t => t.Title == "Bank");
+    var mainTabVm = folder.Tabs.First(t => t.Title == "Main");
+    folder.ActiveTab = bank;
+    Pump();
+
+    var editorBox = main.GetVisualDescendants().OfType<TextBox>().First(t => t.Name == "Editor");
+    var titleBox = main.GetVisualDescendants().OfType<TextBox>().First(t => t.Name == "TitleEditor");
+    // Take focus off the editor before each switch, or "the editor is focused"
+    // afterwards proves nothing — it was already. The Save button rather than
+    // the document list: ListBox.Focus() is a no-op here and left the editor
+    // focused, which made the first draft of these checks pass vacuously.
+    var saveButton = main.GetVisualDescendants().OfType<Button>()
+        .First(b => b.Content as string == "Save");
+
+    void Unfocus(string where)
+    {
+        saveButton.Focus();
+        Pump();
+        Check($"focus is off the editor before {where}", !editorBox.IsFocused);
+    }
+
+    Unfocus("the first switch");
+    bank.ActiveDocument = bank.Documents[0];
+    Pump();
+    Check("switching document focuses the editor", editorBox.IsFocused);
+    // Focus is a proxy; what was actually reported is that no caret appeared.
+    // Count pixels of the caret's own colour inside the editor: 0 before this
+    // fix, a 1px-wide bar after it. Nothing else in the editor is that colour.
+    //
+    // The colour is read off the presenter rather than hardcoded, so this keeps
+    // working if the palette moves — a literal would quietly count zero of a
+    // colour no longer used and report it as a missing caret.
+    {
+        var presenter = editorBox.GetVisualDescendants()
+            .OfType<Avalonia.Controls.Presenters.TextPresenter>().FirstOrDefault();
+        var caretColour = (presenter?.CaretBrush as ISolidColorBrush)?.Color;
+        Check("the editor exposes a caret colour to look for", caretColour is not null,
+            presenter?.CaretBrush?.ToString() ?? "no presenter");
+        var want = caretColour ?? Colors.Transparent;
+
+        var tl = editorBox.TranslatePoint(new Point(0, 0), main)!.Value;
+        int x0 = (int)tl.X, y0 = (int)tl.Y;
+        int w = (int)editorBox.Bounds.Width, h = (int)editorBox.Bounds.Height;
+
+        Pump();
+        using var frame = main.CaptureRenderedFrame()!;
+        var stride = w * 4;
+        var buf = System.Runtime.InteropServices.Marshal.AllocHGlobal(stride * h);
+        frame.CopyPixels(new PixelRect(x0, y0, w, h), buf, stride * h, stride);
+        var px = new byte[stride * h];
+        System.Runtime.InteropServices.Marshal.Copy(buf, px, 0, stride * h);
+        System.Runtime.InteropServices.Marshal.FreeHGlobal(buf);
+
+        var caretPixels = 0;
+        for (var y = 0; y < h; y++)
+        for (var x = 0; x < w; x++)
+        {
+            var i = y * stride + x * 4;                 // Rgba8888, not Bgra.
+            if (Math.Abs(px[i] - want.R) <= 8 && Math.Abs(px[i + 1] - want.G) <= 8
+                && Math.Abs(px[i + 2] - want.B) <= 8) caretPixels++;
+        }
+
+        // The caret blinks, so this reads the "on" phase. Focus was just taken
+        // and the caret just moved, both of which restart the blink visible, and
+        // Pump does not idle for the ~500ms it would take to go dark.
+        Check("a caret is actually painted in the editor", caretPixels > 0,
+            $"{caretPixels} caret-coloured pixels");
+    }
+
+    Unfocus("the second switch");
+    bank.ActiveDocument = bank.Documents[1];
+    Pump();
+    Check("switching to another document focuses the editor", editorBox.IsFocused);
+
+    // Same again across a tab switch, which is the other half of the report.
+    Unfocus("the tab switch");
+    folder.ActiveTab = mainTabVm;
+    Pump();
+    folder.ActiveTab = bank;
+    Pump();
+    Check("switching tab focuses the editor", editorBox.IsFocused);
+
+    // A field that legitimately owns the keyboard keeps it. Renaming the title
+    // and having a switch yank focus away mid-word would be worse than the bug
+    // being fixed.
+    titleBox.Focus();
+    Pump();
+    Check("the title field took focus", titleBox.IsFocused);
+    bank.ActiveDocument = bank.Documents[0];
+    Pump();
+    Check("a switch does not steal the keyboard from the title field",
+        titleBox.IsFocused && !editorBox.IsFocused,
+        $"title={titleBox.IsFocused} editor={editorBox.IsFocused}");
+
+    // Back to a clean state for the blocks below.
+    editorBox.Focus();
+    bank.ActiveDocument = bank.Documents[1];
+    Pump();
+}
+
+// ---- Find/Replace must not stay on screen through a lock ----
+{
+    var mainTab = folder.Tabs.First(t => t.Title == "Main");
+    folder.ActiveTab = mainTab;
+    Pump();
+
+    // Make sure the tab is open and a document is selected.
+    if (mainTab.IsLocked)
+    {
+        var t = folder.UnlockTabCommand.ExecuteAsync(null);
+        Pump();
+        if (vm.Dialog is UnlockViewModel u)
+        {
+            u.Password = "tab-pass-123";
+            u.UnlockCommand.Execute(null);
+            for (var i = 0; i < 200 && mainTab.IsLocked; i++) { Pump(); Thread.Sleep(10); }
+        }
+        Pump();
+    }
+
+    var doc = mainTab.Documents.First(d => d.Title == "Email logins");
+    mainTab.ActiveDocument = doc;
+    Pump();
+    if (doc.IsLocked)
+    {
+        var t = folder.UnlockDocumentCommand.ExecuteAsync(null);
+        Pump();
+        if (vm.Dialog is UnlockViewModel u2)
+        {
+            u2.Password = "s3cret-doc-pass";
+            u2.UnlockCommand.Execute(null);
+            for (var i = 0; i < 200 && doc.IsLocked; i++) { Pump(); Thread.Sleep(10); }
+        }
+        Pump();
+    }
+    Check("editor available before the find test", folder.ShowEditor);
+
+    // Open Find and put a sensitive-looking term in it.
+    folder.FindReplace.Show();
+    folder.FindReplace.SearchText = "hunter2";
+    folder.FindReplace.ReplaceText = "s3cret-replacement";
+    Pump();
+    Check("find panel visible while unlocked", folder.IsFindReplaceVisible);
+    Capture(main, "find-open-before-lock");
+
+    // Locking the document must take the panel off screen.
+    folder.LockDocumentCommand.Execute(null);
+    Pump();
+    Check("document locked", doc.IsLocked);
+    Check("find panel hidden by document lock", !folder.IsFindReplaceVisible);
+    Check("find intent remembered", folder.FindReplace.IsVisible);
+    Check("search term kept for restore", folder.FindReplace.SearchText == "hunter2");
+    Capture(main, "find-hidden-by-document-lock");
+
+    // Unlocking restores the panel and its terms.
+    var unlockBack = folder.UnlockDocumentCommand.ExecuteAsync(null);
+    Pump();
+    if (vm.Dialog is UnlockViewModel u3)
+    {
+        u3.Password = "s3cret-doc-pass";
+        u3.UnlockCommand.Execute(null);
+        for (var i = 0; i < 200 && doc.IsLocked; i++) { Pump(); Thread.Sleep(10); }
+    }
+    Pump();
+    Check("find panel restored after unlock", folder.IsFindReplaceVisible);
+    Check("search term restored", folder.FindReplace.SearchText == "hunter2");
+    Check("replace term restored", folder.FindReplace.ReplaceText == "s3cret-replacement");
+
+    // The reported case: an idle lock of the whole tab.
+    folder.IdleTimeout = TimeSpan.FromMilliseconds(50);
+    folder.NoteActivity();
+    Thread.Sleep(120);
+    folder.CheckIdle();
+    Pump();
+    Check("idle locked the tab", mainTab.IsLocked);
+    Check("find panel hidden by idle tab lock", !folder.IsFindReplaceVisible);
+    Check("find intent survives idle lock", folder.FindReplace.IsVisible);
+    Capture(main, "find-hidden-by-idle-tab-lock");
+
+    folder.IdleTimeout = TimeSpan.FromMinutes(10);
+    folder.NoteActivity();
+
+    // And it comes back once the tab is unlocked again.
+    var unlockTab2 = folder.UnlockTabCommand.ExecuteAsync(null);
+    Pump();
+    if (vm.Dialog is UnlockViewModel u4)
+    {
+        u4.Password = "tab-pass-123";
+        u4.UnlockCommand.Execute(null);
+        for (var i = 0; i < 200 && mainTab.IsLocked; i++) { Pump(); Thread.Sleep(10); }
+    }
+    Pump();
+
+    // The tab reopens its last document, which is itself still protected.
+    if (folder.ActiveDocument is { IsLocked: true })
+    {
+        Check("find still hidden while the reopened document is locked",
+            !folder.IsFindReplaceVisible);
+
+        var u5task = folder.UnlockDocumentCommand.ExecuteAsync(null);
+        Pump();
+        if (vm.Dialog is UnlockViewModel u5)
+        {
+            u5.Password = "s3cret-doc-pass";
+            u5.UnlockCommand.Execute(null);
+            for (var i = 0; i < 200 && folder.ActiveDocument!.IsLocked; i++) { Pump(); Thread.Sleep(10); }
+        }
+        Pump();
+    }
+
+    Check("find panel back after full unlock", folder.IsFindReplaceVisible);
+    folder.FindReplace.Hide();
+    Pump();
+    Check("hiding by hand still works", !folder.IsFindReplaceVisible);
+
+    // Leave the active tab where the later close/reopen assertions expect it.
+    folder.ActiveTab = folder.Tabs.First(t => t.Title == "Bank");
+    Pump();
+}
+
+// ---- Settings: themes, idle timeout, copy-on-insert ----
+{
+    var settingsTask = vm.ShowSettingsAsync();
+    Pump();
+    Check("settings dialog appeared", vm.Dialog is SettingsViewModel);
+
+    if (vm.Dialog is SettingsViewModel st)
+    {
+        Check("current theme preselected", st.SelectedTheme?.Key == "Dark", st.SelectedTheme?.Key);
+        Check("idle minutes seeded from settings", st.IdleLockMinutesAsInt == 10,
+            $"{st.IdleLockMinutesAsInt}");
+        Capture(main, "dialog-settings");
+
+        // Zero must read as "off", not as an accidental instant lock.
+        st.IdleLockMinutes = 0;
+        Pump();
+        Check("zero idle described as never", st.IdleLockDescription.Contains("Never"),
+            st.IdleLockDescription);
+
+        st.IdleLockMinutes = 25;
+        st.CopyPasswordOnInsert = false;
+        Pump();
+        Check("idle description reads naturally", st.IdleLockDescription == "Lock after 25 minutes of inactivity",
+            st.IdleLockDescription);
+
+        // Selecting a theme must repaint immediately, not on restart.
+        st.SelectedTheme = ThemeManager.Available.First(t => t.Key == "Light");
+        Pump();
+        var previewed = (Application.Current!.Resources["AppBackground"] as ISolidColorBrush)?.Color;
+        Check("theme preview applied live", previewed == Color.Parse("#FFFFFF"), previewed.ToString());
+        Capture(main, "theme-light-preview");
+
+        st.SaveCommand.Execute(null);
+    }
+    Pump();
+
+    Check("theme persisted to settings", settingsService.Current.Theme == "Light",
+        settingsService.Current.Theme);
+    Check("idle minutes persisted", settingsService.Current.IdleLockMinutes == 25);
+    Check("copy-on-insert persisted", !settingsService.Current.CopyPasswordOnInsert);
+    Check("open folder picked up the new idle timeout",
+        folder.IdleTimeout == TimeSpan.FromMinutes(25), $"{folder.IdleTimeout}");
+
+    // Settings must survive a restart.
+    var rehydrated = new SettingsService(settingsPath);
+    Check("settings survive reload", rehydrated.Current.Theme == "Light"
+        && rehydrated.Current.IdleLockMinutes == 25
+        && !rehydrated.Current.CopyPasswordOnInsert);
+
+    // Cancelling must roll the preview back rather than leave it applied.
+    var cancelTask = vm.ShowSettingsAsync();
+    Pump();
+    if (vm.Dialog is SettingsViewModel st2)
+    {
+        st2.SelectedTheme = ThemeManager.Available.First(t => t.Key == "Midnight");
+        Pump();
+        var mid = (Application.Current!.Resources["AppBackground"] as ISolidColorBrush)?.Color;
+        Check("cancel-path preview applied", mid == Color.Parse("#000000"), mid.ToString());
+
+        st2.Cancel();
+    }
+    Pump();
+    var afterCancel = (Application.Current!.Resources["AppBackground"] as ISolidColorBrush)?.Color;
+    Check("cancel reverted the theme", afterCancel == Color.Parse("#FFFFFF"), afterCancel.ToString());
+    Check("cancel left settings untouched", settingsService.Current.Theme == "Light");
+
+    // Render every theme so they can be eyeballed.
+    foreach (var t in ThemeManager.Available)
+    {
+        ThemeManager.Apply(t.Key);
+        Pump();
+        Capture(main, "theme-" + t.Key.ToLowerInvariant());
+    }
+
+    ThemeManager.Apply("Dark");
+    Pump();
+}
+
+// ---- Editor text colour must not change when it takes focus ----
+{
+    // FluentTheme sets a hardcoded Foreground for a focused TextBox — White on
+    // dark, Black on light — which overrode the palette's body colour and made
+    // the editor text visibly jump on click. Asserted on the TextPresenter
+    // rather than the TextBox because that is what actually paints the glyphs.
+    ThemeManager.Apply("Dark");
+    Pump();
+
+    var editorBox = main.GetVisualDescendants().OfType<TextBox>()
+        .FirstOrDefault(t => t.Name == "Editor");
+    var findBox = main.GetVisualDescendants().OfType<TextBox>()
+        .FirstOrDefault(t => t.Name == "FindBox");
+    Check("editor and find boxes found", editorBox is not null && findBox is not null);
+
+    if (editorBox is not null && findBox is not null)
+    {
+        var presenter = editorBox.GetVisualDescendants()
+            .OfType<Avalonia.Controls.Presenters.TextPresenter>().FirstOrDefault();
+        Check("editor text presenter found", presenter is not null);
+
+        var themeText = Color.Parse(ThemeManager.Resolve("Dark").Text);
+
+        findBox.Focus();
+        Pump();
+        var unfocused = (presenter?.Foreground as ISolidColorBrush)?.Color;
+        Check("unfocused editor text uses the theme colour", unfocused == themeText,
+            unfocused.ToString());
+
+        editorBox.Focus();
+        Pump();
+        var focused = (presenter?.Foreground as ISolidColorBrush)?.Color;
+        Check("focusing the editor does not change its text colour", focused == unfocused,
+            $"{focused} vs {unfocused}");
+        Check("focused editor text is the theme colour, not white", focused == themeText,
+            focused.ToString());
+
+        // Hovering has its own Fluent override, with the same hardcoded colour.
+        // Focus is parked on the find box first so this isolates :pointerover
+        // rather than passing on the strength of the :focus rule.
+        findBox.Focus();
+        Pump();
+
+        var editorOrigin = editorBox.TranslatePoint(default, main) ?? default;
+        main.MouseMove(editorOrigin + new Point(editorBox.Bounds.Width / 2,
+                                                editorBox.Bounds.Height / 2));
+        Pump();
+
+        Check("the editor is actually hovered", editorBox.IsPointerOver);
+        var hovered = (presenter?.Foreground as ISolidColorBrush)?.Color;
+        Check("hovering the editor does not change its text colour", hovered == themeText,
+            hovered.ToString());
+
+        // A plain (non-editor) TextBox hovered while unfocused, which is the
+        // other shape this could take.
+        // The panel has to be on screen or the box has no bounds to hover.
+        folder.FindReplace.Show();
+        Pump();
+        Check("find panel showing for the hover check", folder.IsFindReplaceVisible);
+
+        var findPresenter = findBox.GetVisualDescendants()
+            .OfType<Avalonia.Controls.Presenters.TextPresenter>().FirstOrDefault();
+        editorBox.Focus();
+        Pump();
+        var findOrigin = findBox.TranslatePoint(default, main) ?? default;
+        main.MouseMove(findOrigin + new Point(findBox.Bounds.Width / 2,
+                                              findBox.Bounds.Height / 2));
+        Pump();
+        Check("the find box is actually hovered", findBox.IsPointerOver);
+        var findHovered = (findPresenter?.Foreground as ISolidColorBrush)?.Color;
+        Check("hovering a plain text box does not change its text colour",
+            findHovered == themeText, findHovered.ToString());
+
+        // Move the pointer off it again so nothing later inherits the state.
+        main.MouseMove(new Point(2, 2));
+        Pump();
+        folder.FindReplace.Hide();
+        findBox.Focus();
+        Pump();
+
+        // The same must hold on a light theme, where Fluent's override is Black.
+        ThemeManager.Apply("Light");
+        Pump();
+        var lightText = Color.Parse(ThemeManager.Resolve("Light").Text);
+        editorBox.Focus();
+        Pump();
+        var lightFocused = (presenter?.Foreground as ISolidColorBrush)?.Color;
+        Check("light theme focused text is the theme colour, not black",
+            lightFocused == lightText, lightFocused.ToString());
+
+        ThemeManager.Apply("Dark");
+        Pump();
+    }
+}
+
+// ---- Editor font size ----
+{
+    var editorBox = main.GetVisualDescendants().OfType<TextBox>()
+        .FirstOrDefault(t => t.Name == "Editor");
+    Check("editor found for sizing", editorBox is not null);
+
+    if (editorBox is not null)
+    {
+        TypographyManager.Apply(14);
+        Pump();
+        Check("editor starts at the default size", Math.Abs(editorBox.FontSize - 14) < 0.01,
+            $"{editorBox.FontSize}");
+
+        // The real control has to resize, not just the setting.
+        TypographyManager.Apply(22);
+        Pump();
+        Check("the editor control resized", Math.Abs(editorBox.FontSize - 22) < 0.01,
+            $"{editorBox.FontSize}");
+        Capture(main, "editor-large-text");
+
+        TypographyManager.Apply(9);
+        Pump();
+        Check("the editor takes the smallest size", Math.Abs(editorBox.FontSize - 9) < 0.01,
+            $"{editorBox.FontSize}");
+
+        // Out-of-range values are clamped rather than applied.
+        Check("an absurd size is clamped on the way in", TypographyManager.Apply(500) == 32);
+        Pump();
+        Check("the editor never exceeds the maximum", editorBox.FontSize <= 32,
+            $"{editorBox.FontSize}");
+
+        // Chrome deliberately does not scale with it.
+        var docTitle = main.GetVisualDescendants().OfType<TextBox>()
+            .FirstOrDefault(t => t.Classes.Contains("doc-title"));
+        Check("the document title does not scale with the editor",
+            docTitle is not null && Math.Abs(docTitle.FontSize - 18) < 0.01,
+            $"{docTitle?.FontSize}");
+
+        TypographyManager.Apply(14);
+        Pump();
+    }
+
+    // Through the real settings dialog, with live preview and cancel.
+    var sizeTask = vm.ShowSettingsAsync();
+    Pump();
+    if (vm.Dialog is SettingsViewModel sz)
+    {
+        Check("font size seeded from settings", sz.EditorFontSizeAsInt == 14,
+            $"{sz.EditorFontSizeAsInt}");
+        Check("the default size says so", sz.EditorFontSizeDescription.Contains("default"),
+            sz.EditorFontSizeDescription);
+
+        sz.EditorFontSize = 20;
+        Pump();
+
+        var live = main.GetVisualDescendants().OfType<TextBox>()
+            .FirstOrDefault(t => t.Name == "Editor");
+        Check("changing the slider resizes the editor live",
+            live is not null && Math.Abs(live.FontSize - 20) < 0.01, $"{live?.FontSize}");
+        Check("a non-default size does not claim to be the default",
+            !sz.EditorFontSizeDescription.Contains("default"), sz.EditorFontSizeDescription);
+        Capture(main, "dialog-settings-font-size");
+
+        // Settings grew a whole section; its own buttons must not have been
+        // pushed off the bottom. The overlay scrolls, so they stay reachable
+        // either way — which is exactly why nothing else would notice.
+        var settingsSave = main.GetVisualDescendants().OfType<Button>()
+            .FirstOrDefault(b => b.Content as string == "Save");
+        Check("settings save button found", settingsSave is not null);
+
+        var settingsCard = main.GetVisualDescendants().OfType<Border>()
+            .FirstOrDefault(b => b.Classes.Contains("dialog"));
+
+        if (settingsSave is not null && settingsCard is not null)
+        {
+            Check("the settings card fits inside the window",
+                settingsCard.Bounds.Height + 48 <= main.Height,
+                $"card {settingsCard.Bounds.Height:F0} + margins vs {main.Height}");
+
+            var bottom = (settingsSave.TranslatePoint(default, main)?.Y ?? 0)
+                         + settingsSave.Bounds.Height;
+            Check("the settings save button is on screen", bottom <= main.Height,
+                $"bottom at {bottom:F0} of {main.Height}");
+        }
+
+        sz.SaveCommand.Execute(null);
+    }
+    Pump();
+
+    // The theme grid grows a row every four themes. With enough custom ones the
+    // dialog would outgrow the window and take its own buttons with it, so the
+    // grid is capped and scrolls — checked here with a deliberately silly number.
+    {
+        var saved = settingsService.Current.CustomThemes;
+        settingsService.Current.CustomThemes = Enumerable.Range(1, 12)
+            .Select(i => new CustomTheme { Name = $"Bulk {i}" }).ToList();
+        settingsService.Save();
+
+        var crowdedTask = vm.ShowSettingsAsync();
+        Pump();
+        if (vm.Dialog is SettingsViewModel crowded)
+        {
+            Check("all the bulk themes are offered",
+                crowded.Themes.Count == ThemeManager.BuiltIn.Count + 12,
+                $"{crowded.Themes.Count}");
+
+            var crowdedCard = main.GetVisualDescendants().OfType<Border>()
+                .FirstOrDefault(b => b.Classes.Contains("dialog"));
+            Console.WriteLine($"DEBUG crowded card height = {crowdedCard?.Bounds.Height}");
+            Check("many themes do not push the save button off screen",
+                crowdedCard is not null && crowdedCard.Bounds.Height + 48 <= main.Height,
+                $"card {crowdedCard?.Bounds.Height:F0} + margins vs {main.Height}");
+            Capture(main, "dialog-settings-many-themes");
+
+            crowded.Cancel();
+        }
+        Pump();
+
+        settingsService.Current.CustomThemes = saved;
+        settingsService.Save();
+        ThemeManager.Apply(settingsService.Current.Theme);
+        Pump();
+    }
+
+    Check("font size persisted", settingsService.Current.EditorFontSize == 20,
+        $"{settingsService.Current.EditorFontSize}");
+    Check("font size survives a restart",
+        new SettingsService(settingsPath).Current.EditorFontSize == 20);
+
+    // Cancelling must put the previous size back, like the theme does.
+    var sizeCancelTask = vm.ShowSettingsAsync();
+    Pump();
+    if (vm.Dialog is SettingsViewModel sz2)
+    {
+        sz2.EditorFontSize = 30;
+        Pump();
+        var previewed = main.GetVisualDescendants().OfType<TextBox>()
+            .FirstOrDefault(t => t.Name == "Editor");
+        Check("cancel-path size preview applied",
+            previewed is not null && Math.Abs(previewed.FontSize - 30) < 0.01,
+            $"{previewed?.FontSize}");
+
+        sz2.Cancel();
+    }
+    Pump();
+
+    var afterCancel = main.GetVisualDescendants().OfType<TextBox>()
+        .FirstOrDefault(t => t.Name == "Editor");
+    Check("cancel restored the previous font size",
+        afterCancel is not null && Math.Abs(afterCancel.FontSize - 20) < 0.01,
+        $"{afterCancel?.FontSize}");
+    Check("cancel left the saved size untouched",
+        settingsService.Current.EditorFontSize == 20);
+}
+
+// ---- Custom themes, through the real settings and editor dialogs ----
+{
+    var themeTask = vm.ShowSettingsAsync();
+    Pump();
+
+    var settings = vm.Dialog as SettingsViewModel;
+    Check("settings dialog open for theme editing", settings is not null);
+
+    if (settings is not null)
+    {
+        var builtInCount = ThemeManager.BuiltIn.Count;
+        Check("only built-ins offered to start with", settings.Themes.Count == builtInCount,
+            $"{settings.Themes.Count}");
+        Check("a built-in cannot be edited", !settings.CanEditSelected);
+
+        // Open the editor on a copy of the selected theme.
+        settings.SelectedTheme = settings.Themes.First(t => t.Key == "Midnight");
+        Pump();
+        var newTask = settings.NewThemeCommand.ExecuteAsync(null);
+        Pump();
+
+        var editor = vm.Dialog as ThemeEditorViewModel;
+        Check("theme editor opened", editor is not null);
+
+        if (editor is not null)
+        {
+            Check("editor seeded from the selected theme",
+                editor.CurrentPalette.Background == "#000000",
+                editor.CurrentPalette.Background);
+            Check("copy is given an unused name by default", editor.Name == "Midnight copy",
+                editor.Name);
+            // Fourteen palette colours plus the gradient's far end, which is
+            // deliberately outside the groups: it belongs to the background
+            // section and is only shown in gradient mode.
+            Check("all fourteen colours are editable", editor.Colors.Count == 15,
+                $"{editor.Colors.Count}");
+            Check("colours are grouped for reading", editor.Groups.Count == 4);
+            Check("every palette colour belongs to a group",
+                editor.Groups.Sum(g => g.Colors.Count) == 14);
+            Check("the gradient colour is not in a group",
+                editor.Groups.SelectMany(g => g.Colors).All(c => c.Role != "GradientTo"));
+
+            // Editing a colour must repaint the whole app, not just a swatch.
+            var page = editor.Colors.First(c => c.Role == "Background");
+            page.Color = Color.Parse("#2A0A3C");
+            Pump();
+
+            var live = (Application.Current!.Resources["AppBackground"] as ISolidColorBrush)?.Color;
+            Check("editing a colour repaints the app live", live == Color.Parse("#2A0A3C"),
+                live.ToString());
+            Check("hex is reported back in the palette's own format", page.Hex == "#2A0A3C",
+                page.Hex);
+            Capture(main, "theme-editor");
+
+            // Contrast is reported, and low contrast warns without blocking.
+            var text = editor.Colors.First(c => c.Role == "Text");
+            text.Color = Color.Parse("#332040");
+            Pump();
+            Check("low contrast is detected", editor.BodyContrastLow,
+                $"{editor.BodyContrast:F1}:1");
+            Check("low contrast is explained, not just scored",
+                editor.ContrastAdvice.Contains("still save"), editor.ContrastAdvice);
+            Check("a low-contrast theme can still be saved",
+                editor.SaveCommand.CanExecute(null));
+            Capture(main, "theme-editor-low-contrast");
+
+            // The editor is the tallest dialog in the app, and its Save button
+            // is the last thing in it. Nothing else here would notice the card
+            // growing past the window and taking that button off screen —
+            // every view-model assertion passes with the buttons unreachable.
+            var card = main.GetVisualDescendants().OfType<Border>()
+                .FirstOrDefault(b => b.Classes.Contains("dialog"));
+            Check("dialog card found", card is not null);
+
+            var saveButton = main.GetVisualDescendants().OfType<Button>()
+                .FirstOrDefault(b => b.Content as string == "Save theme");
+            Check("save button found", saveButton is not null);
+
+            if (card is not null && saveButton is not null)
+            {
+                // Card plus its 24px margins, against the window. Measuring the
+                // card rather than the button's translated position: a card that
+                // overflows still reports its buttons as inside the window, so
+                // that check silently stops meaning anything.
+                Check("the editor card fits inside the window",
+                    card.Bounds.Height + 48 <= main.Height,
+                    $"card {card.Bounds.Height:F0} + margins vs {main.Height}");
+
+                var bottom = (saveButton.TranslatePoint(default, main)?.Y ?? 0)
+                             + saveButton.Bounds.Height;
+                Check("the save button is on screen", bottom <= main.Height,
+                    $"bottom at {bottom:F0} of {main.Height}");
+                Check("the save button has been laid out",
+                    saveButton.Bounds.Height > 0 && saveButton.Bounds.Width > 0);
+            }
+
+            // ---- The startup background section ----
+            //
+            // Asserted on the controls as well as the view model: the gradient
+            // and image rows are shown by mode, and a section that is built
+            // correctly but never revealed looks identical from up here.
+            {
+                var tilePath = Path.Combine(dataHome, "tile.png");
+
+                Check("a built-in starts out solid",
+                    editor.BackgroundMode == StartupBackgroundMode.Solid,
+                    editor.BackgroundMode.ToString());
+                Check("exactly one mode is selected",
+                    editor.BackgroundModes.Count(m => m.IsSelected) == 1);
+                Check("the gradient rows are hidden while solid", !editor.IsGradientBackground);
+                Check("the image rows are hidden while solid", !editor.IsImageBackground);
+
+                int VisibleRadios() => main.GetVisualDescendants().OfType<RadioButton>()
+                    .Count(r => r.IsEffectivelyVisible);
+
+                var solidRadios = VisibleRadios();
+                Check("only the mode radios are on screen while solid", solidRadios == 3,
+                    $"{solidRadios}");
+
+                // Switching through the radio button, not by setting the
+                // property — that is the path the user takes, and the two can
+                // disagree.
+                var gradientRadio = editor.BackgroundModes
+                    .First(m => (StartupBackgroundMode)m.Value == StartupBackgroundMode.Gradient);
+                gradientRadio.IsSelected = true;
+                Pump();
+
+                Check("the radio switched the mode",
+                    editor.BackgroundMode == StartupBackgroundMode.Gradient,
+                    editor.BackgroundMode.ToString());
+                Check("selecting a mode deselects the others",
+                    editor.BackgroundModes.Count(m => m.IsSelected) == 1);
+
+                var gradientRadios = VisibleRadios();
+                Check("the direction radios appear in gradient mode",
+                    gradientRadios == 3 + editor.GradientDirections.Count,
+                    $"{gradientRadios}");
+
+                // Live preview: the whole point of the editor is that you judge
+                // a background against the app, not against a description of it.
+                Check("choosing gradient previews a gradient immediately",
+                    Application.Current!.Resources["AppStartupBackground"] is LinearGradientBrush);
+
+                var diagonal = editor.GradientDirections
+                    .First(d => (GradientDirection)d.Value == GradientDirection.DiagonalDown);
+                diagonal.IsSelected = true;
+                Pump();
+                Check("the direction radio drives the palette",
+                    editor.GradientDirection == GradientDirection.DiagonalDown,
+                    editor.GradientDirection.ToString());
+                Check("the direction reaches the painted brush",
+                    Application.Current!.Resources["AppStartupBackground"] is LinearGradientBrush g
+                    && g.StartPoint.Point == new Point(0, 0)
+                    && g.EndPoint.Point == new Point(1, 1),
+                    (Application.Current!.Resources["AppStartupBackground"] as LinearGradientBrush)
+                        ?.EndPoint.ToString());
+
+                // Image mode.
+                var imageRadio = editor.BackgroundModes
+                    .First(m => (StartupBackgroundMode)m.Value == StartupBackgroundMode.Image);
+                imageRadio.IsSelected = true;
+                editor.BackgroundImagePath = tilePath;
+                Pump();
+
+                Check("an image path previews an image immediately",
+                    Application.Current!.Resources["AppStartupBackground"] is ImageBrush);
+                Check("a readable image is not reported as broken", !editor.ImageUnreadable);
+                Check("the file name is shown rather than the path",
+                    editor.ImageFileName == "tile.png", editor.ImageFileName);
+                Check("the fit radios appear in image mode",
+                    VisibleRadios() == 3 + editor.ImageFits.Count, $"{VisibleRadios()}");
+                Check("the direction radios are gone in image mode",
+                    !editor.IsGradientBackground);
+
+                var tiled = editor.ImageFits
+                    .First(f => (BackgroundImageFit)f.Value == BackgroundImageFit.Tile);
+                tiled.IsSelected = true;
+                Pump();
+                Check("the fit radio reaches the painted brush",
+                    Application.Current!.Resources["AppStartupBackground"] is ImageBrush ib
+                    && ib.TileMode == TileMode.Tile,
+                    (Application.Current!.Resources["AppStartupBackground"] as ImageBrush)
+                        ?.TileMode.ToString());
+
+                // A path that does not resolve is reported and falls back, so
+                // the app is still drawable while the user fixes it.
+                editor.BackgroundImagePath = Path.Combine(dataHome, "gone.png");
+                Pump();
+                Check("a broken path is reported in the editor", editor.ImageUnreadable);
+                Check("a broken path still paints something",
+                    Application.Current!.Resources["AppStartupBackground"] is ISolidColorBrush);
+
+                Check("clearing the image empties the path",
+                    editor.ClearImageCommand.CanExecute(null));
+                editor.ClearImageCommand.Execute(null);
+                Pump();
+                Check("a cleared image reports no file", !editor.HasImage);
+                Check("a cleared image is not reported as broken", !editor.ImageUnreadable);
+
+                // Back to a gradient, so the save below carries a background
+                // worth checking on the other side.
+                gradientRadio.IsSelected = true;
+                Pump();
+                Check("the saved palette carries the background",
+                    editor.CurrentPalette.BackgroundMode == StartupBackgroundMode.Gradient
+                    && editor.CurrentPalette.GradientDirection == GradientDirection.DiagonalDown,
+                    editor.CurrentPalette.GradientDirection.ToString());
+                Check("the saved palette carries the gradient colour",
+                    editor.CurrentPalette.GradientTo == editor.GradientToColor.Hex,
+                    editor.CurrentPalette.GradientTo);
+
+                // Geometry, not just state. The section lives at the bottom of a
+                // scrolling body inside a fixed-width card, which is exactly
+                // where a row that is laid out but clipped to nothing, or one
+                // that runs off the right edge, would go unnoticed — every
+                // check above passes either way.
+                var modeRadios = main.GetVisualDescendants().OfType<RadioButton>()
+                    .Where(r => r.IsEffectivelyVisible).ToList();
+
+                Check("the background radios are actually laid out",
+                    modeRadios.Count > 0 && modeRadios.All(r => r.Bounds.Width > 0
+                                                            && r.Bounds.Height > 0),
+                    string.Join(", ", modeRadios.Select(r => $"{r.Bounds.Width:F0}x{r.Bounds.Height:F0}")));
+
+                if (card is not null)
+                {
+                    // The card's MaxWidth caps it including its 22px padding, so
+                    // a row wider than the body is clipped on both sides rather
+                    // than making the dialog grow.
+                    var overflow = modeRadios
+                        .Select(r => (r.TranslatePoint(default, card)?.X ?? 0) + r.Bounds.Width)
+                        .DefaultIfEmpty(0)
+                        .Max();
+                    Check("the background radios stay inside the card",
+                        overflow <= card.Bounds.Width,
+                        $"rightmost {overflow:F0} of {card.Bounds.Width:F0}");
+                }
+
+                // Scrolled into view so the screenshot is a record of the
+                // section rather than of the colour list above it.
+                modeRadios.FirstOrDefault()?.BringIntoView();
+                Capture(main, "theme-editor-background");
+            }
+
+            text.Color = Color.Parse("#F2E9F7");
+            Pump();
+            Check("raising contrast clears the warning", !editor.BodyContrastLow,
+                $"{editor.BodyContrast:F1}:1");
+
+            // Names that would shadow or collide are refused.
+            editor.Name = "Sepia";
+            Pump();
+            Check("a built-in name is refused", editor.NameError is not null, editor.NameError);
+            Check("save blocked while the name is refused", !editor.SaveCommand.CanExecute(null));
+
+            editor.Name = "   ";
+            Pump();
+            Check("a blank name is refused", editor.NameError is not null, editor.NameError);
+
+            editor.Name = "Grape";
+            Pump();
+            Check("a free name is accepted", editor.NameError is null, editor.NameError);
+
+            editor.SaveCommand.Execute(null);
+        }
+        Pump();
+
+        Check("saved theme added to the picker", settings.Themes.Count == builtInCount + 1,
+            $"{settings.Themes.Count}");
+        Check("the new theme is selected", settings.SelectedTheme.Key == "Grape",
+            settings.SelectedTheme.Key);
+        Check("the new theme is editable", settings.CanEditSelected);
+        Check("custom themes are marked as such", settings.SelectedTheme.IsCustom);
+        Check("the new theme kept its colours",
+            settings.SelectedTheme.Background == "#2A0A3C", settings.SelectedTheme.Background);
+
+        // Not registered until the settings dialog itself is saved.
+        Check("an unsaved theme is not registered yet",
+            !ThemeManager.Available.Any(t => t.Key == "Grape"));
+
+        settings.SaveCommand.Execute(null);
+    }
+    Pump();
+
+    Check("custom theme registered after saving settings",
+        ThemeManager.Available.Any(t => t.Key == "Grape"));
+    Check("custom theme persisted", settingsService.Current.CustomThemes.Any(t => t.Name == "Grape"));
+    Check("custom theme selected in settings", settingsService.Current.Theme == "Grape",
+        settingsService.Current.Theme);
+
+    var applied = (Application.Current!.Resources["AppBackground"] as ISolidColorBrush)?.Color;
+    Check("custom theme applied to the app", applied == Color.Parse("#2A0A3C"), applied.ToString());
+    Capture(main, "theme-custom-applied");
+
+    // It has to come back from disk like any other preference.
+    var reloadedThemes = new SettingsService(settingsPath);
+    Check("custom theme survives a restart",
+        reloadedThemes.Current.CustomThemes.Any(t => t.Name == "Grape"));
+    Check("custom theme still selected after a restart",
+        reloadedThemes.Current.Theme == "Grape", reloadedThemes.Current.Theme);
+
+    // ---- Editing an existing custom theme, including a rename ----
+    var editTask = vm.ShowSettingsAsync();
+    Pump();
+    if (vm.Dialog is SettingsViewModel s2)
+    {
+        s2.SelectedTheme = s2.Themes.First(t => t.Key == "Grape");
+        Pump();
+        var editExisting = s2.EditSelectedThemeCommand.ExecuteAsync(null);
+        Pump();
+
+        if (vm.Dialog is ThemeEditorViewModel ed2)
+        {
+            Check("editing keeps the existing name", ed2.Name == "Grape", ed2.Name);
+            Check("its own name is not a collision", ed2.NameError is null, ed2.NameError);
+
+            ed2.Name = "Plum";
+            ed2.Colors.First(c => c.Role == "Background").Color = Color.Parse("#1B0A22");
+            Pump();
+            ed2.SaveCommand.Execute(null);
+        }
+        Pump();
+
+        // A rename replaces the entry; it must not leave the old name behind.
+        Check("renaming did not leave a duplicate behind",
+            s2.Themes.Count(t => t.IsCustom) == 1,
+            $"{s2.Themes.Count(t => t.IsCustom)}");
+        Check("the theme was renamed", s2.Themes.Any(t => t.Key == "Plum"));
+        Check("the old name is gone", !s2.Themes.Any(t => t.Key == "Grape"));
+
+        s2.SaveCommand.Execute(null);
+    }
+    Pump();
+
+    Check("rename persisted", settingsService.Current.CustomThemes.Any(t => t.Name == "Plum")
+        && !settingsService.Current.CustomThemes.Any(t => t.Name == "Grape"));
+    Check("renamed theme is the selected one", settingsService.Current.Theme == "Plum",
+        settingsService.Current.Theme);
+
+    // ---- Cancelling the editor must not leave its preview applied ----
+    var cancelEditorTask = vm.ShowSettingsAsync();
+    Pump();
+    if (vm.Dialog is SettingsViewModel s3)
+    {
+        var before = (Application.Current!.Resources["AppBackground"] as ISolidColorBrush)?.Color;
+
+        var throwaway = s3.NewThemeCommand.ExecuteAsync(null);
+        Pump();
+        if (vm.Dialog is ThemeEditorViewModel ed3)
+        {
+            ed3.Colors.First(c => c.Role == "Background").Color = Color.Parse("#00FF00");
+            Pump();
+            var previewed = (Application.Current!.Resources["AppBackground"] as ISolidColorBrush)?.Color;
+            Check("editor preview applied", previewed == Color.Parse("#00FF00"),
+                previewed.ToString());
+
+            ed3.Cancel();
+        }
+        Pump();
+
+        var after = (Application.Current!.Resources["AppBackground"] as ISolidColorBrush)?.Color;
+        Check("cancelling the editor restores the previous theme", after == before,
+            $"{after} vs {before}");
+        Check("cancelled theme was not added", s3.Themes.Count(t => t.IsCustom) == 1,
+            $"{s3.Themes.Count(t => t.IsCustom)}");
+
+        // ---- Deleting a custom theme ----
+        s3.SelectedTheme = s3.Themes.First(t => t.Key == "Plum");
+        Pump();
+
+        // Declining has to actually decline. Without this, a delete that
+        // ignored the answer would still pass the test below.
+        var declineTask = s3.DeleteSelectedThemeCommand.ExecuteAsync(null);
+        Pump();
+        Check("delete asks before the first attempt", vm.Dialog is ConfirmViewModel);
+        if (vm.Dialog is ConfirmViewModel declined) declined.Cancel();
+        Pump();
+        Check("declining the confirmation keeps the theme",
+            s3.Themes.Any(t => t.Key == "Plum"));
+        Check("declining leaves it selected", s3.SelectedTheme.Key == "Plum",
+            s3.SelectedTheme.Key);
+
+        var deleteTask = s3.DeleteSelectedThemeCommand.ExecuteAsync(null);
+        Pump();
+        Check("delete asks first", vm.Dialog is ConfirmViewModel);
+        if (vm.Dialog is ConfirmViewModel del) del.ConfirmCommand.Execute(null);
+        Pump();
+
+        Check("theme deleted", !s3.Themes.Any(t => t.IsCustom));
+        Check("selection fell back to a built-in", !s3.SelectedTheme.IsCustom);
+
+        s3.SaveCommand.Execute(null);
+    }
+    Pump();
+
+    Check("deletion persisted", settingsService.Current.CustomThemes.Count == 0,
+        $"{settingsService.Current.CustomThemes.Count}");
+    Check("deleted theme no longer registered",
+        !ThemeManager.Available.Any(t => t.Key == "Plum"));
+
+    // A hand-edited settings file can contain anything. A colour that will not
+    // parse has to fall back to the default palette's, not throw while painting
+    // — the app would be unstartable and the only fix would be editing JSON.
+    ThemeManager.SetCustomThemes(new[]
+    {
+        new CustomTheme { Name = "Broken", Background = "not-a-colour", Text = "#FFFFFF" },
+    });
+
+    var brokenApplied = true;
+    try
+    {
+        ThemeManager.Apply("Broken");
+        Pump();
+    }
+    catch (Exception ex)
+    {
+        brokenApplied = false;
+        Check("applying a malformed colour must not throw", false, ex.Message);
+    }
+
+    if (brokenApplied)
+    {
+        Check("a malformed colour does not stop the theme applying", true);
+        var fellBack = (Application.Current!.Resources["AppBackground"] as ISolidColorBrush)?.Color;
+        Check("malformed colour falls back to the default palette's",
+            fellBack == Color.Parse(ThemeManager.Default.Background), fellBack.ToString());
+        Check("the theme's valid colours are still used",
+            (Application.Current!.Resources["AppText"] as ISolidColorBrush)?.Color
+                == Color.Parse("#FFFFFF"));
+        Capture(main, "theme-malformed-colour");
+    }
+
+    ThemeManager.SetCustomThemes(null);
+    Check("settings no longer point at the deleted theme",
+        ThemeManager.Available.Any(t => t.Key == settingsService.Current.Theme),
+        settingsService.Current.Theme);
+
+    ThemeManager.Apply("Dark");
+    Pump();
+}
+
+// ---- Window placement ----
+{
+    var placement = new WindowPlacement();
+    WindowPlacementService.Capture(main, placement);
+
+    Check("placement captured", placement.IsValid);
+    Check("captured size matches the window",
+        placement.Width == (int)main.Width && placement.Height == (int)main.Height,
+        $"{placement.Width}x{placement.Height}");
+    Check("captured as not maximized", !placement.IsMaximized);
+
+    // A rectangle on a monitor that no longer exists must be refused, or the
+    // window would open somewhere the user cannot reach it.
+    var offScreen = new PixelRect(-99000, -99000, 1000, 700);
+    Check("off-screen rectangle rejected", !WindowPlacementService.IsReachable(main, offScreen));
+
+    var onScreen = new PixelRect(50, 50, 800, 600);
+    Check("on-screen rectangle accepted", WindowPlacementService.IsReachable(main, onScreen));
+
+    // Restoring a stranded placement must leave the window where it is.
+    var before = main.Position;
+    WindowPlacementService.Restore(main, new WindowPlacement
+        { X = -99000, Y = -99000, Width = 1000, Height = 700, IsValid = true });
+    Pump();
+    Check("stranded placement does not move the window", main.Position == before,
+        $"{main.Position}");
+
+    // An unset placement is left alone so first run centres normally.
+    WindowPlacementService.Restore(main, new WindowPlacement { IsValid = false });
+    Pump();
+    Check("invalid placement ignored", main.Position == before);
+
+    // The exact call the window's Closing handler makes.
+    settingsService.Current.Window = new WindowPlacement();
+    vm.SaveWindowPlacement(main);
+    Check("closing path captured and saved placement",
+        settingsService.Current.Window.IsValid
+        && settingsService.Current.Window.Width == (int)main.Width,
+        $"{settingsService.Current.Window.Width}");
+
+    // Round trip through the settings file.
+    settingsService.Current.Window = placement;
+    settingsService.Save();
+    var reread = new SettingsService(settingsPath);
+    Check("placement persisted",
+        reread.Current.Window.IsValid
+        && reread.Current.Window.Width == placement.Width
+        && reread.Current.Window.Height == placement.Height,
+        $"{reread.Current.Window.Width}x{reread.Current.Window.Height}");
+}
+
+// ---- Tab strip: wheel scrolling, no label-eating scrollbar ----
+{
+    var view = main.GetVisualDescendants().OfType<SoWrite.Views.FolderView>().First();
+    var tabList = main.GetVisualDescendants().OfType<ListBox>()
+        .First(l => l.Classes.Contains("tabs"));
+
+    Check("tabs fit before overflowing", !view.TabsOverflow);
+    Check("wheel does nothing while everything fits", view.ScrollTabs(-1) == 0);
+
+    // Enough long-named tabs to overrun the strip.
+    for (var i = 0; i < 12; i++)
+        folder.Tabs.Add(new TabViewModel(new TabData { Title = $"Long tab name number {i}" }));
+    Pump();
+
+    Check("tab strip now overflows", view.TabsOverflow);
+
+    // The scrollbar must stay hidden: an overlay one expands on hover and
+    // covers the labels, which is the whole reason for wheel scrolling.
+    Check("horizontal scrollbar hidden",
+        ScrollViewer.GetHorizontalScrollBarVisibility(tabList) == ScrollBarVisibility.Hidden,
+        ScrollViewer.GetHorizontalScrollBarVisibility(tabList).ToString());
+    Check("vertical scrolling disabled",
+        ScrollViewer.GetVerticalScrollBarVisibility(tabList) == ScrollBarVisibility.Disabled);
+
+    Capture(main, "tab-strip-overflow");
+
+    // Assert on the strip's real offset, not on what ScrollTabs claims to have
+    // done — a method that computes the right number but never applies it would
+    // otherwise pass.
+    var scroll = tabList.Scroll!;
+    Check("strip starts at the left edge", scroll.Offset.X == 0, $"{scroll.Offset.X}");
+
+    view.ScrollTabs(-1);
+    Pump();
+    var afterDown = scroll.Offset.X;
+    Check("wheel down scrolls right", afterDown > 0, $"{afterDown}");
+
+    view.ScrollTabs(1);
+    Pump();
+    Check("wheel up scrolls back left", scroll.Offset.X < afterDown, $"{scroll.Offset.X}");
+
+    // Offsets must clamp, not run off either end.
+    view.ScrollTabs(50);
+    Pump();
+    Check("cannot scroll before the first tab", scroll.Offset.X == 0, $"{scroll.Offset.X}");
+
+    view.ScrollTabs(-500);
+    Pump();
+    var maxOffset = scroll.Extent.Width - scroll.Viewport.Width;
+    Check("cannot scroll past the last tab", Math.Abs(scroll.Offset.X - maxOffset) < 1.0,
+        $"{scroll.Offset.X} vs {maxOffset}");
+    Capture(main, "tab-strip-scrolled-right");
+
+    // Selecting an off-screen tab must bring it into view. ListBox does this
+    // itself; the assertion guards the behaviour, not our implementation of it.
+    view.ScrollTabs(500);
+    Pump();
+    Check("scrolled back to the start", scroll.Offset.X == 0, $"{scroll.Offset.X}");
+
+    folder.ActiveTab = folder.Tabs[^1];
+    for (var i = 0; i < 20; i++) Pump();
+    Check("selecting a distant tab scrolls it into view", scroll.Offset.X > 0,
+        $"{scroll.Offset.X}");
+
+    // Put the folder back the way the later assertions expect it.
+    for (var i = folder.Tabs.Count - 1; i >= 0; i--)
+        if (folder.Tabs[i].Title.StartsWith("Long tab name"))
+            folder.Tabs.RemoveAt(i);
+    folder.ActiveTab = folder.Tabs.First(t => t.Title == "Bank");
+    Pump();
+    Check("test tabs cleaned up", folder.Tabs.Count == 2, $"{folder.Tabs.Count}");
+}
+
+// ---- Close folder: must save, lock and return to startup ----
+folder.CloseFolderCommand.Execute(null);
+Pump();
+Check("returned to startup after close", vm.Current is StartupViewModel);
+
+var startup2 = vm.Current as StartupViewModel;
+Check("folder listed on startup", startup2!.Folders.Any(f => f.Title == "Passwords"));
+Capture(main, "startup-with-folder");
+
+// ---- Renaming a folder now lives here, beside Delete ----
+{
+    // Asserted on the real buttons: the command could exist and be bound to
+    // nothing, and the point of the change was where the control sits.
+    var cardButtons = main.GetVisualDescendants().OfType<Button>()
+        .Select(b => b.Content as string).Where(c => c is not null).ToList();
+    Check("Rename sits on the startup screen", cardButtons.Contains("Rename"));
+    Check("Delete is still there beside it", cardButtons.Contains("Delete"));
+
+    // The open-folder button owns the whole star column and its hover fill
+    // covers it exactly, so with no margin the highlight ends flush against the
+    // modified-time text. Measured between the two siblings of the same Grid,
+    // which share a coordinate space, so an ancestor scroll cannot skew it.
+    var openButton = main.GetVisualDescendants().OfType<Button>()
+        .FirstOrDefault(b => b.GetVisualDescendants().OfType<TextBlock>()
+            .Any(t => t.Text == "Passwords"));
+    var modifiedText = main.GetVisualDescendants().OfType<TextBlock>()
+        .FirstOrDefault(t => t.Classes.Contains("faint") && t.Text == "Just now");
+
+    Check("folder row button found", openButton is not null);
+    Check("modified-time text found", modifiedText is not null, modifiedText?.Text);
+
+    if (openButton is not null && modifiedText is not null)
+    {
+        var buttonRight = openButton.Bounds.Right;
+        var textLeft = modifiedText.TranslatePoint(default, openButton.Parent as Visual ?? main)?.X ?? 0;
+        Check("the row highlight stops clear of the modified time",
+            textLeft - buttonRight >= 8, $"{textLeft - buttonRight:F0}px gap");
+
+        // The gap only shows once the fill is actually painted, so capture the
+        // hovered row rather than leaving this one to the geometry check alone.
+        var hoverAt = openButton.TranslatePoint(
+            new Point(openButton.Bounds.Width / 2, openButton.Bounds.Height / 2), main) ?? default;
+        main.MouseMove(hoverAt);
+        Pump();
+        Capture(main, "startup-folder-hover");
+        main.MouseMove(new Point(0, 0));
+        Pump();
+    }
+
+    var card = startup2.Folders.First(f => f.Title == "Passwords");
+    var renameTask = startup2.RenameCommand.ExecuteAsync(card);
+    Pump();
+
+    Check("rename prompt appeared", vm.Dialog is TextPromptViewModel);
+    if (vm.Dialog is TextPromptViewModel renamePrompt)
+    {
+        Check("rename prompt seeded with the current title",
+            renamePrompt.Value == "Passwords", renamePrompt.Value);
+        renamePrompt.Value = "Renamed vault";
+        renamePrompt.AcceptCommand.Execute(null);
+    }
+    Pump();
+
+    Check("folder list shows the new title",
+        startup2.Folders.Any(f => f.Title == "Renamed vault"),
+        string.Join(", ", startup2.Folders.Select(f => f.Title)));
+    Check("the old title is gone from the list",
+        !startup2.Folders.Any(f => f.Title == "Passwords"));
+
+    var renamedOnDisk = new VaultStore().ListFolders().Any(f => f.Title == "Renamed vault");
+    Check("the rename reached the disk", renamedOnDisk);
+
+    // Cancelling must leave the title alone, not blank it.
+    var cancelTask = startup2.RenameCommand.ExecuteAsync(
+        startup2.Folders.First(f => f.Title == "Renamed vault"));
+    Pump();
+    if (vm.Dialog is TextPromptViewModel cancelPrompt)
+    {
+        cancelPrompt.Value = "Never applied";
+        cancelPrompt.Cancel();
+    }
+    Pump();
+    Check("cancelling the rename leaves the title alone",
+        startup2.Folders.Any(f => f.Title == "Renamed vault"),
+        string.Join(", ", startup2.Folders.Select(f => f.Title)));
+
+    // Put it back so the disk checks below find the folder they expect.
+    var backTask = startup2.RenameCommand.ExecuteAsync(
+        startup2.Folders.First(f => f.Title == "Renamed vault"));
+    Pump();
+    if (vm.Dialog is TextPromptViewModel backPrompt)
+    {
+        backPrompt.Value = "Passwords";
+        backPrompt.AcceptCommand.Execute(null);
+    }
+    Pump();
+    Check("renamed back for the disk checks",
+        startup2.Folders.Any(f => f.Title == "Passwords"));
+}
+
+// ---- Confirm what landed on disk ----
+var store = new VaultStore();
+var entry = store.ListFolders().FirstOrDefault(f => f.Title == "Passwords");
+Check("vault file written", entry is not null);
+
+if (entry is not null)
+{
+    var raw = File.ReadAllText(entry.FilePath);
+    Check("document body encrypted on disk", !raw.Contains("REDACTED"));
+    Check("generated password encrypted on disk", !raw.Contains(generated));
+    Check("tab names present (folder itself unprotected)",
+        raw.Contains("Bank") && raw.Contains("Main"));
+
+    Check("protected tab hides its doc titles on disk", !raw.Contains("Email logins"));
+
+    var reopened = store.OpenUnprotected(store.ReadFile(entry.FilePath));
+    var mainTab = reopened.Tabs.First(t => t.Title == "Main");
+    Check("protected tab has no plaintext doc list", mainTab.Documents is null);
+    Check("protected tab carries ciphertext", mainTab.Protection is not null);
+
+    // Peel both layers: tab password, then the document's own password.
+    var tabOk = VaultCrypto.TryOpen(mainTab.Protection!, "tab-pass-123", out _, out var tabJson);
+    Check("tab reopens from disk", tabOk);
+    var docs = tabOk
+        ? System.Text.Json.JsonSerializer.Deserialize<List<DocumentData>>(tabJson!)!
+        : new List<DocumentData>();
+    var doc = docs.FirstOrDefault(d => d.Title == "Email logins");
+    Check("document survived both layers", doc is not null);
+    Check("document still protected after reload", doc?.Protection is not null);
+    // Raw deserialization skips FolderPayload.Normalize, so the property
+    // initializer can hand back "" where the JSON simply had no content key.
+    // Either way the requirement is that no plaintext body was persisted.
+    Check("no plaintext body persisted", string.IsNullOrEmpty(doc?.Content));
+    Check("document body decrypts to the edited text",
+        doc?.Protection is not null
+        && VaultCrypto.TryOpen(doc.Protection, "s3cret-doc-pass", out _, out var finalBody)
+        && finalBody == bodyBefore);
+}
+
+// ---- Reopen the folder: last document and caret must survive on disk ----
+{
+    var reopenStore = new VaultStore();
+    var reopenEntry = reopenStore.ListFolders().First(f => f.Title == "Passwords");
+    var reopened = await FolderViewModel.OpenAsync(reopenStore, vm, reopenEntry);
+    Check("folder reopened from disk", reopened is not null);
+
+    if (reopened is not null)
+    {
+        var bank = reopened.Tabs.FirstOrDefault(t => t.Title == "Bank");
+        Check("Bank tab found after reopen", bank is not null);
+
+        if (bank is not null)
+        {
+            Check("last-open document restored from disk",
+                bank.ActiveDocument == bank.Documents[1], bank.ActiveDocument?.Title);
+            Check("caret position restored from disk",
+                bank.ActiveDocument!.CaretIndex == 150, $"{bank.ActiveDocument!.CaretIndex}");
+            // The scroll offset is stored beside the caret and has to make the
+            // same trip, or reopening the folder lands on the right line with
+            // the view a screen away from where it was left.
+            Check("scroll offset restored from disk",
+                Math.Abs(bank.Documents[0].ScrollOffset - scrollToSurviveDisk) < 1,
+                $"{bank.Documents[0].ScrollOffset:F1} vs {scrollToSurviveDisk:F1}");
+        }
+
+        // The folder-level active tab is restored too.
+        Check("active tab restored from disk", reopened.ActiveTab?.Title == "Bank",
+            reopened.ActiveTab?.Title);
+
+        reopened.CloseFolderCommand.Execute(null);
+        Pump();
+    }
+}
+
+Directory.Delete(dataHome, true);
+
+Console.WriteLine(errors.Count == 0
+    ? $"\nALL PASSED — {shot} screenshots in {outDir}"
+    : $"\n{errors.Count} FAILURE(S): {string.Join(", ", errors)}");
+
+return errors.Count == 0 ? 0 : 1;

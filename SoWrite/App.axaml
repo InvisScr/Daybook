@@ -1,0 +1,210 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="SoWrite.App"
+             xmlns:local="using:SoWrite"
+             RequestedThemeVariant="Dark">
+
+    <Application.DataTemplates>
+        <local:ViewLocator />
+    </Application.DataTemplates>
+
+    <Application.Resources>
+        <!-- Dark palette. Kept as resources so the whole app shifts from here. -->
+        <SolidColorBrush x:Key="AppBackground" Color="#16181D" />
+        <SolidColorBrush x:Key="AppSurface" Color="#1E2127" />
+        <SolidColorBrush x:Key="AppSurfaceRaised" Color="#262A32" />
+        <SolidColorBrush x:Key="AppSurfaceHover" Color="#2F343E" />
+        <SolidColorBrush x:Key="AppBorder" Color="#343A47" />
+        <SolidColorBrush x:Key="AppText" Color="#E4E7EC" />
+        <SolidColorBrush x:Key="AppTextMuted" Color="#98A0AE" />
+        <SolidColorBrush x:Key="AppTextFaint" Color="#6C7482" />
+        <SolidColorBrush x:Key="AppAccent" Color="#6EA8FE" />
+        <SolidColorBrush x:Key="AppAccentSolid" Color="#2F6FD0" />
+        <SolidColorBrush x:Key="AppAccentDim" Color="#2C4A78" />
+        <SolidColorBrush x:Key="AppDanger" Color="#EF6C6C" />
+        <SolidColorBrush x:Key="AppWarn" Color="#E8B44A" />
+        <SolidColorBrush x:Key="AppGood" Color="#5FCB8A" />
+
+        <!-- The startup screen's background. Solid here and for every built-in
+             theme; a custom theme can make it a gradient or an image, and
+             ThemeManager replaces this key with whichever brush that needs.
+             Only StartupView binds it — the editor stays on AppBackground. -->
+        <SolidColorBrush x:Key="AppStartupBackground" Color="#16181D" />
+
+        <!-- Editor text size. Overwritten from settings at startup; kept here so
+             the editor still has a size if settings never load. -->
+        <x:Double x:Key="AppEditorFontSize">14</x:Double>
+    </Application.Resources>
+
+    <Application.Styles>
+        <FluentTheme />
+
+        <!-- ColorPicker ships its own control theme; without this the theme
+             editor's swatches render as unstyled boxes. -->
+        <StyleInclude Source="avares://Avalonia.Controls.ColorPicker/Themes/Fluent/Fluent.xaml" />
+
+        <!-- Base typography -->
+        <Style Selector="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource AppText}" />
+        </Style>
+        <Style Selector="TextBlock.muted">
+            <Setter Property="Foreground" Value="{DynamicResource AppTextMuted}" />
+            <Setter Property="FontSize" Value="12" />
+        </Style>
+        <Style Selector="TextBlock.faint">
+            <Setter Property="Foreground" Value="{DynamicResource AppTextFaint}" />
+            <Setter Property="FontSize" Value="12" />
+        </Style>
+        <Style Selector="TextBlock.h1">
+            <Setter Property="FontSize" Value="26" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="TextBlock.h2">
+            <Setter Property="FontSize" Value="15" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="TextBlock.error">
+            <Setter Property="Foreground" Value="{DynamicResource AppDanger}" />
+            <Setter Property="FontSize" Value="12" />
+        </Style>
+
+        <!-- Buttons.
+             FluentTheme paints Button visuals on the template's ContentPresenter,
+             so setters on the Button itself get drawn over. Everything visual
+             therefore targets /template/ ContentPresenter. -->
+        <Style Selector="Button">
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="Padding" Value="12,6" />
+        </Style>
+        <!-- The default (secondary) look. Excluding the variant classes both
+             keeps them from being double-styled and raises specificity above
+             FluentTheme's own ContentPresenter setters, which otherwise win. -->
+        <Style Selector="Button:not(.primary):not(.destructive):not(.flat) /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AppSurfaceRaised}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AppBorder}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="TextBlock.Foreground" Value="{DynamicResource AppText}" />
+        </Style>
+        <Style Selector="Button:not(.primary):not(.destructive):not(.flat):pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AppSurfaceHover}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AppAccentDim}" />
+        </Style>
+        <Style Selector="Button:disabled /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AppSurface}" />
+            <Setter Property="TextBlock.Foreground" Value="{DynamicResource AppTextFaint}" />
+        </Style>
+
+        <!-- Primary action. Named 'primary' rather than 'accent' to avoid
+             colliding with FluentTheme's own Button.accent class. -->
+        <Style Selector="Button.primary /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AppAccentSolid}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}" />
+            <Setter Property="TextBlock.Foreground" Value="#FFFFFF" />
+        </Style>
+        <Style Selector="Button.primary:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AppAccent}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}" />
+        </Style>
+
+        <Style Selector="Button.destructive /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AppSurfaceRaised}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AppDanger}" />
+            <Setter Property="TextBlock.Foreground" Value="{DynamicResource AppDanger}" />
+        </Style>
+        <Style Selector="Button.destructive:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AppSurfaceHover}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AppDanger}" />
+        </Style>
+
+        <!-- Toolbar buttons read as flat text until hovered. -->
+        <Style Selector="Button.flat">
+            <Setter Property="Padding" Value="9,5" />
+        </Style>
+        <Style Selector="Button.flat /template/ ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="TextBlock.Foreground" Value="{DynamicResource AppTextMuted}" />
+        </Style>
+        <Style Selector="Button.flat:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AppSurfaceHover}" />
+            <Setter Property="TextBlock.Foreground" Value="{DynamicResource AppText}" />
+        </Style>
+
+        <!-- Text inputs.
+             Avalonia 12's Fluent TextBox template has no PART_BorderElement:
+             its visuals live on an unnamed root Border, and a control-level
+             Background setter is ignored. Hence the /template/ Border selector. -->
+        <Style Selector="TextBox">
+            <Setter Property="Foreground" Value="{DynamicResource AppText}" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="SelectionBrush" Value="{DynamicResource AppAccentDim}" />
+            <Setter Property="CaretBrush" Value="{DynamicResource AppAccent}" />
+        </Style>
+        <Style Selector="TextBox /template/ Border">
+            <Setter Property="Background" Value="{DynamicResource AppSurfaceRaised}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AppBorder}" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+        <!-- FluentTheme sets its own Foreground for a focused TextBox, and that
+             value is hardcoded (White on dark, Black on light) rather than taken
+             from any palette. Without this the editor text jumped to pure white
+             the moment it was focused, throwing away the theme's body colour —
+             very visible on a custom theme.
+
+             :pointerover needs the same treatment. It is load-bearing for the
+             plain text boxes — the find box, dialog fields — even though the
+             editor happens not to need it: dropping it turns their text white on
+             hover. Both rules are covered by hover tests in SoWrite.UiTests. -->
+        <Style Selector="TextBox:focus">
+            <Setter Property="Foreground" Value="{DynamicResource AppText}" />
+        </Style>
+        <Style Selector="TextBox:pointerover">
+            <Setter Property="Foreground" Value="{DynamicResource AppText}" />
+        </Style>
+
+        <Style Selector="TextBox:pointerover /template/ Border">
+            <Setter Property="BorderBrush" Value="{DynamicResource AppAccentDim}" />
+        </Style>
+        <Style Selector="TextBox:focus /template/ Border">
+            <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}" />
+        </Style>
+
+        <!-- The document editor is a full-bleed writing surface, not a field. -->
+        <Style Selector="TextBox.editor /template/ Border">
+            <Setter Property="Background" Value="{DynamicResource AppBackground}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="0" />
+        </Style>
+
+        <Style Selector="CheckBox">
+            <Setter Property="Foreground" Value="{DynamicResource AppText}" />
+        </Style>
+
+        <!-- Same reason as CheckBox: FluentTheme's own foreground ignores the
+             palette, so a radio label goes off-colour on a custom theme. -->
+        <Style Selector="RadioButton">
+            <Setter Property="Foreground" Value="{DynamicResource AppText}" />
+        </Style>
+
+        <!-- Cards used on the startup screen -->
+        <Style Selector="Border.card">
+            <Setter Property="Background" Value="{DynamicResource AppSurface}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AppBorder}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Padding" Value="16" />
+        </Style>
+
+        <!-- Dialog shell -->
+        <Style Selector="Border.dialog">
+            <Setter Property="Background" Value="{DynamicResource AppSurface}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AppBorder}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="Padding" Value="22" />
+            <Setter Property="BoxShadow" Value="0 18 50 0 #99000000" />
+        </Style>
+
+    </Application.Styles>
+</Application>

@@ -1,0 +1,8 @@
+bin/
+obj/
+*.user
+.vs/
+.idea/
+
+# Rendered frames from the UI test harness
+SoWrite.UiTests/**/shots/
