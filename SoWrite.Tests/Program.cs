@@ -1101,6 +1101,58 @@ if (!OperatingSystem.IsWindows())
     Check("the folder title is the file name", Path.GetFileName(made) == "Barclays.swv",
         Path.GetFileName(made));
 
+    // An install created before directories were made private must repair
+    // itself, or the fix only ever helps people who had no data yet.
+    var legacy = Path.Combine(root, "legacy", "Folders");
+    Directory.CreateDirectory(legacy);
+    File.SetUnixFileMode(legacy, UnixFileMode.UserRead | UnixFileMode.UserWrite
+        | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute
+        | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+    File.WriteAllText(Path.Combine(legacy, "Barclays" + VaultStore.Extension), "{}");
+    Check("the legacy directory starts world-readable",
+        (File.GetUnixFileMode(legacy) & UnixFileMode.OtherRead) != 0);
+
+    _ = new VaultStore(legacy);
+    Check("opening it tightens the directory",
+        File.GetUnixFileMode(legacy)
+            == (UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute),
+        File.GetUnixFileMode(legacy).ToString());
+
+    // But a directory the user pointed us at that holds their own files is
+    // theirs. Silently making someone's Documents folder private would be a
+    // far worse surprise than the leak it prevents.
+    var shared = Path.Combine(root, "their-documents");
+    Directory.CreateDirectory(shared);
+    File.SetUnixFileMode(shared, UnixFileMode.UserRead | UnixFileMode.UserWrite
+        | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute
+        | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+    File.WriteAllText(Path.Combine(shared, "tax return.pdf"), "not ours");
+    File.WriteAllText(Path.Combine(shared, "Vault" + VaultStore.Extension), "{}");
+
+    var before = File.GetUnixFileMode(shared);
+    _ = new VaultStore(shared);
+    Check("a directory holding the user's own files is left alone",
+        File.GetUnixFileMode(shared) == before, File.GetUnixFileMode(shared).ToString());
+
+    // A subdirectory is likewise not something this app put there.
+    var withSubdir = Path.Combine(root, "has-subdir");
+    Directory.CreateDirectory(Path.Combine(withSubdir, "something"));
+    File.SetUnixFileMode(withSubdir, UnixFileMode.UserRead | UnixFileMode.UserWrite
+        | UnixFileMode.UserExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+    var subBefore = File.GetUnixFileMode(withSubdir);
+    _ = new VaultStore(withSubdir);
+    Check("a directory containing subdirectories is left alone",
+        File.GetUnixFileMode(withSubdir) == subBefore);
+
+    // An empty directory is ours by construction.
+    var empty = Path.Combine(root, "empty-vaults");
+    Directory.CreateDirectory(empty);
+    File.SetUnixFileMode(empty, UnixFileMode.UserRead | UnixFileMode.UserWrite
+        | UnixFileMode.UserExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+    _ = new VaultStore(empty);
+    Check("an empty vault directory is tightened",
+        (File.GetUnixFileMode(empty) & UnixFileMode.OtherRead) == 0);
+
     // A relocation destination must be created the same way.
     var moved = Path.Combine(root, "perms-moved", "Folders");
     var movePlan = StorageRelocator.Plan(priv, moved);

@@ -47,6 +47,12 @@ public sealed class VaultStore
         RootDirectory = rootDirectory ?? AppPaths.DefaultDataDirectory;
 
         if (createIfMissing) CreateRestrictedDirectory(RootDirectory);
+
+        // Repairs installs created before vault directories were made private.
+        // Setting the mode only at creation left every existing install
+        // world-readable forever, and a directory listing is a list of folder
+        // titles.
+        TryRestrictDirectory(RootDirectory);
     }
 
     /// <summary>False when the directory this store reads from is not there.</summary>
@@ -232,6 +238,48 @@ public sealed class VaultStore
         catch (Exception)
         {
             // Not fatal — the contents are already encrypted.
+        }
+    }
+
+    /// <summary>
+    /// Tightens an existing directory to owner-only, best-effort.
+    ///
+    /// Only when it holds nothing but SoWrite's own files. A directory the user
+    /// pointed us at that also holds their other documents is theirs, not ours,
+    /// and quietly making it private would be a surprising thing for a notes
+    /// app to do to someone's Documents folder.
+    /// </summary>
+    public static void TryRestrictDirectory(string path)
+    {
+        if (OperatingSystem.IsWindows() || !Directory.Exists(path)) return;
+
+        const UnixFileMode shared =
+            UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
+            | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+
+        try
+        {
+            // Nothing to do, and nothing to explain in the common case.
+            if ((File.GetUnixFileMode(path) & shared) == 0) return;
+
+            foreach (var entry in Directory.EnumerateFileSystemEntries(path))
+            {
+                // A subdirectory is not something this app puts here.
+                if (Directory.Exists(entry)) return;
+
+                var name = Path.GetFileName(entry);
+                if (!name.EndsWith(Extension, StringComparison.Ordinal)
+                    && !name.EndsWith(Extension + ".tmp", StringComparison.Ordinal))
+                    return;
+            }
+
+            File.SetUnixFileMode(path,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        catch (Exception)
+        {
+            // A filesystem without Unix modes, or a directory owned by someone
+            // else. The contents are encrypted either way.
         }
     }
 
