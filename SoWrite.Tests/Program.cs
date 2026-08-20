@@ -675,6 +675,482 @@ var store = new VaultStore(root);
     Check("custom themes can be cleared", ThemeManager.Available.Count == ThemeManager.BuiltIn.Count);
 }
 
+// ---- Storage locations ----
+{
+    var app = Path.Combine(root, "app");
+    Directory.CreateDirectory(app);
+
+    var pointer = Path.Combine(app, AppPaths.PointerFileName);
+
+    // No pointer file at all is the state every existing install is in, and it
+    // has to keep resolving to exactly where the data already is.
+    var bare = AppPaths.Resolve(app);
+    Check("no pointer file uses the default vault directory",
+        bare.DataDirectory == AppPaths.DefaultDataDirectory, bare.DataDirectory);
+    Check("no pointer file uses the default settings file",
+        bare.SettingsFile == AppPaths.DefaultSettingsFile, bare.SettingsFile);
+    Check("nothing reports as configured",
+        !bare.DataDirectoryIsConfigured && !bare.SettingsFileIsConfigured);
+    Check("no pointer file is not an error", bare.PointerError is null);
+
+    // A relative path is what makes the application folder movable.
+    File.WriteAllText(pointer, """{"dataDirectory": "Data/Folders"}""");
+    var relative = AppPaths.Resolve(app);
+    Check("a relative path resolves against the application directory",
+        relative.DataDirectory == Path.Combine(app, "Data", "Folders"), relative.DataDirectory);
+
+    // Each key falls back on its own: relocating vaults must not drag the
+    // settings file somewhere the user never asked for.
+    Check("an absent key keeps its default",
+        relative.SettingsFile == AppPaths.DefaultSettingsFile, relative.SettingsFile);
+    Check("only the named path reports as configured",
+        relative.DataDirectoryIsConfigured && !relative.SettingsFileIsConfigured);
+
+    // A blank value is a hand-edit that means "unset", not "the app directory".
+    File.WriteAllText(pointer, """{"dataDirectory": "   "}""");
+    Check("a blank path falls back to the default",
+        AppPaths.Resolve(app).DataDirectory == AppPaths.DefaultDataDirectory);
+
+    // The important failure mode: a corrupt pointer must not lose the vaults.
+    File.WriteAllText(pointer, "{ this is not json");
+    var broken = AppPaths.Resolve(app);
+    Check("a corrupt pointer falls back to the defaults",
+        broken.DataDirectory == AppPaths.DefaultDataDirectory
+        && broken.SettingsFile == AppPaths.DefaultSettingsFile);
+    Check("a corrupt pointer is reported rather than swallowed",
+        broken.PointerError is not null, broken.PointerError);
+
+    File.Delete(pointer);
+
+    // A default location must be absolute even when the XDG directory does not
+    // exist yet. GetFolderPath returns "" for a missing one on Unix, and
+    // combining that with "SoWrite/Folders" yields a relative path — which puts
+    // the vaults under the working directory, so they appear to move depending
+    // on where the app was launched from. A fresh account has no ~/.local/share.
+    {
+        var dataHome = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+        var configHome = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+        var missing = Path.Combine(root, "not-created-yet");
+
+        Environment.SetEnvironmentVariable("XDG_DATA_HOME", missing);
+        Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", missing);
+        try
+        {
+            Check("a missing XDG data directory still yields an absolute path",
+                Path.IsPathRooted(AppPaths.DefaultDataDirectory), AppPaths.DefaultDataDirectory);
+            Check("a missing XDG config directory still yields an absolute path",
+                Path.IsPathRooted(AppPaths.DefaultSettingsFile), AppPaths.DefaultSettingsFile);
+            Check("the configured location is still honoured",
+                AppPaths.DefaultDataDirectory.StartsWith(missing, StringComparison.Ordinal),
+                AppPaths.DefaultDataDirectory);
+
+            // The services must not keep their own copy of the broken maths.
+            Check("the vault store agrees with the default",
+                new VaultStore(AppPaths.DefaultDataDirectory).RootDirectory
+                    == AppPaths.DefaultDataDirectory);
+            Check("the settings service agrees with the default",
+                new SettingsService().FilePath == AppPaths.DefaultSettingsFile);
+
+            // With XDG unset entirely, the spec's own default under $HOME wins.
+            Environment.SetEnvironmentVariable("XDG_DATA_HOME", null);
+            Check("no XDG variable falls back under the home directory",
+                AppPaths.DefaultDataDirectory.StartsWith(
+                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                    StringComparison.Ordinal),
+                AppPaths.DefaultDataDirectory);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("XDG_DATA_HOME", dataHome);
+            Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", configHome);
+        }
+    }
+
+    // Expansion — both forms anyone hand-editing this file would reach for.
+    var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    Check("a bare tilde expands", AppPaths.Expand("~") == home);
+    Check("a tilde path expands", AppPaths.Expand("~/vaults") == Path.Combine(home, "vaults"));
+    Check("a tilde mid-path is left alone", AppPaths.Expand("/opt/~/x") == "/opt/~/x");
+    Environment.SetEnvironmentVariable("SOWRITE_TEST_DIR", "/srv/vaults");
+    Check("$VAR expands", AppPaths.Expand("$SOWRITE_TEST_DIR/a") == "/srv/vaults/a");
+    Check("${VAR} expands", AppPaths.Expand("${SOWRITE_TEST_DIR}/a") == "/srv/vaults/a");
+    // Collapsing an undefined variable to nothing would point the app at "/a"
+    // and quietly create a second, empty vault directory.
+    Check("an undefined variable is left as written",
+        AppPaths.Expand("$SOWRITE_NOT_SET/a") == "$SOWRITE_NOT_SET/a");
+    Check("a lone dollar is not a variable", AppPaths.Expand("/a/$/b") == "/a/$/b");
+    Check("a trailing dollar is not a variable", AppPaths.Expand("/a/b$") == "/a/b$");
+    // Names start with a letter or underscore, as in the shell, so a path
+    // segment like "Budget $2026" is not a broken reference to a variable.
+    Check("a dollar before a digit is literal", AppPaths.Expand("/a/Budget $2026") == "/a/Budget $2026");
+    Check("$$ is an escaped literal dollar", AppPaths.Expand("/a/My $$tuff") == "/a/My $tuff");
+
+    // Malformed and unsupported forms are reported, not taken literally — left
+    // alone they become directories actually named "${VAR" or "~someone".
+    AppPaths.Expand("${MYVAULTS/data", out var unterminated);
+    Check("an unterminated ${ is reported", unterminated is not null, unterminated);
+    AppPaths.Expand("~someone/vaults", out var tildeUser);
+    Check("~user is reported as unsupported", tildeUser is not null, tildeUser);
+    AppPaths.Expand("~/vaults", out var tildeOk);
+    Check("~/ is still fine", tildeOk is null, tildeOk);
+    Environment.SetEnvironmentVariable("SOWRITE_TEST_DIR", null);
+
+    // An unexpanded variable must not be taken literally. A desktop session
+    // routinely lacks a variable that is set in a shell rc, and treating
+    // "$MYVAULTS/data" as a relative path creates a directory actually named
+    // "$MYVAULTS" under the app folder, reports it as a location the user
+    // chose, and shows an empty folder list while their vaults sit elsewhere.
+    File.WriteAllText(pointer, """{"dataDirectory": "$SOWRITE_NOT_SET/data"}""");
+    var unset = AppPaths.Resolve(app);
+    Check("an unset variable falls back to the default",
+        unset.DataDirectory == AppPaths.DefaultDataDirectory, unset.DataDirectory);
+    Check("an unset variable is not reported as a chosen location",
+        !unset.DataDirectoryIsConfigured);
+    Check("an unset variable is explained", unset.PointerError is not null, unset.PointerError);
+    Check("no directory named after the variable was invented",
+        !Directory.Exists(Path.Combine(app, "$SOWRITE_NOT_SET")));
+
+    // A directory whose NAME contains a dollar is a real path, not a variable
+    // reference. It reaches WritePointer from the folder picker, and the pointer
+    // it produces must describe that same directory — re-reading through
+    // expansion would either reject it or silently rewrite it to somewhere else,
+    // after the user's vaults had already been moved into it.
+    {
+        var dollarDir = Path.Combine(root, "My $tuff", "Folders");
+        var committed = AppPaths.WritePointer(dollarDir, null, app);
+
+        Check("a written pointer describes the directory it was given",
+            AppPaths.SamePath(committed.DataDirectory, dollarDir), committed.DataDirectory);
+        Check("and reports it as configured", committed.DataDirectoryIsConfigured);
+
+        // The same for a name that looks like a variable which IS set: expansion
+        // would rewrite it into a completely different, real-looking path.
+        var homeish = Path.Combine(root, "$HOME-backup", "Folders");
+        var committedHome = AppPaths.WritePointer(homeish, null, app);
+        Check("a directory named after a set variable is not rewritten",
+            AppPaths.SamePath(committedHome.DataDirectory, homeish), committedHome.DataDirectory);
+
+        // The half that was missed the first time: WritePointer returning the
+        // right value only protects the CURRENT process. The next launch reads
+        // the file back through Resolve, which expands — so a picked path with
+        // a dollar in it has to survive the round trip, or the vaults are moved
+        // somewhere the app stops looking.
+        var reread = AppPaths.Resolve(app);
+        Check("a dollar in a picked path survives a restart",
+            AppPaths.SamePath(reread.DataDirectory, homeish), reread.DataDirectory);
+        Check("and is not reported as an error", reread.PointerError is null, reread.PointerError);
+
+        var committedDollar = AppPaths.WritePointer(dollarDir, null, app);
+        var rereadDollar = AppPaths.Resolve(app);
+        Check("an unset-looking name survives a restart too",
+            AppPaths.SamePath(rereadDollar.DataDirectory, dollarDir), rereadDollar.DataDirectory);
+        Check("it is still reported as a chosen location",
+            rereadDollar.DataDirectoryIsConfigured && rereadDollar.PointerError is null);
+
+        AppPaths.WritePointer(null, null, app);
+    }
+
+    // A variable that IS set still works.
+    Environment.SetEnvironmentVariable("SOWRITE_TEST_ROOT", Path.Combine(root, "via-env"));
+    File.WriteAllText(pointer, """{"dataDirectory": "$SOWRITE_TEST_ROOT/data"}""");
+    var viaEnv = AppPaths.Resolve(app);
+    Check("a set variable resolves",
+        viaEnv.DataDirectory == Path.Combine(root, "via-env", "data"), viaEnv.DataDirectory);
+    Check("a set variable is not an error", viaEnv.PointerError is null, viaEnv.PointerError);
+    Environment.SetEnvironmentVariable("SOWRITE_TEST_ROOT", null);
+
+    File.Delete(pointer);
+
+    // Writing, and the round trip back through Resolve.
+    var inside = Path.Combine(app, "Data", "Folders");
+    var outside = Path.Combine(root, "elsewhere", "Folders");
+
+    AppPaths.WritePointer(inside, null, app);
+    Check("a path inside the app directory is stored relative",
+        File.ReadAllText(pointer).Contains("\"Data/Folders\"")
+        || File.ReadAllText(pointer).Contains(@"Data\\Folders"), File.ReadAllText(pointer));
+    Check("a written pointer round trips",
+        AppPaths.Resolve(app).DataDirectory == inside);
+
+    AppPaths.WritePointer(outside, null, app);
+    Check("a path outside the app directory is stored absolute",
+        File.ReadAllText(pointer).Contains(outside), File.ReadAllText(pointer));
+    Check("an outside path round trips", AppPaths.Resolve(app).DataDirectory == outside);
+
+    // "Back to defaults" should leave no trace behind, so a later change to the
+    // default location is picked up rather than frozen in.
+    AppPaths.WritePointer(null, null, app);
+    Check("clearing both paths removes the pointer file", !File.Exists(pointer));
+
+    AppPaths.WritePointer(inside, Path.Combine(app, "Data", "settings.json"), app);
+    Check("a portable layout reports as portable", AppPaths.Resolve(app).IsPortable);
+
+    // The production shape. AppContext.BaseDirectory always ends in a directory
+    // separator, and the old prefix test compared against `root + separator` —
+    // so it never matched, every portable path was written out absolute, and
+    // copying the application folder to another machine pointed it back at the
+    // original one. The tests missed it because they all passed an app
+    // directory without the trailing separator.
+    var appWithSeparator = app + Path.DirectorySeparatorChar;
+
+    AppPaths.WritePointer(
+        AppPaths.PortableDataDirectory(appWithSeparator),
+        AppPaths.PortableSettingsFile(appWithSeparator),
+        appWithSeparator);
+
+    var portableText = File.ReadAllText(pointer);
+    Check("a trailing separator on the app directory still stores paths relative",
+        !portableText.Contains(app), portableText);
+    Check("the portable layout round trips through a trailing separator",
+        AppPaths.Resolve(appWithSeparator).DataDirectory
+            == Path.GetFullPath(AppPaths.PortableDataDirectory(app)),
+        AppPaths.Resolve(appWithSeparator).DataDirectory);
+    Check("it is still recognised as portable",
+        AppPaths.Resolve(appWithSeparator).IsPortable);
+
+    // The point of storing it relative: the folder can be moved wholesale.
+    var moved = Path.Combine(root, "app-moved");
+    Directory.CreateDirectory(moved);
+    File.Copy(pointer, Path.Combine(moved, AppPaths.PointerFileName));
+    Check("a moved application folder finds its own data",
+        AppPaths.Resolve(moved).DataDirectory == Path.Combine(moved, "Data", "Folders"),
+        AppPaths.Resolve(moved).DataDirectory);
+
+    AppPaths.WritePointer(inside, Path.Combine(app, "Data", "settings.json"), app);
+    AppPaths.WritePointer(outside, null, app);
+    Check("a split layout does not report as portable", !AppPaths.Resolve(app).IsPortable);
+    AppPaths.WritePointer(null, null, app);
+}
+
+// ---- Relocating stored data ----
+{
+    var from = Path.Combine(root, "move-from");
+    var to = Path.Combine(root, "move-to");
+    Directory.CreateDirectory(from);
+    Directory.CreateDirectory(to);
+
+    var a = new VaultStore(from);
+    a.CreateFolder("Alpha");
+    a.CreateFolder("Beta");
+    File.WriteAllText(Path.Combine(from, "notes.txt"), "not a vault");
+
+    var fromSettings = Path.Combine(from, "settings.json");
+    var toSettings = Path.Combine(to, "settings.json");
+    File.WriteAllText(fromSettings, """{"theme":"Dark"}""");
+
+    var plan = StorageRelocator.Plan(from, to, fromSettings, toSettings);
+    Check("the plan counts only vault files", plan.Files.Count == 2, string.Join(",", plan.Files));
+    Check("the plan includes the settings file", plan.MovesSettings);
+    Check("nothing collides in an empty destination", !plan.HasCollisions);
+    Check("a clean plan validates", StorageRelocator.Validate(plan, to, toSettings) is null);
+
+    // Moving onto itself is a no-op, not a self-destructive shuffle.
+    var samePlan = StorageRelocator.Plan(from, from, fromSettings, fromSettings);
+    Check("moving to the same location plans nothing", samePlan.IsEmpty);
+
+    Check("a clean move reports no failure",
+        StorageRelocator.Move(plan, from, to, fromSettings, toSettings) is null);
+    Check("both vaults arrived", new VaultStore(to).ListFolders().Count == 2);
+    Check("the source directory has no vaults left",
+        !Directory.EnumerateFiles(from, "*" + VaultStore.Extension).Any());
+    Check("the settings file arrived", File.Exists(toSettings) && !File.Exists(fromSettings));
+    Check("an unrelated file is left alone", File.Exists(Path.Combine(from, "notes.txt")));
+
+    // A collision must be refused BEFORE anything moves. Moving everything
+    // except the colliding file would split the user's folders across two
+    // directories with the app reading only one of them.
+    var back = Path.Combine(root, "move-back");
+    Directory.CreateDirectory(back);
+    var clash = new VaultStore(back).CreateFolder("Alpha");
+    var clashName = Path.GetFileName(clash);
+    var otherAtSource = new VaultStore(back).CreateFolder("Unique to source");
+    var destination = Path.Combine(to, clashName);
+    var destinationBefore = File.ReadAllText(destination);
+
+    var clashPlan = StorageRelocator.Plan(back, to);
+    Check("a collision is planned for", clashPlan.Collisions.Contains(clashName),
+        string.Join(",", clashPlan.Collisions));
+
+    var refusal = StorageRelocator.Validate(clashPlan, to, null);
+    Check("a colliding move is refused up front", refusal is not null, refusal);
+    Check("the refusal names the colliding file", refusal?.Contains(clashName) == true, refusal);
+
+    // Nothing may have moved, including the files that would not have collided.
+    Check("the destination file was not overwritten",
+        File.ReadAllText(destination) == destinationBefore);
+    Check("the colliding source file stayed put", File.Exists(clash));
+    Check("the non-colliding file was not moved either", File.Exists(otherAtSource));
+
+    // A settings file at the destination counts as a collision even when there
+    // is none at the source, because the caller writes preferences there either
+    // way — the old code moved nothing, then overwrote it anyway.
+    var lone = Path.Combine(root, "lone");
+    Directory.CreateDirectory(lone);
+    var existingSettings = Path.Combine(to, "settings.json");
+    var themesBefore = File.ReadAllText(existingSettings);
+    var lonePlan = StorageRelocator.Plan(lone, lone, Path.Combine(lone, "settings.json"), existingSettings);
+    Check("an occupied settings destination is a collision", lonePlan.HasCollisions,
+        string.Join(",", lonePlan.Collisions));
+    Check("it is refused rather than overwritten",
+        StorageRelocator.Validate(lonePlan, lone, existingSettings) is not null);
+    Check("the destination settings file is untouched",
+        File.ReadAllText(existingSettings) == themesBefore);
+
+    // Rollback: a move that fails part-way must put everything back rather than
+    // leave half the vaults at each location.
+    var rbFrom = Path.Combine(root, "rb-from");
+    var rbTo = Path.Combine(root, "rb-to");
+    Directory.CreateDirectory(rbFrom);
+    var rb = new VaultStore(rbFrom);
+    for (var i = 0; i < 4; i++) rb.CreateFolder($"Folder {i}");
+    var sourceNames = Directory.EnumerateFiles(rbFrom, "*" + VaultStore.Extension)
+        .Select(Path.GetFileName).OrderBy(n => n).ToList();
+
+    // Make the destination reject the write half-way: a file already there that
+    // Plan never saw, which is exactly the mid-flight collision Move guards.
+    Directory.CreateDirectory(rbTo);
+    File.WriteAllText(Path.Combine(rbTo, sourceNames[2]!), "squatter");
+
+    // The plan is taken BEFORE the squatter is noticed, which is what makes
+    // this the mid-flight case rather than a collision Validate would catch.
+    var rbPlan = StorageRelocator.Plan(rbFrom, rbTo);
+    var failure = StorageRelocator.Move(rbPlan, rbFrom, rbTo);
+    Check("a mid-flight collision fails the whole move", failure is not null, failure);
+
+    var afterNames = Directory.EnumerateFiles(rbFrom, "*" + VaultStore.Extension)
+        .Select(Path.GetFileName).OrderBy(n => n).ToList();
+    Check("every vault was rolled back to the source",
+        afterNames.SequenceEqual(sourceNames),
+        $"{afterNames.Count} of {sourceNames.Count}");
+    Check("the squatter file was not disturbed",
+        File.ReadAllText(Path.Combine(rbTo, sourceNames[2]!)) == "squatter");
+    Check("no vault was left at the destination",
+        Directory.EnumerateFiles(rbTo, "*" + VaultStore.Extension).Count() == 1);
+}
+
+// ---- Rollback undoes exactly what was moved ----
+{
+    // A destination may legitimately already hold unrelated vaults — Validate
+    // only refuses names that COLLIDE. Undoing a move by listing the
+    // destination therefore swept those up too and dragged a vault the user
+    // never touched into the source directory.
+    var from = Path.Combine(root, "undo-from");
+    var to = Path.Combine(root, "undo-to");
+
+    var mine = new VaultStore(from);
+    mine.CreateFolder("Mine A");
+    mine.CreateFolder("Mine B");
+
+    var stranger = new VaultStore(to).CreateFolder("Already there");
+    var strangerName = Path.GetFileName(stranger);
+
+    var plan = StorageRelocator.Plan(from, to);
+    Check("an unrelated vault at the destination is not a collision",
+        !plan.HasCollisions && plan.Files.Count == 2, string.Join(",", plan.Collisions));
+
+    // The commit step fails, which must undo the move.
+    var failed = StorageRelocator.Move(plan, from, to,
+        commit: () => throw new IOException("pointer file could not be written"));
+
+    Check("a failing commit fails the move", failed is not null, failed);
+    Check("our vaults went back to the source",
+        Directory.EnumerateFiles(from, "*" + VaultStore.Extension).Count() == 2,
+        $"{Directory.EnumerateFiles(from, "*" + VaultStore.Extension).Count()}");
+    Check("the unrelated vault stayed at the destination", File.Exists(stranger));
+    Check("the unrelated vault was NOT dragged to the source",
+        !File.Exists(Path.Combine(from, strangerName)));
+    Check("the destination holds only the unrelated vault",
+        Directory.EnumerateFiles(to, "*" + VaultStore.Extension).Count() == 1,
+        $"{Directory.EnumerateFiles(to, "*" + VaultStore.Extension).Count()}");
+
+    // And a commit that succeeds leaves everything moved.
+    var committed = false;
+    var ok = StorageRelocator.Move(StorageRelocator.Plan(from, to), from, to,
+        commit: () => committed = true);
+
+    Check("a successful commit completes the move", ok is null && committed, ok);
+    Check("the destination now holds all three",
+        Directory.EnumerateFiles(to, "*" + VaultStore.Extension).Count() == 3);
+}
+
+// ---- Directories are not world-readable ----
+if (!OperatingSystem.IsWindows())
+{
+    // Vault CONTENTS are encrypted, but a vault's filename is the folder title
+    // verbatim (Sanitize only replaces invalid characters). A 0755 directory
+    // therefore lists what the user keeps — their banks, their employer — to
+    // every other local account.
+    var priv = Path.Combine(root, "perms", "Folders");
+    var privStore = new VaultStore(priv);
+    var made = privStore.CreateFolder("Barclays");
+
+    var dirMode = File.GetUnixFileMode(priv);
+    Check("the vault directory is owner-only",
+        dirMode == (UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute),
+        dirMode.ToString());
+    Check("no group or other access on the directory",
+        (dirMode & (UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
+                    | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute)) == 0,
+        dirMode.ToString());
+
+    Check("the vault file is still 0600",
+        File.GetUnixFileMode(made) == (UnixFileMode.UserRead | UnixFileMode.UserWrite),
+        File.GetUnixFileMode(made).ToString());
+
+    // The title really is the filename, which is why the above matters.
+    Check("the folder title is the file name", Path.GetFileName(made) == "Barclays.swv",
+        Path.GetFileName(made));
+
+    // A relocation destination must be created the same way.
+    var moved = Path.Combine(root, "perms-moved", "Folders");
+    var movePlan = StorageRelocator.Plan(priv, moved);
+    Check("relocating there validates", StorageRelocator.Validate(movePlan, moved, null) is null);
+    Check("and moves cleanly", StorageRelocator.Move(movePlan, priv, moved) is null);
+    Check("the new directory is owner-only too",
+        File.GetUnixFileMode(moved) == (UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute),
+        File.GetUnixFileMode(moved).ToString());
+}
+
+// ---- A configured directory that is not there ----
+{
+    var absent = Path.Combine(root, "unplugged-drive", "Folders");
+
+    // The whole point: do not manufacture it. Creating an empty directory at an
+    // absent mountpoint both hides the problem and can block the real mount.
+    var configured = new VaultStore(absent, createIfMissing: false);
+    Check("a configured missing directory is not created", !Directory.Exists(absent));
+    Check("and reports itself as missing", !configured.RootExists);
+    Check("listing it is empty rather than throwing", configured.ListFolders().Count == 0);
+
+    // The default location is the opposite case: absent on first run, and
+    // creating it is correct.
+    var firstRun = Path.Combine(root, "first-run", "Folders");
+    var created = new VaultStore(firstRun);
+    Check("a default missing directory IS created", Directory.Exists(firstRun));
+    Check("and reports itself as present", created.RootExists);
+
+    // Once the drive comes back, the same path works normally.
+    Directory.CreateDirectory(absent);
+    var reconnected = new VaultStore(absent, createIfMissing: false);
+    Check("a reconnected directory reports as present", reconnected.RootExists);
+    reconnected.CreateFolder("Back again");
+    Check("and can be written to", reconnected.ListFolders().Count == 1);
+}
+
+// ---- Path primitives ----
+{
+    Check("a trailing separator does not change identity",
+        AppPaths.SamePath("/a/b", "/a/b/"));
+    Check("different paths are not equal", !AppPaths.SamePath("/a/b", "/a/c"));
+    Check("a child is under its parent", AppPaths.IsUnder("/a/b/c", "/a/b"));
+    Check("a parent with a trailing separator still contains its child",
+        AppPaths.IsUnder("/a/b/c", "/a/b/"));
+    Check("a directory is not under itself", !AppPaths.IsUnder("/a/b", "/a/b"));
+    // "/opt/sowrite-old" must not count as living inside "/opt/sowrite".
+    Check("a sibling with a shared prefix is not inside",
+        !AppPaths.IsUnder("/opt/sowrite-old/x", "/opt/sowrite"));
+}
+
 Directory.Delete(root, true);
 Console.WriteLine(failures == 0 ? "\nALL PASSED" : $"\n{failures} FAILURE(S)");
 return failures == 0 ? 0 : 1;

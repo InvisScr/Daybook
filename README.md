@@ -84,14 +84,18 @@ unlock; the intent is remembered, not discarded.
 ## Settings
 
 Reachable from **Settings** on the startup screen and in the folder toolbar.
-Stored as JSON at `~/.config/SoWrite/settings.json` — separate from the vaults,
-so preferences can be synced or deleted without touching encrypted data. A
-corrupt or hand-edited file falls back to defaults rather than refusing to start.
+Stored as JSON at `~/.config/SoWrite/settings.json` by default — separate from
+the vaults, so preferences can be synced or deleted without touching encrypted
+data. That separation is also the easy way to lose your themes while carefully
+backing up your folders, so **Settings → Storage** shows both locations and can
+move either (see [Where your data lives](#where-your-data-lives)). A corrupt or
+hand-edited file falls back to defaults rather than refusing to start.
 
 | Setting | Notes |
 |---|---|
 | **Colour theme** | Dark, Midnight, Light, Sepia, Forest, plus any you make yourself. Applies live while you pick; Cancel puts the old one back. |
 | **Editor text size** | 9–32 point, with a live sample. Only the document editor scales; the toolbars and lists stay put. |
+| **Storage** | Where your folders and this settings file live, with Copy, Open and Change… for each, plus **Make portable** and **Use defaults**. Unlike every other setting here, moving applies immediately — the confirmation dialog is the point of no return, and Cancel will not put it back. |
 | **Idle lock** | 0–120 minutes. Zero disables idle locking (and idle saving) entirely. |
 | **Copy + Insert** | When on, generating a password copies it to the clipboard as well as inserting it. The generator's button says which it will do. |
 | **Window placement** | Saved automatically on close — position, size, maximized state, and therefore which monitor. |
@@ -274,9 +278,11 @@ you want to lose. Saves are skipped entirely when nothing is dirty.
 ## Storage
 
 **One file per folder**, not one file for everything:
-`~/.local/share/SoWrite/Folders/<title>.swv`, `chmod 600`. A folder's file holds
-all of that folder's tabs and documents; a second folder gets its own file
-alongside it.
+`<vault directory>/<title>.swv`, `chmod 600`. A folder's file holds all of that
+folder's tabs and documents; a second folder gets its own file alongside it.
+
+The vault directory defaults to `~/.local/share/SoWrite/Folders` — see
+[Where your data lives](#where-your-data-lives) for how to find or change it.
 
 Written via a temp file plus atomic replace, so a crash cannot leave a
 half-written vault. The format is plain UTF-8 JSON (no BOM), with encrypted
@@ -310,6 +316,8 @@ You do not have to take any of the above on trust. The format is plain JSON, so
 you can see exactly what is and is not encrypted:
 
 ```bash
+# Settings → Storage → Copy gives you the exact directory; it is not always
+# the default one.
 python3 -m json.tool ~/.local/share/SoWrite/Folders/YourFolder.swv | head -40
 ```
 
@@ -327,6 +335,79 @@ grep -c 'some-word-from-your-notes' ~/.local/share/SoWrite/Folders/YourFolder.sw
 
 `0` means it is not there in the clear. Anything above zero means that content is
 not encrypted, and the item holding it needs a password.
+
+Check the path first. If the file is not there, `grep` prints an error rather
+than a count, and an error skimmed quickly looks a lot like a pass.
+
+### Where your data lives
+
+SoWrite writes exactly two things, and by default they are in two different
+places:
+
+| What | Default location |
+|---|---|
+| Your folders (`.swv`) | `~/.local/share/SoWrite/Folders/` |
+| Preferences and custom themes | `~/.config/SoWrite/settings.json` |
+
+Both honour `XDG_DATA_HOME` / `XDG_CONFIG_HOME`. Their directories are created
+owner-only (`0700`): vault *contents* are encrypted, but a vault's filename is
+the folder title, so a world-readable directory would list what you keep.
+
+**Settings → Storage** shows the paths actually in use, copies them, opens them
+in your file manager, and moves either one somewhere else.
+
+**Make portable** moves both into a `Data/` folder beside the executable, so the
+application directory holds everything and one backup covers it all.
+
+The choice is recorded in `paths.json` next to the executable:
+
+```json
+{ "dataDirectory": "Data/Folders", "settingsFile": "Data/settings.json" }
+```
+
+Relative paths resolve against the application directory, which is what keeps a
+portable install portable when you move the folder. Each key is independent —
+omit one and that path stays at its default. A missing, empty or malformed
+`paths.json` falls back to the defaults rather than guessing, and the reason is
+shown in the Storage section.
+
+`~` and `$VAR` / `${VAR}` expand, on **every** read — including on values the
+app wrote itself. So paths chosen in the picker are stored with any `$` escaped
+as `$$`, which is also how you write a literal dollar by hand. Two limitations
+worth knowing: `~user` is not supported (write the path in full), and an unset
+variable, an unterminated `${`, or a `~user` form is reported and the default
+used, rather than being taken literally — a directory really named `$MYVAULTS`
+is not what anyone meant.
+
+The Storage section also offers **Use defaults**, which moves both the vaults
+and the settings file back to the standard locations and deletes `paths.json`.
+
+Moving is all-or-nothing *within a run*: a destination already holding a file of
+the same name is refused before anything is moved, and any failure part-way
+through puts back everything it had moved — reporting it if the undo could not
+be completed. Two divergent copies of a password store is a worse outcome than
+any single location.
+
+If the configured location is not there on launch — an unplugged drive, an
+unmounted share — SoWrite says so and waits, rather than creating an empty
+directory in its place and showing a folder list with nothing in it. That
+distinction matters: an empty list looks exactly like having no folders, and
+acting on it means writing new vaults onto whatever filesystem happens to be
+mounted at that path, which then shadows or blocks the real one. **Try again**
+re-checks; **Change location…** opens Storage settings. The default location is
+treated differently and is created on first run, which is what it is for.
+
+The limit of the all-or-nothing guarantee: rollback happens in the running
+process, and there is no on-disk journal. If SoWrite is **killed** mid-move — force-quit, OOM,
+power loss — files can be left split across the two locations, and nothing
+detects it on the next launch. The move runs off the UI thread, so the window
+stays responsive while it happens — a cross-filesystem relocation degrades to a
+full byte copy and can take a while. Let it finish rather than force-quitting.
+
+One caveat on "before anything is touched": checking that a destination is
+writable means creating it and writing a probe file, which happens *before* the
+confirmation dialog. Cancelling can therefore leave an empty directory behind.
+No vault or settings file is touched before you confirm.
 
 ## Editing
 
@@ -401,7 +482,26 @@ protected folder gets its own checks, since it is a read-modify-write of a file
 whose payload that code path never decrypts: the ciphertext, salt, nonce and
 hint must all come back unchanged, and the original password must still open it. It also
 covers the contrast maths and custom-theme loading, including hostile
-`settings.json` files.
+`settings.json` files. Storage locations get their own block: pointer-file
+resolution and its fallbacks, path containment and comparison, and relocation —
+that a colliding destination is refused before anything moves, and that a move
+failing part-way puts every file back.
+
+> **The default location has to be absolute.** On Unix
+> `Environment.GetFolderPath` returns an empty string for an XDG directory that
+> does not exist yet — which a fresh account's `~/.local/share` does not. The
+> combined path then comes out *relative*, so vaults land wherever the app was
+> launched from and appear to move between launches. `AppPaths.XdgDirectory`
+> falls back to the spec's own default, and the regression test was confirmed to
+> fail against the old code rather than merely pass against the new.
+
+> **Portability tests must use the production path shape.**
+> `AppContext.BaseDirectory` always ends in a directory separator. An earlier
+> containment check compared against `root + separator`, so it never matched and
+> every "portable" path was silently written out absolute — copying the
+> application folder to another machine pointed it back at the original. Every
+> test passed, because they all supplied an app directory without the trailing
+> separator.
 
 > **Contrast anchors have to be mid-tones.** Black-on-white is 21:1 and a
 > colour against itself is 1:1 under *any* monotonic channel curve, so those
@@ -416,8 +516,16 @@ covers the contrast maths and custom-theme loading, including hostile
 `SoWrite.UiTests` runs the actual Avalonia views headlessly: it creates a
 folder, adds documents, does a replace-all, renames a document by clicking its
 title, protects and locks and unlocks at both document and tab level, closes the
-folder, and re-reads the vault from disk. It also writes PNGs of every screen to
-`bin/Debug/net10.0/shots/`, clearing the previous run's first.
+folder, and re-reads the vault from disk. It drives the Storage section too:
+cancelling a move reports it as cancelled rather than done, a settings-only move
+leaves an open folder open, moving vaults with a folder open is refused, and a
+colliding destination is refused without even asking. An absent vault directory
+gets its own screen — asserted not to create the directory, to stay put when
+Try again still fails, and to recover the folder list once the location is back.
+A 300-folder relocation asserts the dispatcher keeps running while the move is
+in flight (measured ~86,000 passes off-thread against exactly 1 when the work
+was inline). It also writes PNGs of
+every screen to `bin/Debug/net10.0/shots/`, clearing the previous run's first.
 
 > **The shots directory is wiped on every run, deliberately.** Screenshots are
 > numbered in the order they are taken, so adding a test shifts every number
@@ -472,8 +580,9 @@ SoWrite/
   Text/          Whitespace-delimited token boundaries (double-click select)
   Models/        Serializable vault shapes (VaultFile, tabs, documents),
                  settings and custom themes
-  Services/      VaultStore (file I/O), settings, themes, contrast maths,
-                 window placement, clipboard, save dialog
+  Services/      VaultStore (file I/O), AppPaths (where everything is stored),
+                 StorageRelocator (moving it), settings, themes, contrast maths,
+                 window placement, clipboard, file manager, save dialog
   ViewModels/    Shell, startup, folder/tab/document, find-replace, dialogs
   Views/         Avalonia XAML; App.axaml holds the default palette
 ```

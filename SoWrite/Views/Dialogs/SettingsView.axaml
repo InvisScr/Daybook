@@ -147,6 +147,10 @@
                        Text="When off, the generator only inserts at the caret." />
         </StackPanel>
 
+        <!-- Storage. Its own view so compiled bindings resolve against the
+             storage view model rather than this one. -->
+        <ContentControl Content="{Binding Storage}" IsVisible="{Binding HasStorage}" />
+
         </StackPanel>
         </ScrollViewer>
 

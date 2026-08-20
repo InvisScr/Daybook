@@ -1,0 +1,496 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace SoWrite.Services;
+
+/// <summary>
+/// The on-disk locations of the two things SoWrite writes: the vault directory
+/// and the settings file. Everything else the app persists lives inside one of
+/// them — custom themes are stored in <c>settings.json</c>, and the built-in
+/// themes are compiled in.
+///
+/// The choice is recorded in a pointer file next to the executable rather than
+/// in the settings file, because the settings file is itself one of the things
+/// being located. A user who moves the whole application directory takes their
+/// configuration with them, which is the point of keeping it here.
+/// </summary>
+public sealed class AppPaths
+{
+    public const string PointerFileName = "paths.json";
+
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    /// <summary>
+    /// The directory holding the executable. This is what relative paths in the
+    /// pointer file resolve against, so a portable install stays portable when
+    /// the folder is moved or copied to another machine.
+    /// </summary>
+    public static string AppDirectory => AppContext.BaseDirectory;
+
+    /// <summary>Where the vaults live when nothing has been configured.</summary>
+    public static string DefaultDataDirectory => Path.Combine(
+        XdgDirectory(Environment.SpecialFolder.LocalApplicationData, "XDG_DATA_HOME", ".local/share"),
+        "SoWrite", "Folders");
+
+    /// <summary>Where preferences live when nothing has been configured.</summary>
+    public static string DefaultSettingsFile => Path.Combine(
+        XdgDirectory(Environment.SpecialFolder.ApplicationData, "XDG_CONFIG_HOME", ".config"),
+        "SoWrite", "settings.json");
+
+    /// <summary>
+    /// An XDG base directory, guaranteed absolute.
+    ///
+    /// <see cref="Environment.GetFolderPath(Environment.SpecialFolder)"/> returns
+    /// an empty string on Unix when the directory does not exist yet — which is
+    /// the case on a fresh account that has never had a <c>~/.local/share</c>.
+    /// Combining that empty string with "SoWrite/Folders" yields a *relative*
+    /// path, so the vaults would be created under whatever the working directory
+    /// happened to be, and would appear to move whenever the app was launched
+    /// from somewhere else. Falling back to the spec's own default keeps the
+    /// location fixed.
+    /// </summary>
+    private static string XdgDirectory(Environment.SpecialFolder folder, string variable, string fallback)
+    {
+        var path = Environment.GetFolderPath(folder);
+        if (!string.IsNullOrEmpty(path)) return path;
+
+        // The variable is still authoritative when it names a directory that
+        // has not been created yet.
+        var configured = Environment.GetEnvironmentVariable(variable);
+        if (!string.IsNullOrEmpty(configured) && Path.IsPathRooted(configured)) return configured;
+
+        return Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), fallback);
+    }
+
+    /// <summary>Absolute path of the pointer file, whether or not it exists.</summary>
+    public string PointerFile { get; }
+
+    /// <summary>Directory the <c>.swv</c> vault files are read from and written to.</summary>
+    public string DataDirectory { get; }
+
+    /// <summary>Full path of the preferences file, custom themes included.</summary>
+    public string SettingsFile { get; }
+
+    /// <summary>True when a pointer file chose this location, rather than the default.</summary>
+    public bool DataDirectoryIsConfigured { get; }
+
+    /// <summary>True when a pointer file chose this location, rather than the default.</summary>
+    public bool SettingsFileIsConfigured { get; }
+
+    /// <summary>
+    /// Set when a pointer file exists but could not be read. The defaults are
+    /// used in that case — losing track of the vaults because of a stray comma
+    /// would be far worse than ignoring the file — but the Storage settings
+    /// surface this so it does not fail silently.
+    /// </summary>
+    public string? PointerError { get; }
+
+    private AppPaths(string pointerFile, string dataDirectory, string settingsFile,
+        bool dataConfigured, bool settingsConfigured, string? pointerError)
+    {
+        PointerFile = pointerFile;
+        DataDirectory = dataDirectory;
+        SettingsFile = settingsFile;
+        DataDirectoryIsConfigured = dataConfigured;
+        SettingsFileIsConfigured = settingsConfigured;
+        PointerError = pointerError;
+    }
+
+    // ---- Path primitives ---------------------------------------------------
+    //
+    // Every path comparison in the app goes through these three. They used to be
+    // written out at each call site, and the copies disagreed: one of them
+    // compared against `root + DirectorySeparatorChar` while
+    // AppContext.BaseDirectory already ends in a separator, so the test could
+    // never match and no path was ever stored relative to the application
+    // directory — which silently disabled the portable layout.
+
+    /// <summary>
+    /// Absolute, with any trailing separator removed. A directory means the same
+    /// thing written with or without one, and the two spellings must not compare
+    /// unequal or concatenate into a doubled separator.
+    /// </summary>
+    public static string Normalize(string path) =>
+        Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+
+    /// <summary>True when both spellings name the same location.</summary>
+    public static bool SamePath(string a, string b) =>
+        string.Equals(Normalize(a), Normalize(b), PathComparison);
+
+    /// <summary>True when <paramref name="path"/> sits inside <paramref name="root"/>.</summary>
+    public static bool IsUnder(string path, string root)
+    {
+        var full = Normalize(path);
+        var top = Normalize(root);
+
+        return full.Length > top.Length
+            && full.StartsWith(top, PathComparison)
+            // Guards against "/opt/sowrite-old" counting as inside "/opt/sowrite".
+            && full[top.Length] == Path.DirectorySeparatorChar;
+    }
+
+    /// <summary>
+    /// Ordinal on Linux, where the app ships and where two paths differing only
+    /// in case are genuinely two different files.
+    /// </summary>
+    private static StringComparison PathComparison =>
+        OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+
+    /// <summary>
+    /// Resolves the effective paths. A missing pointer file, a missing key, or
+    /// a blank value each fall back to the default for that path independently,
+    /// so a pointer file may relocate the vaults and leave settings alone.
+    /// </summary>
+    /// <param name="appDirectory">Overridable for tests; defaults to the executable's directory.</param>
+    public static AppPaths Resolve(string? appDirectory = null)
+    {
+        var dir = appDirectory ?? AppDirectory;
+        var pointer = Path.Combine(dir, PointerFileName);
+
+        PathsConfig? config = null;
+        string? error = null;
+
+        if (File.Exists(pointer))
+        {
+            try
+            {
+                // Encoding.UTF8 strips a leading BOM, so a file written by an
+                // editor that insists on one still parses.
+                config = JsonSerializer.Deserialize<PathsConfig>(
+                    File.ReadAllText(pointer, Encoding.UTF8), Json);
+
+                if (config is null) error = $"{PointerFileName} is empty.";
+            }
+            catch (Exception ex)
+            {
+                error = $"{PointerFileName} could not be read: {ex.Message}";
+            }
+        }
+
+        var data = Absolute(config?.DataDirectory, dir, "dataDirectory", ref error);
+        var settings = Absolute(config?.SettingsFile, dir, "settingsFile", ref error);
+
+        return new AppPaths(
+            pointer,
+            data ?? DefaultDataDirectory,
+            settings ?? DefaultSettingsFile,
+            data is not null,
+            settings is not null,
+            error);
+    }
+
+    /// <summary>
+    /// Expands and absolutises a configured path. Returns null for anything
+    /// blank or unusable, which the caller reads as "use the default".
+    /// </summary>
+    private static string? Absolute(string? value, string appDirectory, string key, ref string? error)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+
+        // Expand reports an unresolved reference itself rather than leaving one
+        // for a second parser to spot in its output. Re-scanning the expanded
+        // string cannot tell a '$' the expander skipped from one it produced,
+        // and would reject a directory that genuinely has a dollar in its name.
+        var expanded = Expand(value.Trim(), out var problem);
+
+        // Taken literally, a relative "$MYVAULTS/data" becomes a directory
+        // actually named "$MYVAULTS" under the application folder, which the
+        // app then creates and reports as a location the user chose, while
+        // their real vaults sit elsewhere and the folder list comes up empty.
+        // Desktop sessions routinely lack variables set in a shell rc, so this
+        // is the expected way for a hand-edited pointer file to be wrong.
+        if (problem is not null)
+        {
+            error ??= $"{PointerFileName}: \"{key}\" could not be used — {problem}. "
+                      + "The default location is being used instead.";
+            return null;
+        }
+
+        return Path.GetFullPath(Path.IsPathRooted(expanded)
+            ? expanded
+            : Path.Combine(appDirectory, expanded));
+    }
+
+    /// <summary>
+    /// Expands a leading <c>~</c> and <c>$VAR</c> / <c>${VAR}</c> references.
+    /// Hand-editing this file is a supported way to configure the app, and both
+    /// forms are what anyone editing a config file on Linux will reach for.
+    ///
+    /// <c>$$</c> is a literal dollar. Paths written by the app are escaped that
+    /// way, so a directory whose name genuinely contains a dollar survives the
+    /// round trip instead of being read back as a variable reference.
+    /// </summary>
+    public static string Expand(string value) => Expand(value, out _);
+
+    /// <summary>
+    /// As above, additionally reporting why the value could not be expanded.
+    /// The caller decides what that means; this only observes it.
+    /// </summary>
+    /// <param name="problem">
+    /// A description of the first unusable reference, or null when the whole
+    /// value expanded. Anything reported here leaves the result unusable — the
+    /// alternative is treating "$MYVAULTS/data" as a directory actually named
+    /// "$MYVAULTS", which the app would then create and present as a location
+    /// the user chose while their real vaults sat elsewhere.
+    /// </param>
+    public static string Expand(string value, out string? problem)
+    {
+        problem = null;
+
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+        if (value == "~")
+        {
+            value = home;
+        }
+        else if (value.StartsWith("~/", StringComparison.Ordinal))
+        {
+            value = Path.Combine(home, value[2..]);
+        }
+        else if (value.StartsWith("~", StringComparison.Ordinal))
+        {
+            // "~someone" is a real shell form this does not implement. Left
+            // alone it is not even absolute, so it would quietly become a
+            // directory named "~someone" inside the application folder.
+            problem = $"\"{value}\" uses ~user, which is not supported here — write the path in full";
+            return value;
+        }
+
+        var result = new StringBuilder(value.Length);
+
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (value[i] != '$')
+            {
+                result.Append(value[i]);
+                continue;
+            }
+
+            // Trailing dollar, nothing to reference.
+            if (i + 1 >= value.Length)
+            {
+                result.Append('$');
+                continue;
+            }
+
+            // "$$" is an escaped literal dollar.
+            if (value[i + 1] == '$')
+            {
+                result.Append('$');
+                i++;
+                continue;
+            }
+
+            int start, end;
+
+            if (value[i + 1] == '{')
+            {
+                start = i + 2;
+                end = value.IndexOf('}', start);
+
+                // An unterminated "${VAR" is a typo, not literal text. Taken
+                // literally it becomes a directory named "${VAR".
+                if (end < 0)
+                {
+                    problem = $"\"{value}\" has a ${{ with no closing brace";
+                    return value;
+                }
+            }
+            else if (char.IsLetter(value[i + 1]) || value[i + 1] == '_')
+            {
+                // Names start with a letter or underscore, as in the shell, so
+                // "$2026" in a directory name is a dollar rather than a broken
+                // reference to a variable called "2026".
+                start = i + 1;
+                end = start;
+                while (end < value.Length && (char.IsLetterOrDigit(value[end]) || value[end] == '_')) end++;
+            }
+            else
+            {
+                result.Append('$');
+                continue;
+            }
+
+            var name = value[start..end];
+            var resolved = Environment.GetEnvironmentVariable(name);
+
+            if (resolved is null)
+            {
+                problem = $"${name} is not set";
+                return value;
+            }
+
+            result.Append(resolved);
+            i = value[i + 1] == '{' ? end : end - 1;
+        }
+
+        return result.ToString();
+    }
+
+    /// <summary>Escapes a path for storage, so reading it back yields the same path.</summary>
+    private static string? EscapeForStorage(string? value) =>
+        value?.Replace("$", "$$", StringComparison.Ordinal);
+
+    /// <summary>
+    /// A copy reporting a different settings file. Used when the settings
+    /// service in play was constructed against an explicit path: the location
+    /// reported to the user has to be the file actually being read and written,
+    /// or the Storage section names one thing while the app uses another — and
+    /// a relocation would move the wrong file.
+    /// </summary>
+    public AppPaths WithSettingsFile(string settingsFile) => new(
+        PointerFile, DataDirectory, Path.GetFullPath(settingsFile),
+        DataDirectoryIsConfigured, settingsConfigured: true, PointerError);
+
+    // ---- Writing -----------------------------------------------------------
+
+    /// <summary>
+    /// True when the pointer file can be created or replaced. An application
+    /// installed into a read-only location can still run — it just cannot
+    /// remember a new choice, and the Storage settings say so rather than
+    /// letting the user set a path that silently reverts on restart.
+    /// </summary>
+    public static bool CanWritePointer(string? appDirectory = null) =>
+        IsWritableDirectory(appDirectory ?? AppDirectory, create: true);
+
+    /// <summary>
+    /// Proves a directory is writable by writing to it. Permission bits alone do
+    /// not settle it: a read-only mount, a full disk, or an immutable flag all
+    /// pass a permissions check and then fail the write half-way through.
+    /// </summary>
+    public static bool IsWritableDirectory(string directory, bool create = false)
+    {
+        // A unique name per probe, deleted in a finally. A fixed name let two
+        // instances checking the same directory delete each other's probe — one
+        // would then report a perfectly good location as unwritable — and a
+        // crash between the write and the delete left the dotfile behind inside
+        // the user's vault directory.
+        var probe = Path.Combine(directory, $".sowrite-write-test-{Guid.NewGuid():n}");
+
+        try
+        {
+            if (create) Directory.CreateDirectory(directory);
+
+            File.WriteAllText(probe, string.Empty);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+        finally
+        {
+            try { File.Delete(probe); } catch (Exception) { /* Nothing to do. */ }
+        }
+    }
+
+    /// <summary>
+    /// Records a choice of paths. Passing null for either keeps the default for
+    /// that path — and, because a null is written as an absent key rather than
+    /// an explicit one, a later change to the default is picked up rather than
+    /// being frozen in at the moment the user changed something unrelated.
+    ///
+    /// Paths inside the application directory are stored relative to it, so the
+    /// folder stays movable.
+    /// </summary>
+    /// <returns>
+    /// The paths as committed. Returned rather than re-reading the file through
+    /// <see cref="Resolve"/>, because Resolve re-runs variable expansion: a
+    /// directory the user picked whose name contains a '$' would come back
+    /// expanded into a different path — or rejected outright — after their
+    /// files had already been moved into it.
+    /// </returns>
+    public static AppPaths WritePointer(string? dataDirectory, string? settingsFile,
+        string? appDirectory = null)
+    {
+        var dir = appDirectory ?? AppDirectory;
+
+        Directory.CreateDirectory(dir);
+
+        // Escaped on the way in, so a directory whose name contains a dollar
+        // reads back as itself on the next launch rather than as a variable
+        // reference — which would send the app to the default location while
+        // the files it just moved sat where the user put them.
+        var config = new PathsConfig
+        {
+            DataDirectory = EscapeForStorage(Relativise(dataDirectory, dir)),
+            SettingsFile = EscapeForStorage(Relativise(settingsFile, dir)),
+        };
+
+        var path = Path.Combine(dir, PointerFileName);
+
+        // Nothing configured is expressed as no file at all, so "reset to
+        // defaults" leaves the application directory as it was found.
+        if (config.DataDirectory is null && config.SettingsFile is null)
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+        else
+        {
+            var tmp = path + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(config, Json), Utf8NoBom);
+
+            if (File.Exists(path))
+                File.Replace(tmp, path, null);
+            else
+                File.Move(tmp, path);
+        }
+
+        return new AppPaths(
+            path,
+            dataDirectory is null ? DefaultDataDirectory : Normalize(dataDirectory),
+            settingsFile is null ? DefaultSettingsFile : Normalize(settingsFile),
+            dataDirectory is not null,
+            settingsFile is not null,
+            null);
+    }
+
+    /// <summary>Shortens a path to a relative one when it sits under the app directory.</summary>
+    private static string? Relativise(string? path, string appDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+
+        var full = Normalize(path);
+
+        if (!IsUnder(full, appDirectory)) return full;
+
+        var relative = Path.GetRelativePath(Normalize(appDirectory), full);
+
+        // A path that has to climb out of the app directory is clearer, and
+        // survives a move better, written out in full.
+        return relative.StartsWith("..", StringComparison.Ordinal) ? full : relative;
+    }
+
+    // ---- Portable layout ---------------------------------------------------
+
+    /// <summary>Vault directory used by a portable install.</summary>
+    public static string PortableDataDirectory(string? appDirectory = null) =>
+        Path.Combine(appDirectory ?? AppDirectory, "Data", "Folders");
+
+    /// <summary>Settings file used by a portable install.</summary>
+    public static string PortableSettingsFile(string? appDirectory = null) =>
+        Path.Combine(appDirectory ?? AppDirectory, "Data", "settings.json");
+
+    /// <summary>The application directory these paths were resolved against.</summary>
+    public string AppDirectoryInUse => Path.GetDirectoryName(PointerFile) ?? AppDirectory;
+
+    /// <summary>True when both paths already point inside the application directory.</summary>
+    public bool IsPortable =>
+        IsUnder(DataDirectory, AppDirectoryInUse) && IsUnder(SettingsFile, AppDirectoryInUse);
+
+    private sealed class PathsConfig
+    {
+        [JsonPropertyName("dataDirectory")] public string? DataDirectory { get; set; }
+        [JsonPropertyName("settingsFile")] public string? SettingsFile { get; set; }
+    }
+}

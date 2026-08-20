@@ -14,8 +14,18 @@ namespace SoWrite.ViewModels;
 /// </summary>
 public partial class MainViewModel : ViewModelBase, IDialogHost
 {
-    private readonly VaultStore _store = new();
-    private readonly SettingsService _settings;
+    private VaultStore _store;
+    private SettingsService _settings;
+    private AppPaths _paths;
+
+    /// <summary>
+    /// Guards against a second relocation starting while the first is waiting
+    /// on its confirmation dialog. The Storage section's actions are separate
+    /// commands, so the toolkit's per-command guard does not cover it, and the
+    /// second call would be working from a plan and a set of paths captured
+    /// before the first one moved anything.
+    /// </summary>
+    private bool _relocating;
 
     /// <summary>Dialogs stack, so one dialog can open another without losing the first.</summary>
     private readonly Stack<DialogViewModelBase> _dialogs = new();
@@ -27,11 +37,26 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     /// Injected so the test harness can point preferences at a temp directory
     /// instead of the real config file.
     /// </param>
-    public MainViewModel(SettingsService? settings = null)
+    /// <param name="paths">
+    /// Injected for the same reason, and so relocation tests cannot write a
+    /// pointer file into the real application directory.
+    /// </param>
+    public MainViewModel(SettingsService? settings = null, AppPaths? paths = null)
     {
-        _settings = settings ?? new SettingsService();
+        _paths = paths ?? AppPaths.Resolve();
+        _settings = settings ?? new SettingsService(_paths.SettingsFile);
+
+        // An injected settings service may have been built against a path of
+        // its own. What gets reported — and relocated — has to be the file
+        // actually in use, not the one the pointer would have chosen.
+        _paths = ReconcileSettingsPath(_paths, _settings);
+
+        _store = OpenStore(_paths);
         ShowStartup();
     }
+
+    /// <summary>Where the vaults and preferences currently live.</summary>
+    public AppPaths Paths => _paths;
 
     public AppSettings Settings => _settings.Current;
 
@@ -40,8 +65,34 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     /// <summary>The open folder, or null on the startup screen.</summary>
     public FolderViewModel? OpenFolder => Current as FolderViewModel;
 
+    /// <summary>
+    /// Builds the store for a set of paths, creating the directory only when it
+    /// is the default one. A configured location that is missing is a signal,
+    /// not a first run — see <see cref="StorageUnavailableViewModel"/>.
+    /// </summary>
+    private static VaultStore OpenStore(AppPaths paths) =>
+        new(paths.DataDirectory, createIfMissing: !paths.DataDirectoryIsConfigured);
+
     private void ShowStartup()
     {
+        // A configured vault directory that is not there gets its own screen.
+        // Falling through to the folder list would show an empty one, which is
+        // indistinguishable from having no folders and invites the user to
+        // start again on top of an absent drive.
+        if (!_store.RootExists)
+        {
+            Current = new StorageUnavailableViewModel(
+                _store.RootDirectory,
+                recheck: () =>
+                {
+                    // Rebuilt so RootExists is re-evaluated rather than cached.
+                    _store = OpenStore(_paths);
+                    if (_store.RootExists) ShowStartup();
+                },
+                openSettings: ShowSettingsAsync);
+            return;
+        }
+
         var startup = new StartupViewModel(_store, this);
         startup.FolderOpened += OnFolderOpened;
         Current = startup;
@@ -57,7 +108,12 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     /// <summary>Opens settings, then applies and persists the result.</summary>
     public async Task ShowSettingsAsync()
     {
-        var result = await ShowDialogAsync(new SettingsViewModel(_settings.Current, this));
+        // The paths are read through a delegate rather than captured: relocating
+        // replaces the AppPaths instance, and the open dialog has to see the new
+        // one rather than keep reporting where the files used to be.
+        var storage = new StorageSettingsViewModel(() => _paths, RelocateStorageAsync);
+
+        var result = await ShowDialogAsync(new SettingsViewModel(_settings.Current, this, storage));
         if (result is not AppSettings updated) return;
 
         _settings.Current.Theme = updated.Theme;
@@ -76,6 +132,160 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         // An open folder is already running on the old timeout.
         if (OpenFolder is { } folder)
             folder.IdleTimeout = _settings.IdleTimeout;
+    }
+
+    /// <summary>
+    /// Moves the vaults and/or the settings file to new locations, records the
+    /// choice, and rebinds the app to them without a restart.
+    ///
+    /// All-or-nothing, and validated before anything is touched. Every failure
+    /// mode here ends with the files and the recorded location agreeing: either
+    /// both moved, or neither did.
+    /// </summary>
+    public async Task<RelocationResult> RelocateStorageAsync(string dataDirectory, string settingsFile)
+    {
+        if (_relocating)
+            return RelocationResult.Refused("A move is already in progress.");
+
+        _relocating = true;
+        try
+        {
+            return await RelocateStorageCoreAsync(dataDirectory, settingsFile);
+        }
+        finally
+        {
+            _relocating = false;
+        }
+    }
+
+    private async Task<RelocationResult> RelocateStorageCoreAsync(string dataDirectory, string settingsFile)
+    {
+        // Captured up front. Everything below that touches the disk runs on a
+        // background thread, and reading the mutable fields from there would be
+        // a race even with the re-entrancy guard in place.
+        var appDirectory = _paths.AppDirectoryInUse;
+        var fromData = _paths.DataDirectory;
+        var fromSettings = _paths.SettingsFile;
+
+        var movingVaults = !AppPaths.SamePath(dataDirectory, fromData);
+        var movingSettings = !AppPaths.SamePath(settingsFile, fromSettings);
+
+        if (!movingVaults && !movingSettings)
+            return RelocationResult.Refused("Those are already the locations in use.");
+
+        // An open folder holds a path it keeps writing to, and its documents may
+        // have unsaved edits. Only the vault directory affects it.
+        if (movingVaults && OpenFolder is not null)
+            return RelocationResult.Refused("Close the open folder before moving the vault directory.");
+
+        // Off the dispatcher: planning enumerates a directory and validating
+        // writes a probe file, both against a destination that may be a slow or
+        // network mount. Done inline, the window stopped repainting before the
+        // user had even been asked anything.
+        var (plan, problem) = await Task.Run(() =>
+        {
+            var p = StorageRelocator.Plan(fromData, dataDirectory, fromSettings, settingsFile);
+
+            var why = StorageRelocator.Validate(p, dataDirectory, movingSettings ? settingsFile : null);
+
+            // Checked before the move, not after. Moving the files and then
+            // finding the choice cannot be recorded leaves them somewhere the
+            // next launch does not look — the vaults appear to have vanished.
+            if (why is null && !AppPaths.CanWritePointer(appDirectory))
+                why = $"{appDirectory} is not writable, so a new location could not be remembered "
+                      + "for next launch. Nothing was moved.";
+
+            return (p, why);
+        });
+
+        if (problem is not null) return RelocationResult.Refused(problem);
+
+        if (!plan.IsEmpty)
+        {
+            var confirmed = await ShowDialogAsync(new ConfirmViewModel(
+                "Move stored data",
+                DescribePlan(plan, dataDirectory, settingsFile),
+                "Move"));
+
+            if (confirmed is not true) return RelocationResult.Cancelled();
+        }
+
+        // Re-checked after the await. The guard above was true when the dialog
+        // opened; the user can have opened a folder behind it since, and it is
+        // the invariant that makes moving the vault directory safe at all.
+        if (movingVaults && OpenFolder is not null)
+            return RelocationResult.Refused("Close the open folder before moving the vault directory.");
+
+        // Recording the choice is part of the move, not a step after it. If the
+        // pointer cannot be written the relocator puts the files back itself,
+        // undoing exactly what it moved.
+        AppPaths? committed = null;
+
+        // Also off the dispatcher. File.Move across a filesystem boundary — the
+        // USB stick that "Make portable" exists for — degrades to a full byte
+        // copy, so this is where the freeze was worst, and a frozen window is
+        // what invites the force-quit that leaves a half-moved vault set.
+        var failure = await Task.Run(() => StorageRelocator.Move(
+            plan, fromData, dataDirectory, fromSettings, settingsFile,
+            commit: () => committed = AppPaths.WritePointer(
+                AppPaths.SamePath(dataDirectory, AppPaths.DefaultDataDirectory) ? null : dataDirectory,
+                AppPaths.SamePath(settingsFile, AppPaths.DefaultSettingsFile) ? null : settingsFile,
+                appDirectory)));
+
+        if (failure is not null || committed is null)
+            return RelocationResult.Failed(failure ?? "The new location could not be saved.");
+
+        // Back on the dispatcher: Rebind touches bound state and swaps the view.
+        Rebind(committed, movingVaults);
+
+        return RelocationResult.Moved();
+    }
+
+    /// <summary>Points the app at a resolved set of locations.</summary>
+    private void Rebind(AppPaths paths, bool vaultsMoved)
+    {
+        _paths = paths;
+
+        // The settings service keeps its AppSettings instance, so every
+        // preference travels — including any added to the model later. It is
+        // pointed at _paths.SettingsFile, so the two agree by construction and
+        // no reconciliation is needed here.
+        _settings.RelocateTo(_paths.SettingsFile);
+
+        // Only when the vaults actually moved. Rebuilding the startup screen for
+        // a settings-only change would drop an open folder on the floor without
+        // saving it, locking it, or disposing its key.
+        if (vaultsMoved)
+        {
+            _store = OpenStore(_paths);
+            ShowStartup();
+        }
+
+        OnPropertyChanged(nameof(Paths));
+    }
+
+    /// <summary>
+    /// Keeps the reported settings location equal to the file actually in use.
+    /// A caller may construct the settings service against a path of its own,
+    /// and the Storage section must not name a file nothing reads.
+    /// </summary>
+    private static AppPaths ReconcileSettingsPath(AppPaths paths, SettingsService settings) =>
+        AppPaths.SamePath(settings.FilePath, paths.SettingsFile)
+            ? paths
+            : paths.WithSettingsFile(settings.FilePath);
+
+    private static string DescribePlan(RelocationPlan plan, string dataDirectory, string settingsFile)
+    {
+        var parts = new List<string>();
+
+        if (plan.Files.Count > 0)
+            parts.Add($"{plan.Files.Count} folder{(plan.Files.Count == 1 ? "" : "s")} "
+                      + $"will move to {dataDirectory}.");
+
+        if (plan.MovesSettings)
+            parts.Add($"Your settings and custom themes will move to {settingsFile}.");
+
+        return string.Join("\n\n", parts);
     }
 
     /// <summary>Records where the window ended up so the next launch matches.</summary>

@@ -32,13 +32,25 @@ public sealed class VaultStore
 
     public string RootDirectory { get; }
 
-    public VaultStore(string? rootDirectory = null)
+    /// <param name="createIfMissing">
+    /// False when the directory was explicitly configured. A configured
+    /// location that is absent means something is wrong — an unplugged drive,
+    /// an unmounted share — and creating it would manufacture an empty
+    /// directory (quite possibly on top of a mountpoint) and present it as if
+    /// the user had no folders. The default location is different: it is absent
+    /// on first run, and creating it is the correct thing to do.
+    /// </param>
+    public VaultStore(string? rootDirectory = null, bool createIfMissing = true)
     {
-        RootDirectory = rootDirectory ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "SoWrite", "Folders");
-        Directory.CreateDirectory(RootDirectory);
+        // AppPaths owns the default, so there is one definition of where vaults
+        // live rather than two that can drift.
+        RootDirectory = rootDirectory ?? AppPaths.DefaultDataDirectory;
+
+        if (createIfMissing) CreateRestrictedDirectory(RootDirectory);
     }
+
+    /// <summary>False when the directory this store reads from is not there.</summary>
+    public bool RootExists => Directory.Exists(RootDirectory);
 
     /// <summary>
     /// Lists every folder, newest first. Unreadable or corrupt files are
@@ -47,6 +59,11 @@ public sealed class VaultStore
     public List<FolderEntry> ListFolders()
     {
         var entries = new List<FolderEntry>();
+
+        // A missing directory lists as empty rather than throwing; the caller
+        // distinguishes "no folders yet" from "the location is not there".
+        if (!RootExists) return entries;
+
         foreach (var path in Directory.EnumerateFiles(RootDirectory, "*" + Extension))
         {
             try
@@ -129,7 +146,7 @@ public sealed class VaultStore
     /// </summary>
     public void Save(string path, VaultFile file)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        CreateRestrictedDirectory(Path.GetDirectoryName(path)!);
         var tmp = path + ".tmp";
         File.WriteAllText(tmp, JsonSerializer.Serialize(file, Json), Utf8NoBom);
 
@@ -215,6 +232,38 @@ public sealed class VaultStore
         catch (Exception)
         {
             // Not fatal — the contents are already encrypted.
+        }
+    }
+
+    /// <summary>
+    /// Creates a directory that only its owner can read, best-effort.
+    ///
+    /// The contents of a vault are encrypted, but its *filename* is the folder
+    /// title verbatim, so a world-readable directory lists the names of
+    /// everything the user keeps — their banks, their employer, their
+    /// circumstances. Directory.CreateDirectory alone applies the umask, which
+    /// is typically 0755.
+    /// </summary>
+    public static void CreateRestrictedDirectory(string path)
+    {
+        if (Directory.Exists(path)) return;
+
+        if (OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(path);
+            return;
+        }
+
+        try
+        {
+            Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite
+                                            | UnixFileMode.UserExecute);
+        }
+        catch (Exception)
+        {
+            // A filesystem without Unix modes (FAT on a USB stick) still needs
+            // the directory to exist.
+            Directory.CreateDirectory(path);
         }
     }
 }

@@ -1,0 +1,87 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:SoWrite.ViewModels.Dialogs"
+             x:Class="SoWrite.Views.Dialogs.StorageSettingsView"
+             x:DataType="vm:StorageSettingsViewModel">
+
+    <StackPanel Spacing="8">
+        <TextBlock Text="Storage" Classes="muted" />
+
+        <!-- Vault directory -->
+        <Border Background="{DynamicResource AppBackground}"
+                BorderBrush="{DynamicResource AppBorder}" BorderThickness="1"
+                CornerRadius="6" Padding="10,8">
+            <StackPanel Spacing="4">
+                <TextBlock Text="{Binding DataDescription}" Classes="faint" TextWrapping="Wrap" />
+                <!-- Selectable so the path can be copied by hand as well as by
+                     the button, and wrapped so a long path reads in full rather
+                     than trailing off into an ellipsis — finding this path is
+                     the whole reason the section exists. -->
+                <SelectableTextBlock Text="{Binding DataDirectory}"
+                                     FontFamily="monospace" FontSize="12"
+                                     TextWrapping="Wrap" />
+                <StackPanel Orientation="Horizontal" Spacing="2" HorizontalAlignment="Right">
+                    <Button Content="Copy" Classes="flat"
+                            Command="{Binding CopyDataPathCommand}" />
+                    <Button Content="Open" Classes="flat"
+                            ToolTip.Tip="Show this folder in your file manager"
+                            Command="{Binding OpenDataFolderCommand}" />
+                    <Button Content="Change…" Classes="flat"
+                            ToolTip.Tip="Move your folders somewhere else"
+                            Command="{Binding ChangeDataDirectoryCommand}" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- Settings file -->
+        <Border Background="{DynamicResource AppBackground}"
+                BorderBrush="{DynamicResource AppBorder}" BorderThickness="1"
+                CornerRadius="6" Padding="10,8">
+            <StackPanel Spacing="4">
+                <TextBlock Text="{Binding SettingsDescription}" Classes="faint" TextWrapping="Wrap" />
+                <SelectableTextBlock Text="{Binding SettingsFile}"
+                                     FontFamily="monospace" FontSize="12"
+                                     TextWrapping="Wrap" />
+                <StackPanel Orientation="Horizontal" Spacing="2" HorizontalAlignment="Right">
+                    <Button Content="Copy" Classes="flat"
+                            Command="{Binding CopySettingsPathCommand}" />
+                    <Button Content="Open" Classes="flat"
+                            ToolTip.Tip="Show this file's folder in your file manager"
+                            Command="{Binding OpenSettingsFolderCommand}" />
+                    <Button Content="Change…" Classes="flat"
+                            ToolTip.Tip="Move your settings and themes somewhere else"
+                            Command="{Binding ChangeSettingsFileCommand}" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <TextBlock Text="{Binding PortableDescription}" Classes="faint" TextWrapping="Wrap" />
+
+        <StackPanel Orientation="Horizontal" Spacing="2" HorizontalAlignment="Right">
+            <Button Content="Use defaults" Classes="flat"
+                    ToolTip.Tip="Move everything back to the standard system locations"
+                    Command="{Binding UseDefaultsCommand}" />
+            <Button Content="Make portable" Classes="flat"
+                    IsEnabled="{Binding !IsPortable}"
+                    Command="{Binding MakePortableCommand}" />
+        </StackPanel>
+
+        <TextBlock Text="{Binding PointerWarning}" Classes="faint" TextWrapping="Wrap"
+                   IsVisible="{Binding HasPointerWarning}"
+                   Foreground="{DynamicResource AppDanger}" />
+
+        <!-- Two blocks rather than one with a conditional brush: a refusal or a
+             failure has to look different from "Moved.", and swapping a
+             Foreground through a style selector fights the theme's own
+             specificity for no gain. -->
+        <TextBlock Text="{Binding Status}" TextWrapping="Wrap"
+                   IsVisible="{Binding StatusIsProblem}"
+                   Foreground="{DynamicResource AppDanger}" />
+
+        <TextBlock Text="{Binding Status}" Classes="faint" TextWrapping="Wrap"
+                   IsVisible="{Binding StatusIsPlain}" />
+
+        <TextBlock Classes="faint" TextWrapping="Wrap"
+                   Text="Moving applies straight away, not on Save — Cancel will not put it back." />
+    </StackPanel>
+</UserControl>

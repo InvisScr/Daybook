@@ -1,0 +1,43 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:SoWrite.ViewModels"
+             x:Class="SoWrite.Views.StorageUnavailableView"
+             x:DataType="vm:StorageUnavailableViewModel">
+
+    <Grid Background="{DynamicResource AppStartupBackground}">
+        <Border MaxWidth="560" VerticalAlignment="Center" HorizontalAlignment="Center"
+                Background="{DynamicResource AppSurface}"
+                BorderBrush="{DynamicResource AppBorder}" BorderThickness="1"
+                CornerRadius="10" Padding="28,24" Margin="40">
+            <StackPanel Spacing="14">
+                <TextBlock Text="Your folders are not reachable" Classes="h2" TextWrapping="Wrap" />
+
+                <TextBlock Text="{Binding Explanation}" Classes="muted" TextWrapping="Wrap" />
+
+                <!-- The path, selectable and in full: the user needs to see
+                     which location the app is actually waiting on. -->
+                <Border Background="{DynamicResource AppBackground}"
+                        BorderBrush="{DynamicResource AppBorder}" BorderThickness="1"
+                        CornerRadius="6" Padding="10,8">
+                    <SelectableTextBlock Text="{Binding Location}"
+                                         FontFamily="monospace" FontSize="12"
+                                         TextWrapping="Wrap" />
+                </Border>
+
+                <TextBlock Text="{Binding Reassurance}" Classes="faint" TextWrapping="Wrap" />
+
+                <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                    <Button Content="Change location…" Classes="flat"
+                            ToolTip.Tip="Open Storage settings to pick a different location"
+                            Command="{Binding ChangeLocationCommand}" />
+                    <Button Content="Try again" Classes="primary" IsDefault="True"
+                            Command="{Binding TryAgainCommand}" />
+                </StackPanel>
+
+                <TextBlock Text="{Binding Status}" TextWrapping="Wrap"
+                           IsVisible="{Binding Status, Converter={x:Static ObjectConverters.IsNotNull}}"
+                           Foreground="{DynamicResource AppDanger}" />
+            </StackPanel>
+        </Border>
+    </Grid>
+</UserControl>

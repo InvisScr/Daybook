@@ -44,6 +44,62 @@ public static class FileDialogService
     }
 
     /// <summary>
+    /// Asks for a directory and returns its path, or null if the user cancelled
+    /// or there is no window — the headless test platform, again.
+    /// </summary>
+    public static async Task<string?> PickFolderAsync(string title, string? startIn = null)
+    {
+        var window = (Application.Current?.ApplicationLifetime
+            as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
+        if (window is null) return null;
+
+        // Opening on the current location saves the user navigating back to
+        // where their data already is just to put it somewhere nearby.
+        IStorageFolder? start = null;
+        if (!string.IsNullOrWhiteSpace(startIn))
+        {
+            try { start = await window.StorageProvider.TryGetFolderFromPathAsync(startIn); }
+            catch (System.Exception) { /* A path that no longer exists just means no start folder. */ }
+        }
+
+        var folders = await window.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = title,
+            AllowMultiple = false,
+            SuggestedStartLocation = start,
+        });
+
+        return folders.Count > 0 ? folders[0].TryGetLocalPath() : null;
+    }
+
+    /// <summary>
+    /// Asks where to put a JSON file and returns the chosen path without
+    /// writing anything — the caller moves the real file there.
+    /// </summary>
+    public static async Task<string?> PickJsonDestinationAsync(string title, string suggestedName)
+    {
+        var window = (Application.Current?.ApplicationLifetime
+            as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
+        if (window is null) return null;
+
+        var file = await window.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = title,
+            SuggestedFileName = suggestedName,
+            DefaultExtension = "json",
+            // The caller decides what happens to an existing file, and its
+            // answer is to leave it alone rather than overwrite it.
+            ShowOverwritePrompt = false,
+            FileTypeChoices = new List<FilePickerFileType>
+            {
+                new("JSON") { Patterns = new[] { "*.json" } },
+            },
+        });
+
+        return file?.TryGetLocalPath();
+    }
+
+    /// <summary>
     /// Asks for a destination and writes <paramref name="content"/> there.
     /// Returns the chosen path, or null if the user cancelled.
     /// </summary>

@@ -22,15 +22,15 @@ public sealed class SettingsService
         WriteIndented = true,
     };
 
-    public string FilePath { get; }
+    public string FilePath { get; private set; }
 
     public AppSettings Current { get; private set; } = new();
 
     public SettingsService(string? filePath = null)
     {
-        FilePath = filePath ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "SoWrite", "settings.json");
+        // AppPaths owns the default, so there is one definition of where
+        // preferences live rather than two that can drift.
+        FilePath = filePath ?? AppPaths.DefaultSettingsFile;
 
         Load();
     }
@@ -61,6 +61,23 @@ public sealed class SettingsService
         Normalize();
     }
 
+    /// <summary>
+    /// Points this service at a new file and writes the current preferences
+    /// there. The <see cref="AppSettings"/> instance is deliberately kept — it
+    /// is what the app's bindings are attached to, and it already holds the
+    /// values being relocated.
+    ///
+    /// Keeping it also means a preference added to <see cref="AppSettings"/>
+    /// later comes along automatically. Copying field by field at the call site
+    /// would silently reset any property someone forgot to add to the list, and
+    /// nothing would fail to compile.
+    /// </summary>
+    public void RelocateTo(string filePath)
+    {
+        FilePath = filePath;
+        Save();
+    }
+
     /// <summary>Writes settings via a temp file and atomic replace.</summary>
     public void Save()
     {
@@ -68,7 +85,7 @@ public sealed class SettingsService
 
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+            VaultStore.CreateRestrictedDirectory(Path.GetDirectoryName(FilePath)!);
 
             var tmp = FilePath + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(Current, Json), Utf8NoBom);

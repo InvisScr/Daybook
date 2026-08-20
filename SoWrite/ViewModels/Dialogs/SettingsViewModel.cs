@@ -41,14 +41,25 @@ public partial class SettingsViewModel : DialogViewModelBase
     /// <summary>Every theme on offer: the built-ins, then the user's own.</summary>
     public ObservableCollection<ThemePalette> Themes { get; } = new();
 
+    /// <summary>
+    /// Where the vaults and this settings file live. Null where the shell that
+    /// owns those paths is not available, in which case the section is hidden
+    /// rather than shown reporting locations it cannot change.
+    /// </summary>
+    public StorageSettingsViewModel? Storage { get; }
+
+    public bool HasStorage => Storage is not null;
+
     /// <param name="host">
     /// Needed to open the nested theme editor. Optional so the settings dialog
     /// still works — minus theme editing — anywhere a host is not available.
     /// </param>
-    public SettingsViewModel(AppSettings settings, IDialogHost? host = null)
+    public SettingsViewModel(AppSettings settings, IDialogHost? host = null,
+        StorageSettingsViewModel? storage = null)
     {
         Title = "Settings";
         _host = host;
+        Storage = storage;
 
         _originalTheme = settings.Theme;
         _originalFontSize = settings.EditorFontSize;

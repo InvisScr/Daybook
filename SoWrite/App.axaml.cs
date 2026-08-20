@@ -18,13 +18,16 @@ public partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            var settings = new SettingsService();
+            // Resolved once and handed down, so the settings file the theme is
+            // read from is the same one the Storage settings will report.
+            var paths = AppPaths.Resolve();
+            var settings = new SettingsService(paths.SettingsFile);
 
             // Before the window exists, so it never flashes the default palette.
             ThemeManager.Apply(settings.Current.Theme, this);
             TypographyManager.Apply(settings.Current.EditorFontSize, this);
 
-            var viewModel = new MainViewModel(settings);
+            var viewModel = new MainViewModel(settings, paths);
             var window = new MainWindow { DataContext = viewModel };
 
             WindowPlacementService.Restore(window, settings.Current.Window);

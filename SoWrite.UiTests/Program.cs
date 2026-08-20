@@ -18,6 +18,12 @@ var dataHome = Path.Combine(Path.GetTempPath(), "sowrite-ui-" + Guid.NewGuid().T
 Directory.CreateDirectory(dataHome);
 Environment.SetEnvironmentVariable("XDG_DATA_HOME", dataHome);
 
+// The config directory is redirected for the same reason. It matters more now
+// that the storage tests can move the settings file: pointed at the real
+// ~/.config, a relocation test would pick up and move the developer's own
+// preferences and custom themes.
+Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", Path.Combine(dataHome, "config"));
+
 var outDir = Path.Combine(AppContext.BaseDirectory, "shots");
 Directory.CreateDirectory(outDir);
 
@@ -42,6 +48,50 @@ void Pump()
 {
     for (var i = 0; i < 60; i++)
         Dispatcher.UIThread.RunJobs();
+}
+
+// Awaiting a dialog task directly deadlocks: the continuation is posted to the
+// dispatcher, and awaiting on this thread is exactly what stops the dispatcher
+// running it. Pumping until the task completes is the only way to get a result
+// back out of one.
+// Relocation now does its filesystem work on a background thread, so spinning
+// RunJobs with no yield can drain the dispatcher long before the work is done.
+// This waits on the CONDITION with a real delay rather than a fixed spin count.
+bool PumpUntil(Func<bool> condition, string name, int timeoutMs = 5000)
+{
+    var deadline = Environment.TickCount64 + timeoutMs;
+
+    while (true)
+    {
+        Dispatcher.UIThread.RunJobs();
+        if (condition()) return true;
+        if (Environment.TickCount64 > deadline) break;
+        Thread.Sleep(2);
+    }
+
+    errors.Add($"'{name}' never happened");
+    Console.WriteLine($"FAIL  {name} never happened");
+    return false;
+}
+
+bool PumpUntilComplete(Task task, string name) => PumpUntil(() => task.IsCompleted, name);
+
+// Throws rather than returning default on timeout: returning a null result let
+// the very next line dereference it, and the resulting NullReferenceException
+// buried the timeout message that explained what had actually gone wrong.
+T Settle<T>(Task<T> task, string name)
+{
+    if (!PumpUntilComplete(task, name))
+        throw new TimeoutException($"'{name}' never completed");
+
+    return task.GetAwaiter().GetResult();
+}
+
+// The same, for a task with no result. C# will not let two local functions
+// share a name, hence the second spelling.
+void Finish(Task task, string name)
+{
+    if (PumpUntilComplete(task, name)) task.GetAwaiter().GetResult();
 }
 
 void Capture(Window w, string name)
@@ -113,7 +163,16 @@ void Check(string name, bool ok, string? detail = null)
 
 var settingsPath = Path.Combine(dataHome, "settings.json");
 var settingsService = new SettingsService(settingsPath);
-var vm = new MainViewModel(settingsService);
+
+// A fake application directory, so the storage tests write their pointer file
+// and move their vaults inside the temp tree. Resolved against the real one,
+// the relocation tests below would rewrite where the developer's own install
+// keeps its data.
+var appHome = Path.Combine(dataHome, "app");
+Directory.CreateDirectory(appHome);
+var appPaths = AppPaths.Resolve(appHome);
+
+var vm = new MainViewModel(settingsService, appPaths);
 var window = new Window
 {
     Width = 1100,
@@ -2379,6 +2438,318 @@ if (entry is not null)
         reopened.CloseFolderCommand.Execute(null);
         Pump();
     }
+}
+
+// ---- Storage settings: where the data lives, and moving it ----
+{
+    var settingsTask = vm.ShowSettingsAsync();
+    Pump();
+
+    var storageDialog = vm.Dialog as SettingsViewModel;
+    Check("settings dialog opened for storage", storageDialog is not null);
+    Check("the storage section is offered", storageDialog?.Storage is not null);
+
+    var storage = storageDialog?.Storage;
+
+    // The paths shown have to be the ones actually in use, or the section is
+    // worse than useless — it sends you to the wrong directory with confidence.
+    Check("the vault path shown is the one in use",
+        storage?.DataDirectory == vm.Paths.DataDirectory, storage?.DataDirectory);
+    Check("the settings path shown is the one in use",
+        storage?.SettingsFile == settingsPath, storage?.SettingsFile);
+
+    // Rendered standalone: the section sits below the fold of the settings
+    // dialog, and a shot of the dialog would not show it. Its own window also
+    // proves the view binds on its own, rather than only inside a parent that
+    // happens to supply the right DataContext.
+    if (storage is not null)
+    {
+        var storageWindow = new Window
+        {
+            Width = 470,
+            Height = 470,
+            Padding = new Thickness(16),
+            Content = new SoWrite.Views.Dialogs.StorageSettingsView { DataContext = storage },
+        };
+        storageWindow.Show();
+        Capture(storageWindow, "settings-storage");
+
+        // A path that never rendered would leave an empty box that still passes
+        // a view-model assertion, so the drawn text is checked too.
+        var shownPaths = storageWindow.GetVisualDescendants().OfType<SelectableTextBlock>()
+            .Select(t => t.Text).ToList();
+        Check("both paths are rendered, not just bound",
+            shownPaths.Contains(vm.Paths.DataDirectory) && shownPaths.Contains(settingsPath),
+            string.Join(" | ", shownPaths));
+
+        storageWindow.Close();
+    }
+
+    storageDialog?.Cancel();
+    Finish(settingsTask, "settings dialog closes");
+    Pump();
+}
+
+// ---- Relocating storage from the shell ----
+{
+    // A folder to move, and a distinctive preference to prove settings survive.
+    var moving = new VaultStore(vm.Paths.DataDirectory).CreateFolder("Portable notes");
+    Check("a folder exists to be moved", File.Exists(moving));
+
+    settingsService.Current.IdleLockMinutes = 7;
+    settingsService.Save();
+
+    var newData = Path.Combine(dataHome, "relocated", "Folders");
+    var newSettings = Path.Combine(dataHome, "relocated", "settings.json");
+
+    // Cancelling must be reported as cancelled, not as a move. Telling the user
+    // "Moved." here once risked them deleting the location that still held
+    // their only copy.
+    var cancelTask = vm.RelocateStorageAsync(newData, newSettings);
+    PumpUntil(() => vm.Dialog is ConfirmViewModel, "the first confirm appears");
+    Check("moving asks first", vm.Dialog is ConfirmViewModel);
+    if (vm.Dialog is ConfirmViewModel backOut) backOut.Cancel();
+    Pump();
+
+    var cancelled = Settle(cancelTask, "relocation is cancelled");
+    Check("cancelling reports Cancelled", cancelled.Status == RelocationStatus.Cancelled,
+        cancelled.Status.ToString());
+    Check("cancelling moved nothing", File.Exists(moving));
+    Check("cancelling left the paths alone", vm.Paths.DataDirectory != newData);
+
+    // And the section must not claim success. Seeded with a real status first:
+    // asserting `Status is null` on a fresh view model passes whether or not
+    // the command ran at all, so it could never have caught a regression.
+    {
+        var probe = new StorageSettingsViewModel(() => vm.Paths, vm.RelocateStorageAsync);
+        Finish(probe.CopyDataPathCommand.ExecuteAsync(null), "seed a status");
+        Pump();
+        var seeded = probe.Status;
+        Check("the probe has a status to begin with", seeded is not null, seeded);
+
+        // Headless there is no window, so the picker returns null — the same
+        // path as a user cancelling it.
+        Finish(probe.ChangeDataDirectoryCommand.ExecuteAsync(null), "picker returns nothing headless");
+        Pump();
+        Check("a cancelled picker does not overwrite the status", probe.Status == seeded, probe.Status);
+        Check("and does not claim a move happened", probe.Status != "Moved.", probe.Status);
+    }
+
+    // Now do it for real.
+    var relocateTask = vm.RelocateStorageAsync(newData, newSettings);
+    PumpUntil(() => vm.Dialog is ConfirmViewModel, "the real confirm appears");
+    Check("the real move asks first", vm.Dialog is ConfirmViewModel);
+    if (vm.Dialog is ConfirmViewModel move) move.ConfirmCommand.Execute(null);
+    Pump();
+
+    var result = Settle(relocateTask, "relocation completes");
+    Pump();
+
+    Check("a clean move reports Moved", result.Status == RelocationStatus.Moved,
+        $"{result.Status}: {result.Message}");
+    Check("the vault arrived", File.Exists(Path.Combine(newData, Path.GetFileName(moving))));
+    Check("the vault left the old location", !File.Exists(moving));
+    Check("the app now points at the new vault directory",
+        vm.Paths.DataDirectory == newData, vm.Paths.DataDirectory);
+    Check("the settings file arrived", File.Exists(newSettings));
+
+    // The startup list has to be reading the new location, not a stale store.
+    Check("the moved folder is listed after the move",
+        (vm.Current as StartupViewModel)?.Folders.Any(f => f.Entry.Title == "Portable notes") == true);
+
+    // Preferences survive because the settings service keeps its AppSettings
+    // instance across the move rather than being copied field by field.
+    var afterMove = new SettingsService(newSettings);
+    Check("preferences survived the move", afterMove.Current.IdleLockMinutes == 7,
+        $"{afterMove.Current.IdleLockMinutes}");
+    Check("the settings service followed the file",
+        settingsService.FilePath == newSettings, settingsService.FilePath);
+
+    // And the choice is recorded, so the next launch finds it.
+    var pointerFile = Path.Combine(appHome, AppPaths.PointerFileName);
+    Check("the choice was written to the pointer file", File.Exists(pointerFile));
+    Check("a fresh resolve finds the new location",
+        AppPaths.Resolve(appHome).DataDirectory == newData);
+
+    // ---- An open folder must survive a settings-only relocation ----
+    //
+    // This is the case that used to drop the folder on the floor: the guard
+    // only refused when the VAULT directory moved, but the rebind rebuilt the
+    // startup screen either way — losing unsaved edits and leaving the
+    // decrypted key alive behind a lock screen.
+    var startupAfterMove = (vm.Current as StartupViewModel)!;
+    var openTask = startupAfterMove.OpenCommand.ExecuteAsync(
+        startupAfterMove.Folders.First(f => f.Entry.Title == "Portable notes"));
+    Pump();
+    Finish(openTask, "folder opens after the move");
+
+    var open = vm.OpenFolder;
+    Check("the folder is open", open is not null);
+
+    if (open is not null)
+    {
+        var settingsElsewhere = Path.Combine(dataHome, "relocated-again", "settings.json");
+
+        var settingsOnlyTask = vm.RelocateStorageAsync(vm.Paths.DataDirectory, settingsElsewhere);
+        PumpUntil(() => vm.Dialog is ConfirmViewModel, "the settings-only confirm appears");
+
+        // Moving the settings file is still a file move, so it still confirms.
+        Check("a settings-only move asks first", vm.Dialog is ConfirmViewModel);
+        if (vm.Dialog is ConfirmViewModel sm) sm.ConfirmCommand.Execute(null);
+        Pump();
+
+        var settingsOnly = Settle(settingsOnlyTask, "settings-only relocation");
+
+        Check("a settings-only move is allowed with a folder open",
+            settingsOnly.Status == RelocationStatus.Moved,
+            $"{settingsOnly.Status}: {settingsOnly.Message}");
+        Check("the open folder is still open", ReferenceEquals(vm.OpenFolder, open));
+        Check("the app did not fall back to the startup screen",
+            vm.Current is not StartupViewModel);
+        Check("the settings file moved anyway", File.Exists(settingsElsewhere));
+
+        // Moving the vaults, though, is still refused while it is open.
+        var refused = Settle(
+            vm.RelocateStorageAsync(Path.Combine(dataHome, "nope"), settingsElsewhere),
+            "vault relocation is refused");
+        Check("moving vaults is refused while a folder is open",
+            refused.Status == RelocationStatus.Refused, refused.Message);
+        Check("nothing moved", vm.Paths.DataDirectory == newData);
+
+        vm.OpenFolder!.CloseFolderCommand.Execute(null);
+        Pump();
+    }
+
+    // ---- A collision is refused before anything moves ----
+    {
+        var occupied = Path.Combine(dataHome, "occupied", "Folders");
+        Directory.CreateDirectory(occupied);
+
+        var currentVault = Directory.EnumerateFiles(vm.Paths.DataDirectory, "*.swv").First();
+        File.WriteAllText(Path.Combine(occupied, Path.GetFileName(currentVault)), "squatter");
+
+        var before = vm.Paths.DataDirectory;
+        var clash = Settle(
+            vm.RelocateStorageAsync(occupied, vm.Paths.SettingsFile), "collision is refused");
+
+        Check("a colliding destination is refused",
+            clash.Status == RelocationStatus.Refused, $"{clash.Status}: {clash.Message}");
+        Check("no confirmation was even shown", vm.Dialog is null);
+        Check("the vault stayed where it was", File.Exists(currentVault));
+        Check("the app still points at the old location", vm.Paths.DataDirectory == before);
+        Check("the squatter was not overwritten",
+            File.ReadAllText(Path.Combine(occupied, Path.GetFileName(currentVault))) == "squatter");
+    }
+}
+
+// ---- The window stays responsive during a move ----
+{
+    // A frozen window is what invites the force-quit that leaves a vault set
+    // half-moved, and rollback cannot help once the process is gone. So the
+    // relocation must not run on the dispatcher.
+    //
+    // Enough folders that the move takes meaningfully longer than a dispatcher
+    // pass: with the work inline this loop gets exactly one pass, because the
+    // move runs to completion inside a single job.
+    var busyHome = Path.Combine(dataHome, "busy-app");
+    Directory.CreateDirectory(busyHome);
+
+    var busyVm = new MainViewModel(
+        new SettingsService(Path.Combine(busyHome, "settings.json")),
+        AppPaths.Resolve(busyHome));
+
+    var bulk = new VaultStore(busyVm.Paths.DataDirectory);
+    for (var i = 0; i < 300; i++) bulk.CreateFolder($"Bulk {i}");
+
+    var busyDest = Path.Combine(dataHome, "busy-dest", "Folders");
+    var busyTask = busyVm.RelocateStorageAsync(busyDest, busyVm.Paths.SettingsFile);
+
+    PumpUntil(() => busyVm.Dialog is ConfirmViewModel, "the bulk confirm appears");
+    (busyVm.Dialog as ConfirmViewModel)?.ConfirmCommand.Execute(null);
+
+    // Count dispatcher passes completed while the move is still in flight.
+    var passes = 0;
+    var deadline = Environment.TickCount64 + 5000;
+    while (!busyTask.IsCompleted && Environment.TickCount64 < deadline)
+    {
+        Dispatcher.UIThread.RunJobs();
+        passes++;
+    }
+
+    var busyResult = Settle(busyTask, "the bulk move completes");
+
+    Check("the bulk move succeeded", busyResult.Status == RelocationStatus.Moved,
+        $"{busyResult.Status}: {busyResult.Message}");
+    Check("all 300 folders arrived",
+        Directory.EnumerateFiles(busyDest, "*.swv").Count() == 300,
+        $"{Directory.EnumerateFiles(busyDest, "*.swv").Count()}");
+
+    // Measured 24068 passes off-thread versus 1 inline, so this threshold has
+    // an enormous margin either way.
+    Check("the UI thread kept running during the move", passes > 100, $"{passes} passes");
+}
+
+// ---- A vault directory that is not there ----
+{
+    // A pointer file naming a location that does not exist — the unplugged-USB
+    // case. The app must not create it and must not show an empty folder list.
+    var unplugged = Path.Combine(dataHome, "removable", "Folders");
+    var awayHome = Path.Combine(dataHome, "away-app");
+    Directory.CreateDirectory(awayHome);
+    AppPaths.WritePointer(unplugged, null, awayHome);
+
+    var awayPaths = AppPaths.Resolve(awayHome);
+    Check("the missing location is reported as configured", awayPaths.DataDirectoryIsConfigured);
+
+    var awaySettings = new SettingsService(Path.Combine(awayHome, "settings.json"));
+    var awayVm = new MainViewModel(awaySettings, awayPaths);
+
+    Check("an absent vault directory does not show the folder list",
+        awayVm.Current is not StartupViewModel, awayVm.Current?.GetType().Name);
+    Check("it shows the unavailable screen",
+        awayVm.Current is StorageUnavailableViewModel, awayVm.Current?.GetType().Name);
+    Check("and the directory was NOT created", !Directory.Exists(unplugged));
+
+    var unavailable = (StorageUnavailableViewModel)awayVm.Current!;
+    Check("the screen names the location", unavailable.Location == unplugged, unavailable.Location);
+
+    // Rendered so the wording and layout can be read rather than assumed.
+    var awayWindow = new Window
+    {
+        Width = 900,
+        Height = 560,
+        Content = new SoWrite.Views.StorageUnavailableView { DataContext = unavailable },
+    };
+    awayWindow.Show();
+    Capture(awayWindow, "storage-unavailable");
+
+    var shown = awayWindow.GetVisualDescendants().OfType<SelectableTextBlock>()
+        .Select(t => t.Text).ToList();
+    Check("the path is rendered, not just bound", shown.Contains(unplugged),
+        string.Join(" | ", shown));
+
+    // Try again while it is still missing: stays put, says so.
+    unavailable.TryAgainCommand.Execute(null);
+    Pump();
+    Check("trying again while still absent keeps the screen",
+        awayVm.Current is StorageUnavailableViewModel);
+    Check("and reports that it is still not available",
+        unavailable.Status is not null, unavailable.Status);
+    Check("still without creating anything", !Directory.Exists(unplugged));
+
+    // Reconnect the drive, then try again: the folder list comes back.
+    Directory.CreateDirectory(unplugged);
+    new VaultStore(unplugged).CreateFolder("On the drive");
+
+    unavailable.TryAgainCommand.Execute(null);
+    Pump();
+
+    Check("reconnecting recovers the folder list",
+        awayVm.Current is StartupViewModel, awayVm.Current?.GetType().Name);
+    Check("and the folder on the drive is listed",
+        (awayVm.Current as StartupViewModel)?.Folders.Any(f => f.Entry.Title == "On the drive") == true);
+
+    awayWindow.Close();
 }
 
 Directory.Delete(dataHome, true);
