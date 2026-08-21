@@ -4,6 +4,7 @@ using SoWrite.Models;
 using SoWrite.Security;
 using SoWrite.Services;
 using SoWrite.Text;
+using SoWrite.ViewModels;
 
 var failures = 0;
 void Check(string name, bool ok, string? detail = null)
@@ -1203,6 +1204,851 @@ if (!OperatingSystem.IsWindows())
         !AppPaths.IsUnder("/opt/sowrite-old/x", "/opt/sowrite"));
 }
 
+// ---- Tracker: model invariants ----
+{
+    // Everything wrong at once, which is what a hand-edited or half-migrated
+    // file actually looks like: a duplicate id, a blank id, a log pointing at
+    // an item that does not exist, logs out of order, and an absurd goal.
+    var messy = new TrackerData
+    {
+        ActiveItemId = "ghost",
+        Items =
+        {
+            new TrackerItem { Id = "a", Name = "Coffee", GoalMinutes = 90 },
+            new TrackerItem { Id = "a", Name = "Tea", GoalMinutes = 999_999 },
+            new TrackerItem { Id = "  ", Name = "   " },
+        },
+        Logs =
+        {
+            new TrackerLog { Id = "", ItemId = "a", Timestamp = When(2026, 3, 2, 9, 0) },
+            new TrackerLog { ItemId = "nope", Timestamp = When(2026, 3, 1, 9, 0) },
+        },
+    }.Normalize();
+
+    Check("duplicate item ids are made distinct",
+        messy.Items.Select(i => i.Id).Distinct().Count() == 3);
+    Check("a blank item id is replaced", !string.IsNullOrWhiteSpace(messy.Items[2].Id));
+    Check("a blank item name falls back", messy.Items[2].Name == TrackerData.DefaultItemName);
+    Check("an absurd goal is clamped", messy.Items[1].GoalMinutes == TrackerData.MaxGoalMinutes);
+    Check("an unknown active item falls back to a real one",
+        messy.Items.Any(i => i.Id == messy.ActiveItemId));
+    Check("a blank log id is replaced", messy.Logs.All(l => !string.IsNullOrWhiteSpace(l.Id)));
+
+    // The orphan is reattached rather than dropped. Deleting it would be
+    // deleting history, which is the one thing this app exists to keep.
+    Check("an orphaned log is kept, not dropped", messy.Logs.Count == 2);
+    Check("an orphaned log is reattached to a real item",
+        messy.Logs.All(l => messy.Items.Any(i => i.Id == l.ItemId)));
+
+    // Not indexed blindly: if a regression drops a log rather than reordering
+    // it, this has to report a failure, not throw and take every check after it
+    // down with it.
+    Check("logs come back oldest first",
+        messy.Logs.Zip(messy.Logs.Skip(1)).All(p => p.First.Timestamp <= p.Second.Timestamp));
+
+    var empty = new TrackerData().Normalize();
+    Check("an empty tracker gains an item to log into", empty.Items.Count == 1);
+    Check("and an active item that resolves", empty.ActiveItem is not null);
+}
+
+// ---- Tracker store: round trip ----
+var trackerRoot = Path.Combine(root, "trackers");
+var trackers = new TrackerStore(trackerRoot);
+{
+    var (path, file, data) = trackers.OpenOrCreateDefault();
+    Check("first run creates a tracker", File.Exists(path) && data is not null);
+    Check("and it is unprotected", file.Protection is null);
+
+    data!.Title = "Habits";
+    data.ActiveItem.Name = "Coffee";
+    data.ActiveItem.GoalMinutes = 45;
+
+    // A deliberately non-local offset: the round trip has to preserve the
+    // offset the entry was made under, not re-express it in the reader's zone.
+    // If this field is ever narrowed to DateTime, this is what catches it.
+    var logged = new DateTimeOffset(2026, 5, 4, 23, 15, 0, TimeSpan.FromMinutes(330));
+    data.Logs.Add(new TrackerLog
+    {
+        ItemId = data.ActiveItem.Id,
+        Timestamp = logged,
+        Remark = "after dinner",
+    });
+
+    trackers.ApplyData(file, data, null);
+    trackers.Save(path, file);
+
+    var reread = trackers.OpenUnprotected(trackers.ReadFile(path));
+    Check("tracker title persisted", reread.Title == "Habits");
+    Check("item name persisted", reread.ActiveItem.Name == "Coffee");
+    Check("goal persisted", reread.ActiveItem.GoalMinutes == 45);
+
+    var restored = reread.Logs.FirstOrDefault();
+    Check("the entry survived the round trip", restored is not null);
+    Check("remark persisted", restored?.Remark == "after dinner");
+    Check("the exact instant survives", restored?.Timestamp == logged);
+    Check("and so does the offset it was logged under",
+        restored?.Timestamp.Offset == TimeSpan.FromMinutes(330),
+        restored?.Timestamp.Offset.ToString());
+
+    Check("the envelope carries the title for listing",
+        trackers.ReadFile(path).Title == "Habits");
+    Check("the tracker lists itself",
+        trackers.List().Count == 1 && trackers.List()[0].Title == "Habits");
+
+    // Reopening must not create a second file or reset anything.
+    var (againPath, _, again) = trackers.OpenOrCreateDefault();
+    Check("reopening returns the same file", againPath == path);
+    Check("reopening does not lose the entry", again!.Logs.Count == 1);
+}
+
+// ---- Tracker store: protection reuses the vault mechanism ----
+{
+    var path = Path.Combine(trackerRoot, "locked" + TrackerStore.Extension);
+    var data = TrackerData.CreateDefault();
+    data.Title = "Locked tracker";
+    data.Logs.Add(new TrackerLog
+    {
+        ItemId = data.ActiveItem.Id,
+        Timestamp = DateTimeOffset.Now,
+        Remark = "confidential remark",
+    });
+
+    var file = new VaultFile();
+    var key = SecretKey.Create("tracker-pass", fast);
+    trackers.ApplyData(file, data, key);
+    trackers.Save(path, file);
+
+    var raw = File.ReadAllText(path);
+    Check("a protected tracker keeps no plaintext payload", !raw.Contains("confidential remark"));
+    Check("its title stays readable while locked", raw.Contains("Locked tracker"));
+
+    Check("the right password opens it",
+        trackers.TryOpenProtected(trackers.ReadFile(path), "tracker-pass", out _, out var opened)
+        && opened!.Logs.FirstOrDefault()?.Remark == "confidential remark");
+    Check("the wrong password does not",
+        !trackers.TryOpenProtected(trackers.ReadFile(path), "nope", out _, out _));
+
+    // Opening it needs a password, so the caller has to be told rather than
+    // handed an exception on the ordinary startup path.
+    var lockedDefault = Path.Combine(trackerRoot, TrackerStore.DefaultFileName);
+    File.Copy(path, lockedDefault, overwrite: true);
+    var (_, envelope, none) = trackers.OpenOrCreateDefault();
+    Check("a protected default tracker reports as locked rather than throwing",
+        none is null && envelope.Protection is not null);
+    File.Delete(lockedDefault);
+}
+
+// ---- Trackers stay out of the folder list ----
+{
+    var mixed = Path.Combine(root, "mixed");
+    var mixedVaults = new VaultStore(mixed);
+    mixedVaults.CreateFolder("Real folder");
+    var mixedTrackers = new TrackerStore(mixed);
+    mixedTrackers.OpenOrCreateDefault();
+
+    Check("a tracker does not appear among the folders",
+        mixedVaults.ListFolders().Count == 1 && mixedVaults.ListFolders()[0].Title == "Real folder");
+    Check("and the folders do not appear among the trackers",
+        mixedTrackers.List().Count == 1);
+}
+
+// ---- Directory hardening survives a tracker sitting beside the vaults ----
+if (!OperatingSystem.IsWindows())
+{
+    var shared = Path.Combine(root, "shared-dir");
+    var vaultsThere = new VaultStore(shared);
+    vaultsThere.CreateFolder("Notes");
+    new TrackerStore(shared).OpenOrCreateDefault();
+
+    // Back to what an install created before the hardening existed looks like.
+    File.SetUnixFileMode(shared,
+        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+        | UnixFileMode.GroupRead | UnixFileMode.GroupExecute
+        | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+
+    VaultFileIo.TryRestrictDirectory(shared);
+
+    // The bug this guards: an unrecognised extension made the directory look
+    // like it belonged to the user, so hardening bailed out and every folder
+    // title stayed world-readable — silently, and for the vaults too.
+    var mode = File.GetUnixFileMode(shared);
+    Check("a tracker beside the vaults does not disable directory hardening",
+        (mode & (UnixFileMode.GroupRead | UnixFileMode.OtherRead)) == 0,
+        mode.ToString());
+
+    // The other half of the rule still has to hold, or the fix went too far.
+    var usersOwn = Path.Combine(root, "users-own");
+    Directory.CreateDirectory(usersOwn);
+    new VaultStore(usersOwn).CreateFolder("Notes");
+    File.WriteAllText(Path.Combine(usersOwn, "tax-return.pdf"), "not ours");
+    File.SetUnixFileMode(usersOwn,
+        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+        | UnixFileMode.GroupRead | UnixFileMode.GroupExecute
+        | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+
+    VaultFileIo.TryRestrictDirectory(usersOwn);
+    Check("a directory holding the user's own files is still left alone",
+        (File.GetUnixFileMode(usersOwn) & UnixFileMode.OtherRead) != 0);
+}
+
+// ---- Tracker import ----
+{
+    // Shaped like a real export from the HTML tracker, including everything
+    // that made it awkward: a day marker, a log for an item that is not in the
+    // list, a stringly-typed goal and timestamp, a blank remark, and entries
+    // out of order.
+    var export = """
+    {
+      "version": 2,
+      "activeItemId": "default-item",
+      "title": "Tracker bro v2",
+      "items": [
+        { "id": "default-item", "name": "Main Item", "goalMinutes": 75 },
+        { "id": "item-2", "name": "Coffee", "goalMinutes": "30" }
+      ],
+      "logs": [
+        { "timestamp": 1767225600000, "itemId": "default-item", "remark": "later entry" },
+        { "timestamp": 1767139200000, "itemId": "default-item", "remark": "" },
+        { "timestamp": 1767142800000, "newDay": true, "itemId": "default-item" },
+        { "timestamp": "1767146400000", "itemId": "item-2" },
+        { "timestamp": 1767150000000, "itemId": "smoke" },
+        { "itemId": "default-item", "remark": "no timestamp at all" }
+      ],
+      "settings": {
+        "theme": "dark",
+        "todayDistributionCollapsed": true,
+        "historicalDistributionCollapsed": false
+      }
+    }
+    """;
+
+    var (imported, report) = TrackerImport.Parse(export);
+
+    Check("import kept both items", report.Items == 2, report.Items.ToString());
+    Check("import kept the real entries", report.Logs == 4, report.Logs.ToString());
+    Check("import dropped the day marker", report.SkippedDayMarkers == 1);
+    Check("import counted the unusable record", report.SkippedInvalid == 1);
+
+    Check("import kept the title", imported.Title == "Tracker bro v2");
+    Check("a stringly-typed goal is read", imported.Items[1].GoalMinutes == 30);
+    Check("a stringly-typed timestamp is read",
+        imported.Logs.Any(l => l.ItemId == imported.Items[1].Id));
+
+    Check("imported entries are sorted oldest first",
+        imported.Logs.Zip(imported.Logs.Skip(1)).All(p => p.First.Timestamp <= p.Second.Timestamp));
+    Check("every imported entry got an id",
+        imported.Logs.Select(l => l.Id).Distinct().Count() == imported.Logs.Count);
+    Check("a blank remark becomes no remark",
+        imported.Logs.All(l => l.Remark != ""));
+
+    // The log filed under the source's legacy item id has nowhere valid to go;
+    // it must be reattached and visible, not silently discarded.
+    Check("a log for an unknown item is reattached, not lost",
+        imported.Logs.All(l => imported.Items.Any(i => i.Id == l.ItemId)));
+
+    Check("collapse state carried across", imported.Ui.DistributionCollapsed);
+    Check("and the other one did too", !imported.Ui.HistoricalCollapsed);
+
+    // 1767139200000 is 2025-12-31 00:00:00 UTC. Whatever zone this machine is
+    // in, the imported entry has to name the same instant.
+    var earliest = imported.Logs.FirstOrDefault();
+    Check("the imported instant is preserved exactly",
+        earliest?.Timestamp.ToUnixTimeMilliseconds() == 1767139200000,
+        earliest?.Timestamp.ToString("O"));
+
+    // Old entries keep the offset their own date had, not today's. In a zone
+    // with DST that means a January and a July entry disagree — which is the
+    // whole reason the offset is stored per entry.
+    if (TimeZoneInfo.Local.SupportsDaylightSavingTime)
+    {
+        var winter = TrackerImport.Parse("""[{"timestamp":1767139200000}]""").Data.Logs.FirstOrDefault();
+        var summer = TrackerImport.Parse("""[{"timestamp":1751328000000}]""").Data.Logs.FirstOrDefault();
+        Check("an imported entry carries the offset of its own date",
+            winter is not null && summer is not null
+            && winter.Timestamp.Offset != summer.Timestamp.Offset,
+            $"{winter?.Timestamp.Offset} vs {summer?.Timestamp.Offset}");
+    }
+
+    // The oldest backups are a bare array with no wrapper at all.
+    var (bare, bareReport) = TrackerImport.Parse("""[{"timestamp":1767139200000,"remark":"old"}]""");
+    Check("a bare log array still imports",
+        bareReport.Logs == 1 && bare.Logs.FirstOrDefault()?.Remark == "old");
+    Check("and gets an item to belong to",
+        bare.Items.Count == 1 && bare.Logs.FirstOrDefault()?.ItemId == bare.Items[0].Id);
+
+    var rejected = 0;
+    foreach (var bad in new[] { "not json at all", "\"a string\"", """{"title":"no logs here"}""" })
+    {
+        try { TrackerImport.Parse(bad); }
+        catch (TrackerImportException) { rejected++; }
+    }
+    Check("junk is rejected with a usable error", rejected == 3, rejected.ToString());
+}
+
+// ---- Tracker statistics ----
+{
+    // A fixed history with answers worked out by hand. "Now" is Wednesday
+    // 2026-04-15 at 12:00. Entries are placed either side of the rolling
+    // boundaries on purpose.
+    var now = When(2026, 4, 15, 12, 0);
+
+    TrackerLog At(DateTimeOffset at) => new() { ItemId = "x", Timestamp = at };
+
+    var logs = new List<TrackerLog>
+    {
+        At(When(2026, 4, 15, 9, 0)),    // today
+        At(When(2026, 4, 15, 9, 30)),   // today
+        At(When(2026, 4, 15, 0, 30)),   // today, but > 12h ago
+        At(When(2026, 4, 14, 23, 0)),   // yesterday, 13h ago
+        At(When(2026, 4, 9, 8, 0)),     // 6 days ago (Thursday)
+
+        // The entry that tells the two definitions apart. A 7-day roll reaches
+        // back to 04-08 12:00, so this is inside it; the calendar reading the
+        // HTML tracker used covered whole days from 04-09, so it is outside
+        // that. Without an entry in this gap, both definitions agree on every
+        // count here and the tests cannot tell which one is implemented.
+        At(When(2026, 4, 8, 18, 0)),    // 162h ago (Wednesday)
+
+        At(When(2026, 4, 8, 8, 0)),     // 172h ago — outside a 7-day roll
+        At(When(2026, 4, 1, 8, 0)),     // 340h ago — outside a 14-day roll
+    };
+
+    Check("today counts the calendar day, not the last 24 hours",
+        TrackerStats.Count(logs, StatWindow.Today, now) == 3,
+        TrackerStats.Count(logs, StatWindow.Today, now).ToString());
+
+    // 168 hours back is 04-08 12:00. That takes in the 04-08 18:00 entry and
+    // leaves out the 04-08 08:00 one — a calendar reading would exclude both,
+    // so the answer here is 6 only if the window is genuinely measured in hours.
+    Check("a 7-day window is 168 rolling hours, not seven calendar days",
+        TrackerStats.Count(logs, StatWindow.Rolling(7), now) == 6,
+        TrackerStats.Count(logs, StatWindow.Rolling(7), now).ToString());
+
+    // 14 days is 336 hours; the 2026-04-01 08:00 entry is 340 back, so it falls
+    // outside for the same reason. The 04-08 08:00 entry is inside this one.
+    Check("a 14-day window reaches further back but is still 336 rolling hours",
+        TrackerStats.Count(logs, StatWindow.Rolling(14), now) == 7,
+        TrackerStats.Count(logs, StatWindow.Rolling(14), now).ToString());
+
+    Check("all time counts everything, including entries no window reaches",
+        TrackerStats.Count(logs, StatWindow.AllTime, now) == 8);
+
+    // Stated directly, so the distinction survives a later refactor even if
+    // every count above is renumbered: this entry is inside the window, and it
+    // would not be under a whole-calendar-days reading.
+    Check("an entry in the gap between the two definitions is counted",
+        TrackerStats.InWindow(logs, StatWindow.Rolling(7), now)
+            .Any(l => l.Timestamp == When(2026, 4, 8, 18, 0)));
+    Check("and the entry just beyond the rolling boundary is not",
+        !TrackerStats.InWindow(logs, StatWindow.Rolling(7), now)
+            .Any(l => l.Timestamp == When(2026, 4, 8, 8, 0)));
+
+    // The count and the average must describe the same set of entries. That
+    // they did not is the bug this replaces.
+    Check("count and average share one window definition",
+        TrackerStats.Count(logs, StatWindow.Rolling(7), now)
+        == TrackerStats.InWindow(logs, StatWindow.Rolling(7), now).Count());
+
+    // 6 entries over the full 7 days of window — the first entry is 14 days
+    // back, so the window is not trimmed.
+    Check("a rolling average divides by the whole window when history covers it",
+        Near(TrackerStats.AveragePerDay(logs, StatWindow.Rolling(7), now), 6 / 7.0),
+        TrackerStats.AveragePerDay(logs, StatWindow.Rolling(7), now)?.ToString());
+
+    // Quiet days count: 2026-04-02 through 04-07 have nothing logged, and they
+    // still divide. 7 entries inside the window, over its full 14 days.
+    Check("days with nothing logged still count toward the denominator",
+        Near(TrackerStats.AveragePerDay(logs, StatWindow.Rolling(14), now), 7 / 14.0),
+        TrackerStats.AveragePerDay(logs, StatWindow.Rolling(14), now)?.ToString());
+
+    // A 30-day window starts before the tracker did, so it is trimmed back to
+    // the first entry — 340 hours, a little over 14 days — rather than padded
+    // with 16 days of prehistory that would halve the figure for a month.
+    var historyDays = (now - When(2026, 4, 1, 8, 0)).TotalDays;
+    Check("the denominator never reaches back before the first entry",
+        Near(TrackerStats.AveragePerDay(logs, StatWindow.Rolling(30), now), 8 / historyDays),
+        TrackerStats.AveragePerDay(logs, StatWindow.Rolling(30), now)?.ToString());
+
+    // The proof that the trim happened at all: untrimmed it would divide by 30.
+    Check("and a trimmed window is not the untrimmed one",
+        !Near(TrackerStats.AveragePerDay(logs, StatWindow.Rolling(30), now), 8 / 30.0));
+
+    // With the window trimmed to all of history, these are the same question.
+    Check("the all-time average spans first entry to now",
+        Near(TrackerStats.AveragePerDay(logs, StatWindow.AllTime, now), 8 / historyDays));
+    Check("so a window longer than the history agrees with all time",
+        TrackerStats.AveragePerDay(logs, StatWindow.Rolling(30), now)
+        == TrackerStats.AveragePerDay(logs, StatWindow.AllTime, now));
+
+    Check("today's average is just today's count",
+        Near(TrackerStats.AveragePerDay(logs, StatWindow.Today, now), 3));
+
+    Check("no entries means no average",
+        TrackerStats.AveragePerDay(new List<TrackerLog>(), StatWindow.Rolling(7), now) is null);
+
+    // Less than a day of history cannot divide by a fraction of a day, or one
+    // entry ten minutes in reads as 144 a day.
+    var fresh = new List<TrackerLog> { At(now.AddMinutes(-10)) };
+    Check("history shorter than a day does not inflate the average",
+        Near(TrackerStats.AveragePerDay(fresh, StatWindow.Rolling(7), now), 1),
+        TrackerStats.AveragePerDay(fresh, StatWindow.Rolling(7), now)?.ToString());
+
+    // ---- Since last, and the goal ----
+    Check("time since last uses the most recent entry",
+        TrackerStats.SinceLast(logs, now) == TimeSpan.FromHours(2.5),
+        TrackerStats.SinceLast(logs, now)?.ToString());
+
+    Check("no entries means no elapsed time",
+        TrackerStats.SinceLast(new List<TrackerLog>(), now) is null);
+
+    Check("goal remaining counts down from the last entry",
+        TrackerStats.GoalRemaining(logs, 180, now) == TimeSpan.FromMinutes(30),
+        TrackerStats.GoalRemaining(logs, 180, now)?.ToString());
+
+    Check("an overdue goal floors at zero rather than going negative",
+        TrackerStats.GoalRemaining(logs, 60, now) == TimeSpan.Zero);
+    Check("and reports as reached", TrackerStats.GoalReached(logs, 60, now));
+    Check("a goal still running has not been reached", !TrackerStats.GoalReached(logs, 180, now));
+
+    Check("a fresh tracker shows the whole goal, not an overdue one",
+        TrackerStats.GoalRemaining(new List<TrackerLog>(), 90, now) == TimeSpan.FromMinutes(90));
+
+    Check("no goal set means nothing to report", TrackerStats.GoalRemaining(logs, 0, now) is null);
+
+    // ---- Distribution ----
+    var hourly = TrackerStats.HourlyDistribution(logs, StatWindow.AllTime, now);
+    Check("hourly distribution has 24 buckets", hourly.Length == 24);
+    Check("entries land in their own local hour",
+        hourly[9] == 2 && hourly[8] == 3 && hourly[23] == 1 && hourly[18] == 1);
+    Check("hourly buckets total the entry count", hourly.Sum() == logs.Count);
+
+    Check("hourly distribution respects the window",
+        TrackerStats.HourlyDistribution(logs, StatWindow.Today, now).Sum() == 3);
+
+    // 2026-04-09 and 2026-04-02 are Thursdays; only the 9th has an entry.
+    var thursday = TrackerStats.HourlyDistributionFor(logs, DayOfWeek.Thursday);
+    Check("a weekday distribution counts only that weekday",
+        thursday.Sum() == 1 && thursday[8] == 1);
+
+    // 2026-04-01, 04-08 and 04-15 are all Wednesdays, so the inclusive range
+    // from the first entry to today holds three of them. Six entries fall on
+    // one: three on the 15th, two on the 8th, one on the 1st.
+    Check("a weekday average divides by how many times that weekday came round",
+        Near(TrackerStats.AverageFor(logs, DayOfWeek.Wednesday, now), 6 / 3.0),
+        TrackerStats.AverageFor(logs, DayOfWeek.Wednesday, now)?.ToString());
+
+    // Two Thursdays (2nd, 9th), one entry between them.
+    Check("an empty occurrence of a weekday still divides",
+        Near(TrackerStats.AverageFor(logs, DayOfWeek.Thursday, now), 1 / 2.0),
+        TrackerStats.AverageFor(logs, DayOfWeek.Thursday, now)?.ToString());
+
+    Check("a weekday never seen averages zero, not nothing",
+        Near(TrackerStats.AverageFor(logs, DayOfWeek.Sunday, now), 0));
+
+    Check("no entries means no weekday average",
+        TrackerStats.AverageFor(new List<TrackerLog>(), DayOfWeek.Monday, now) is null);
+
+    // ---- Calendar and gaps ----
+    var daily = TrackerStats.DailyCounts(logs);
+    Check("a calendar day carries its entry count",
+        daily[new DateOnly(2026, 4, 15)] == 3
+        && daily[new DateOnly(2026, 4, 8)] == 2
+        && daily[new DateOnly(2026, 4, 1)] == 1);
+    Check("a day with nothing logged is simply absent",
+        !daily.ContainsKey(new DateOnly(2026, 4, 2)));
+
+    var gaps = TrackerStats.WithGaps(logs).ToList();
+    Check("gaps come back oldest first", gaps[0].Log.Timestamp == When(2026, 4, 1, 8, 0));
+    Check("the first entry has no preceding gap", gaps[0].SincePrevious is null);
+    Check("a gap measures back to the previous entry",
+        gaps[1].SincePrevious == TimeSpan.FromDays(7),
+        gaps[1].SincePrevious?.ToString());
+    Check("every entry appears exactly once", gaps.Count == logs.Count);
+
+    // ---- Bucketing uses the offset the entry was logged under ----
+    {
+        // The same instant, logged in two different zones. 2026-04-15 23:00
+        // at +00:00 is 2026-04-16 09:00 at +10:00 — a different hour AND a
+        // different day. Reading through the machine's zone would collapse
+        // these two into whichever one this machine happens to agree with.
+        var atHome = new TrackerLog
+        {
+            ItemId = "x",
+            Timestamp = new DateTimeOffset(2026, 4, 15, 23, 0, 0, TimeSpan.Zero),
+        };
+        var abroad = new TrackerLog
+        {
+            ItemId = "x",
+            Timestamp = new DateTimeOffset(2026, 4, 16, 9, 0, 0, TimeSpan.FromHours(10)),
+        };
+
+        Check("the two entries really are the same instant",
+            atHome.Timestamp.ToUnixTimeMilliseconds() == abroad.Timestamp.ToUnixTimeMilliseconds());
+
+        var both = new List<TrackerLog> { atHome, abroad };
+        var buckets = TrackerStats.HourlyDistribution(both, StatWindow.AllTime, now);
+        Check("each entry is bucketed by the local hour it was logged at",
+            buckets[23] == 1 && buckets[9] == 1,
+            $"23h={buckets[23]} 9h={buckets[9]}");
+
+        var days = TrackerStats.DailyCounts(both);
+        Check("and by the local day it was logged on",
+            days[new DateOnly(2026, 4, 15)] == 1 && days[new DateOnly(2026, 4, 16)] == 1);
+
+        Check("weekday follows the entry's own offset too",
+            TrackerStats.HourlyDistributionFor(both, DayOfWeek.Wednesday).Sum() == 1
+            && TrackerStats.HourlyDistributionFor(both, DayOfWeek.Thursday).Sum() == 1);
+    }
+
+    // ---- A rolling window is unaffected by a DST shift ----
+    {
+        // A rolling seven days is 168 hours of real elapsed time. Across a
+        // spring-forward the local clocks move but the entries do not, so an
+        // entry 167 hours back stays inside and one 169 hours back stays out.
+        var after = new DateTimeOffset(2026, 3, 15, 12, 0, 0, TimeSpan.FromHours(-6));
+        var inside = new TrackerLog { ItemId = "x", Timestamp = after.AddHours(-167) };
+        var outside = new TrackerLog { ItemId = "x", Timestamp = after.AddHours(-169) };
+
+        var across = new List<TrackerLog> { inside, outside };
+        Check("a rolling window measures elapsed time across a DST shift",
+            TrackerStats.Count(across, StatWindow.Rolling(7), after) == 1,
+            TrackerStats.Count(across, StatWindow.Rolling(7), after).ToString());
+    }
+
+    // ---- Window round trips through the stored form ----
+    foreach (var w in new[] { StatWindow.Today, StatWindow.AllTime, StatWindow.Rolling(21) })
+        Check($"window '{w}' round trips through settings", StatWindow.Parse(w.ToString()) == w);
+
+    Check("an unreadable stored window falls back to today",
+        StatWindow.Parse("nonsense") == StatWindow.Today);
+    Check("a missing stored window falls back to today", StatWindow.Parse(null) == StatWindow.Today);
+}
+
+// ---- Elapsed-time wording ----
+{
+    Check("seconds alone under a minute",
+        TrackerViewModel.Describe(TimeSpan.FromSeconds(9)) == "9s");
+    Check("minutes and seconds under an hour",
+        TrackerViewModel.Describe(TimeSpan.FromSeconds(125)) == "2m 5s");
+    Check("hours, minutes and seconds under a day",
+        TrackerViewModel.Describe(new TimeSpan(3, 4, 5)) == "3h 4m 5s");
+
+    // Past a day, hours stop being readable and stop fitting the card.
+    Check("days once it is past one",
+        TrackerViewModel.Describe(TimeSpan.FromHours(30)) == "1d 6h",
+        TrackerViewModel.Describe(TimeSpan.FromHours(30)));
+    Check("a long gap stays short to read",
+        TrackerViewModel.Describe(TimeSpan.FromHours(5588)) == "232d 20h",
+        TrackerViewModel.Describe(TimeSpan.FromHours(5588)));
+    Check("exactly one day crosses over",
+        TrackerViewModel.Describe(TimeSpan.FromDays(1)) == "1d 0h");
+    Check("a minute under a day does not",
+        TrackerViewModel.Describe(TimeSpan.FromDays(1) - TimeSpan.FromMinutes(1)) == "23h 59m 0s",
+        TrackerViewModel.Describe(TimeSpan.FromDays(1) - TimeSpan.FromMinutes(1)));
+
+    Check("a negative span reads as zero rather than as minus",
+        TrackerViewModel.Describe(TimeSpan.FromSeconds(-5)) == "0s");
+}
+
+// ---- Distribution bars ----
+{
+    var hourly = new int[24];
+    hourly[9] = 100;
+    hourly[10] = 50;
+    hourly[11] = 1;
+
+    var bars = TrackerStats.ToBars(hourly, 150);
+
+    Check("there is a bar per hour", bars.Count == 24);
+    Check("the busiest hour fills the graph", Math.Abs(bars[9].Height - 150) < 1e-9,
+        bars[9].Height.ToString());
+    Check("half as many is half as tall", Math.Abs(bars[10].Height - 75) < 1e-9,
+        bars[10].Height.ToString());
+    Check("an empty hour has no bar at all", bars[0].Height == 0 && !bars[0].HasCount);
+
+    // A single entry beside an hour holding a hundred scales to 1.5px, which
+    // does not draw. The floor is what keeps the quietest hours visible —
+    // and those are exactly the ones being looked for.
+    Check("a lone entry is still drawn", bars[11].Height >= 3, bars[11].Height.ToString());
+    Check("but is still shorter than a busy hour", bars[11].Height < bars[10].Height);
+
+    Check("an empty hour shows no number", bars[0].CountText == "");
+    Check("a counted hour shows its number", bars[9].CountText == "100");
+
+    // Every column carrying a label gives the row a minimum width of 24 labels,
+    // which is what pushed two side-by-side graphs past the right of the window.
+    var sparse = TrackerStats.ToBars(hourly, 110, 3);
+    Check("labelling every third hour leaves the rest blank",
+        sparse.Count(b => b.Label != "") == 8,
+        sparse.Count(b => b.Label != "").ToString());
+    Check("and labels the hours it keeps",
+        sparse[0].Label == "12am" && sparse[3].Label == "3am" && sparse[21].Label == "9pm");
+    Check("a blank label does not hide the bar", sparse[10].Height > 0 && sparse[10].Label == "");
+
+    // Thinning the labels does not make the graph narrower, and believing it
+    // did was the mistake: the columns are uniform, so all twenty-four take the
+    // width of the single widest label. The narrow graphs keep every label and
+    // stagger them onto two lines instead, which is what this flag drives.
+    Check("labels alternate between the two lines",
+        bars.Where(b => b.Hour % 2 == 0).All(b => !b.IsLabelLow)
+        && bars.Where(b => b.Hour % 2 == 1).All(b => b.IsLabelLow));
+    Check("so no two neighbouring labels share a line",
+        bars.Zip(bars.Skip(1)).All(p => p.First.IsLabelLow != p.Second.IsLabelLow));
+
+    Check("each bar carries the band it was scaled against",
+        sparse.All(b => Math.Abs(b.BandHeight - 110) < 1e-9)
+        && bars.All(b => Math.Abs(b.BandHeight - 150) < 1e-9));
+    Check("a full-height bar exactly fills its band",
+        Math.Abs(bars[9].Height - bars[9].BandHeight) < 1e-9);
+
+    Check("hours are labelled round the clock",
+        bars[0].Label == "12am" && bars[9].Label == "9am"
+        && bars[12].Label == "12pm" && bars[23].Label == "11pm",
+        $"{bars[0].Label} {bars[12].Label} {bars[23].Label}");
+
+    // An entirely empty graph must not divide by its own zero peak.
+    var empty = TrackerStats.ToBars(new int[24], 150);
+    Check("an empty graph draws no bars and does not divide by zero",
+        empty.Count == 24 && empty.All(b => b.Height == 0));
+}
+
+// ---- Month grid ----
+{
+    var now = When(2026, 4, 15, 12, 0);
+    var logs = new List<TrackerLog>
+    {
+        new() { ItemId = "x", Timestamp = When(2026, 4, 1, 9, 0) },
+        new() { ItemId = "x", Timestamp = When(2026, 4, 15, 9, 0) },
+        new() { ItemId = "x", Timestamp = When(2026, 4, 15, 10, 0) },
+        new() { ItemId = "x", Timestamp = When(2026, 3, 31, 9, 0) },
+    };
+
+    // 2026-04-01 is a Wednesday, so a Sunday-start month needs three blanks.
+    var april = TrackerStats.Month(logs, 2026, 4, now, DayOfWeek.Sunday);
+    Check("the month is padded to the right weekday",
+        april.Take(3).All(d => d.IsBlank) && !april[3].IsBlank, "3 blanks expected");
+    Check("the first real cell is the 1st", april[3].Date == new DateOnly(2026, 4, 1));
+    Check("April has 30 days plus its padding", april.Count == 33, april.Count.ToString());
+
+    Check("a day carries its entry count",
+        april.Single(d => d.Date == new DateOnly(2026, 4, 15)).Count == 2);
+    Check("a day with one entry counts one",
+        april.Single(d => d.Date == new DateOnly(2026, 4, 1)).Count == 1);
+    Check("a quiet day counts zero and shows nothing",
+        april.Single(d => d.Date == new DateOnly(2026, 4, 2)) is { Count: 0, CountText: "" });
+
+    // The entry on 31 March belongs to March, not to April's first cell.
+    Check("a neighbouring month's entry does not leak in",
+        april.Where(d => !d.IsBlank).Sum(d => d.Count) == 3);
+
+    Check("today is marked", april.Single(d => d.Date == new DateOnly(2026, 4, 15)).IsToday);
+    Check("and nothing else is",
+        april.Count(d => d.IsToday) == 1);
+
+    Check("a padding cell is not a day",
+        april[0] is { IsBlank: true, DayText: "", CountText: "" });
+
+    // A Monday-start week shifts the padding by one, which is the whole reason
+    // the start day is a parameter rather than assumed.
+    var mondayFirst = TrackerStats.Month(logs, 2026, 4, now, DayOfWeek.Monday);
+    Check("the week start moves the padding",
+        mondayFirst.TakeWhile(d => d.IsBlank).Count() == 2,
+        mondayFirst.TakeWhile(d => d.IsBlank).Count().ToString());
+
+    // February 2028 is a leap February starting on a Tuesday.
+    var leap = TrackerStats.Month(new List<TrackerLog>(), 2028, 2, now, DayOfWeek.Sunday);
+    Check("a leap February has 29 days",
+        leap.Count(d => !d.IsBlank) == 29, leap.Count(d => !d.IsBlank).ToString());
+    Check("and no day is marked today in another year", leap.All(d => !d.IsToday));
+
+    // Picking a day out for the detail dialog.
+    var onThe15th = TrackerStats.OnDay(logs, new DateOnly(2026, 4, 15)).ToList();
+    Check("a day's entries can be listed", onThe15th.Count == 2);
+    Check("oldest first", onThe15th[0].Timestamp < onThe15th[1].Timestamp);
+    Check("a day with nothing lists nothing",
+        !TrackerStats.OnDay(logs, new DateOnly(2026, 4, 2)).Any());
+}
+
+// ---- CSV export ----
+{
+    var logs = new List<TrackerLog>
+    {
+        new() { ItemId = "x", Timestamp = When(2026, 4, 1, 8, 0), Remark = "plain" },
+        new() { ItemId = "x", Timestamp = When(2026, 4, 1, 14, 30), Remark = "a, b" },
+        new() { ItemId = "x", Timestamp = When(2026, 4, 2, 8, 0), Remark = "she said \"no\"" },
+        new() { ItemId = "x", Timestamp = When(2026, 4, 2, 9, 0), Remark = "line\nbreak" },
+    };
+
+    var csv = TrackerCsv.Write("Coffee", logs);
+    var lines = csv.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+
+    Check("csv starts with a header", lines[0] == TrackerCsv.Header, lines[0]);
+
+    // Dates are written ISO, not in whatever short format this machine prefers:
+    // an exported file gets read somewhere else.
+    Check("csv writes an unambiguous date",
+        lines[1].Contains("2026-04-01,08:00:00", StringComparison.Ordinal), lines[1]);
+
+    Check("the first entry has no gap", lines[1].EndsWith(",,plain", StringComparison.Ordinal), lines[1]);
+    Check("a gap is written in hours",
+        lines[2].Contains(",6.50,", StringComparison.Ordinal), lines[2]);
+
+    // The HTML tracker replaced commas with semicolons, quietly rewriting the
+    // user's own text. Quoting keeps the remark intact.
+    Check("a remark containing a comma is quoted, not rewritten",
+        lines[2].EndsWith("\"a, b\"", StringComparison.Ordinal), lines[2]);
+    Check("and the comma survives", csv.Contains("a, b", StringComparison.Ordinal));
+
+    Check("an embedded quote is doubled",
+        lines[3].EndsWith("\"she said \"\"no\"\"\"", StringComparison.Ordinal), lines[3]);
+
+    // A newline inside a quoted field is legal CSV and must not be mangled;
+    // splitting on '\n' means it spans two of our "lines", which is correct.
+    Check("a remark containing a newline is quoted",
+        csv.Contains("\"line\nbreak\"", StringComparison.Ordinal));
+
+    Check("a field needing no quoting is left bare",
+        lines[1].Contains("Coffee,", StringComparison.Ordinal) && !lines[1].Contains("\"Coffee\""));
+
+    var itemQuoted = TrackerCsv.Write("Tea, black", new List<TrackerLog>
+    {
+        new() { ItemId = "x", Timestamp = When(2026, 4, 1, 8, 0) },
+    });
+    Check("an item name containing a comma is quoted too",
+        itemQuoted.Contains("\"Tea, black\"", StringComparison.Ordinal));
+
+    Check("an empty tracker still exports its header",
+        TrackerCsv.Write("Coffee", new List<TrackerLog>()).Trim() == TrackerCsv.Header);
+}
+
+// ---- Quick log: the tray's one-click entry, with no UI in the way ----
+{
+    var quickRoot = Path.Combine(root, "quick");
+    var quickStore = new TrackerStore(quickRoot);
+
+    Check("there is no tracker yet",
+        !File.Exists(Path.Combine(quickRoot, TrackerStore.DefaultFileName)));
+
+    // A first log with no tracker on disk has to create one rather than fail:
+    // the tray is reachable before the tracker has ever been opened.
+    var first = TrackerQuickLog.Append(quickStore, When(2026, 5, 1, 9, 0));
+    Check("logging from the tray creates the tracker", first.Logged, first.Message);
+    Check("and names the item it logged against", first.ItemName == TrackerData.DefaultItemName,
+        first.ItemName);
+
+    var afterFirst = quickStore.OpenUnprotected(quickStore.ReadFile(quickStore.DefaultPath));
+    Check("the entry is on disk", afterFirst.Logs.Count == 1);
+    Check("at the time it was logged",
+        afterFirst.Logs[0].Timestamp == When(2026, 5, 1, 9, 0));
+
+    TrackerQuickLog.Append(quickStore, When(2026, 5, 1, 10, 0));
+    var afterSecond = quickStore.OpenUnprotected(quickStore.ReadFile(quickStore.DefaultPath));
+    Check("a second entry appends rather than replacing", afterSecond.Logs.Count == 2);
+
+    // It must follow the item the user selected, not always the first one.
+    var renamed = quickStore.OpenUnprotected(quickStore.ReadFile(quickStore.DefaultPath));
+    var second = new TrackerItem { Name = "Tea" };
+    renamed.Items.Add(second);
+    renamed.ActiveItemId = second.Id;
+    var envelope = quickStore.ReadFile(quickStore.DefaultPath);
+    quickStore.ApplyData(envelope, renamed, null);
+    quickStore.Save(quickStore.DefaultPath, envelope);
+
+    Check("the tray menu names the active item",
+        TrackerQuickLog.ActiveItemName(quickStore) == "Tea");
+
+    Check("a tracker with nothing logged yet reports its whole goal",
+        TrackerQuickLog.Read(new TrackerStore(Path.Combine(root, "quick-fresh")),
+            When(2026, 5, 1, 10, 0)).GoalRemaining == TimeSpan.FromMinutes(60));
+
+    var third = TrackerQuickLog.Append(quickStore, When(2026, 5, 1, 11, 0));
+    Check("and logs against it", third.ItemName == "Tea", third.ItemName);
+
+    var afterThird = quickStore.OpenUnprotected(quickStore.ReadFile(quickStore.DefaultPath));
+    Check("the entry is filed under the active item",
+        afterThird.LogsFor(second.Id).Count() == 1);
+    Check("leaving the other item's history alone",
+        afterThird.Logs.Count == 3);
+
+    // The tray shows how long is left beside the item name, so the two things
+    // worth knowing are readable without opening the window. Tea's only entry
+    // is the one just logged at 11:00, against the default 60-minute goal.
+    {
+        var justLogged = TrackerQuickLog.Read(quickStore, When(2026, 5, 1, 11, 0));
+        Check("the tray reports the active item and its countdown together",
+            justLogged.ItemName == "Tea" && justLogged.GoalRemaining == TimeSpan.FromMinutes(60),
+            $"{justLogged.ItemName} / {justLogged.GoalRemaining}");
+
+        Check("and counts down as time passes",
+            TrackerQuickLog.Read(quickStore, When(2026, 5, 1, 11, 15)).GoalRemaining
+                == TimeSpan.FromMinutes(45),
+            TrackerQuickLog.Read(quickStore, When(2026, 5, 1, 11, 15)).GoalRemaining?.ToString());
+
+        Check("and floors at zero once the goal has passed",
+            TrackerQuickLog.Read(quickStore, When(2026, 5, 1, 23, 0)).GoalRemaining
+                == TimeSpan.Zero);
+
+        // The countdown is the active item's, not whichever item was logged
+        // longest ago — switching items has to move it.
+        var firstItemId = afterThird.Items[0].Id;
+        afterThird.ActiveItemId = firstItemId;
+        var env = quickStore.ReadFile(quickStore.DefaultPath);
+        quickStore.ApplyData(env, afterThird, null);
+        quickStore.Save(quickStore.DefaultPath, env);
+
+        var switched = TrackerQuickLog.Read(quickStore, When(2026, 5, 1, 11, 0));
+        Check("switching the active item moves the countdown with it",
+            switched.ItemName != "Tea" && switched.GoalRemaining == TimeSpan.Zero,
+            $"{switched.ItemName} / {switched.GoalRemaining}");
+    }
+
+    // A protected tracker cannot be logged into without a password, and a tray
+    // action that opens a modal prompt is not a one-click action. It has to say
+    // so rather than silently do nothing.
+    var lockedRoot = Path.Combine(root, "quick-locked");
+    var lockedStore = new TrackerStore(lockedRoot);
+    var lockedData = TrackerData.CreateDefault();
+    var lockedFile = new VaultFile();
+    lockedStore.ApplyData(lockedFile, lockedData, SecretKey.Create("pass", fast));
+    lockedStore.Save(lockedStore.DefaultPath, lockedFile);
+
+    var refused = TrackerQuickLog.Append(lockedStore, When(2026, 5, 1, 9, 0));
+    Check("a protected tracker refuses a quick log", !refused.Logged);
+    Check("and explains why", refused.Message.Contains("password protected", StringComparison.Ordinal),
+        refused.Message);
+    Check("without naming an item it cannot see", refused.ItemName is null);
+    Check("the tray menu falls back to a generic label",
+        TrackerQuickLog.ActiveItemName(lockedStore) is null);
+
+    // An unwritable location is reported, not thrown: an unhandled exception
+    // from a tray menu takes the process down with no explanation and the icon
+    // simply vanishes.
+    //
+    // Made genuinely unwritable by putting a *file* where the directory would
+    // have to go. Merely deleting the directory does not do it — Save creates
+    // one on the way past, which is correct, and would have made this a test
+    // of nothing.
+    var blocker = Path.Combine(root, "quick-blocked");
+    File.WriteAllText(blocker, "not a directory");
+
+    var brokenStore = new TrackerStore(Path.Combine(blocker, "inside"), createIfMissing: false);
+    var broken = TrackerQuickLog.Append(brokenStore, When(2026, 5, 1, 9, 0));
+
+    Check("a quick log that cannot write reports rather than throws", !broken.Logged);
+    Check("and says what went wrong",
+        broken.Message.StartsWith("Could not log:", StringComparison.Ordinal), broken.Message);
+    Check("and the tray label falls back rather than throwing",
+        TrackerQuickLog.ActiveItemName(brokenStore) is null);
+}
+
 Directory.Delete(root, true);
 Console.WriteLine(failures == 0 ? "\nALL PASSED" : $"\n{failures} FAILURE(S)");
 return failures == 0 ? 0 : 1;
+
+static DateTimeOffset When(int year, int month, int day, int hour, int minute) =>
+    new(new DateTime(year, month, day, hour, minute, 0, DateTimeKind.Unspecified), TimeSpan.Zero);
+
+// Averages are fractions; comparing them exactly would be testing floating
+// point rather than the statistic.
+static bool Near(double? actual, double expected) =>
+    actual is { } value && Math.Abs(value - expected) < 1e-9;

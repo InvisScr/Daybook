@@ -1,0 +1,99 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using SoWrite.ViewModels;
+
+namespace SoWrite.Views;
+
+/// <summary>
+/// The tracker screen.
+///
+/// This code-behind exists for two things the markup cannot express: starting
+/// and stopping the view model's one-second tick with the view's own lifetime,
+/// and writing edited text back when a field is left rather than on every
+/// keystroke.
+/// </summary>
+public partial class TrackerView : UserControl
+{
+    /// <summary>
+    /// What an in-place field held when it was focused, so Escape can put it
+    /// back. The bound property cannot serve as the original: it is updated on
+    /// every keystroke, so by the time Escape arrives it holds the edit.
+    /// </summary>
+    private string? _valueBeforeEdit;
+
+    public TrackerView()
+    {
+        InitializeComponent();
+
+        // Attached/Detached rather than Loaded/Unloaded: these fire whenever the
+        // control enters or leaves the visual tree, which is what happens when
+        // the shell swaps screens and swaps back.
+        AttachedToVisualTree += OnAttached;
+        DetachedFromVisualTree += OnDetached;
+    }
+
+    private TrackerViewModel? Model => DataContext as TrackerViewModel;
+
+    private void OnAttached(object? sender, VisualTreeAttachmentEventArgs e) => Model?.Activate();
+
+    /// <summary>
+    /// Stops the per-second tick when the view goes away.
+    ///
+    /// Without this the timer outlives the screen: the tracker is meant to sit
+    /// in the tray, so a tick left running would wake the process once a second
+    /// for a view nobody is looking at, all day.
+    /// </summary>
+    private void OnDetached(object? sender, VisualTreeAttachmentEventArgs e) => Model?.Deactivate();
+
+    // FocusChangedEventArgs, not GotFocusEventArgs: Avalonia 12 renamed it.
+    private void OnFieldGotFocus(object? sender, FocusChangedEventArgs e) =>
+        _valueBeforeEdit = (sender as TextBox)?.Text;
+
+    /// <summary>Commits the tracker title when the box is left.</summary>
+    private void OnTitleLostFocus(object? sender, RoutedEventArgs e) => Model?.CommitTitle();
+
+    /// <summary>
+    /// Settles an emptied goal box to zero once it is left.
+    ///
+    /// Only on the way out: clearing the field is the ordinary first step of
+    /// typing a new number, and refilling it with a zero under the cursor would
+    /// make it impossible to type into.
+    /// </summary>
+    private void OnGoalLostFocus(object? sender, RoutedEventArgs e) => Model?.CommitGoal();
+
+    /// <summary>
+    /// Commits a remark when its box is left. The row's own view model owns the
+    /// write-back, so this does not need to work out which entry was edited.
+    /// </summary>
+    private void OnRemarkLostFocus(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Control { DataContext: TrackerEntryViewModel entry })
+            entry.CommitRemark();
+    }
+
+    /// <summary>
+    /// Enter commits and gives up focus, so the keyboard alone can finish an
+    /// edit. Escape puts the original text back first, then does the same.
+    /// </summary>
+    private void OnFieldKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key is not (Key.Enter or Key.Escape)) return;
+        if (sender is not TextBox box) return;
+
+        // A multi-line field keeps Enter for what Enter is for. Committing on
+        // Enter would make it impossible to write a remark on two lines, which
+        // is the whole point of it accepting them. Leaving the box still
+        // commits, and Escape still abandons.
+        if (e.Key == Key.Enter && box.AcceptsReturn) return;
+
+        if (e.Key == Key.Escape && _valueBeforeEdit is not null)
+            box.Text = _valueBeforeEdit;
+
+        // Moving focus is what raises LostFocus, which is what commits — so the
+        // reverted text above is what gets written back.
+        Focus();
+        e.Handled = true;
+    }
+}

@@ -38,12 +38,38 @@ public static class WindowPlacementService
         window.Height = rect.Height;
 
         if (placement.IsMaximized)
+        {
             window.WindowState = WindowState.Maximized;
+            return;
+        }
+
+        // Applied again once the window actually exists.
+        //
+        // Setting the position before the window is mapped is only a hint, and
+        // the window manager adjusts it by the height of the frame it is about
+        // to draw — so the window came back one title bar higher than it was
+        // left, every launch, and crept up the screen. Measured: asking for
+        // y=851 before mapping opened the window at y=814; asking again once it
+        // was up put it exactly where it belonged.
+        void OnOpened(object? sender, EventArgs e)
+        {
+            window.Opened -= OnOpened;
+            window.Position = rect.Position;
+        }
+
+        window.Opened += OnOpened;
     }
 
     /// <summary>Captures the window's current placement, ignoring a maximized frame's size.</summary>
     public static void Capture(Window window, WindowPlacement placement)
     {
+        // A window that is no longer on screen has no placement worth recording.
+        // Once it is hidden or destroyed the platform reports an origin of 0,0
+        // and a scaling of 1 while still reporting a plausible size — so this
+        // reads as a real placement and overwrites a perfectly good remembered
+        // position with the top-left corner of the screen.
+        if (!window.IsVisible) return;
+
         placement.IsMaximized = window.WindowState == WindowState.Maximized;
 
         // A maximized window reports the screen rectangle; keep the restore size
@@ -56,8 +82,13 @@ public static class WindowPlacementService
 
         placement.X = window.Position.X;
         placement.Y = window.Position.Y;
-        placement.Width = (int)window.Width;
-        placement.Height = (int)window.Height;
+
+        // Rounded, not truncated. The logical size is fractional on a scaled
+        // display — 744.19 rather than 744 — so truncating shaved a fraction of
+        // a pixel off on every save, and the window lost a little width and
+        // height on each launch until it had visibly shrunk.
+        placement.Width = (int)Math.Round(window.Width);
+        placement.Height = (int)Math.Round(window.Height);
         placement.IsValid = placement.Width >= 320 && placement.Height >= 240;
     }
 

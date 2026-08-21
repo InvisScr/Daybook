@@ -1,0 +1,397 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using SoWrite.Models;
+
+namespace SoWrite.Services;
+
+/// <summary>One hour's column in a distribution graph, ready to draw.</summary>
+/// <param name="Hour">Hour of the day, 0–23.</param>
+/// <param name="Count">Entries logged in that hour.</param>
+/// <param name="Height">Bar height in device-independent pixels.</param>
+/// <param name="Label">Short hour label, e.g. "9am", or empty for an unlabelled column.</param>
+/// <param name="BandHeight">
+/// Height of the strip the bars stand in — the same figure the heights were
+/// scaled against, so a full-height bar exactly fills it. Carried on the bar
+/// rather than fixed in the view because the graphs are not all the same
+/// height, and the two must not be able to disagree.
+/// </param>
+public sealed record HourBar(int Hour, int Count, double Height, string Label, double BandHeight)
+{
+    public bool HasCount => Count > 0;
+
+    /// <summary>
+    /// True for the hours whose label is drawn on the lower of two lines.
+    ///
+    /// Alternating lines is what lets a cramped axis show every hour by name.
+    /// The labels are wider than their own columns, so on a single line they
+    /// would collide; staggered, each one only has to clear the label two
+    /// columns away rather than the one next to it.
+    /// </summary>
+    public bool IsLabelLow => Hour % 2 == 1;
+
+    /// <summary>The count, or nothing at all for an empty hour.</summary>
+    public string CountText => Count > 0 ? Count.ToString() : "";
+}
+
+/// <summary>
+/// One cell in the month grid.
+///
+/// <see cref="Date"/> is null for the blank cells that pad the first week out
+/// to the correct weekday — a grid position that is not a day of this month,
+/// rather than a day with nothing in it.
+/// </summary>
+public sealed record CalendarDay(DateOnly? Date, int Count, bool IsToday)
+{
+    public bool IsBlank => Date is null;
+    public string DayText => Date is { } d ? d.Day.ToString() : "";
+    public string CountText => Count > 0 ? Count.ToString() : "";
+    public bool HasEntries => Count > 0;
+}
+
+/// <summary>Which entries a statistic covers.</summary>
+public enum StatWindowKind
+{
+    /// <summary>The current local calendar day.</summary>
+    Today,
+
+    /// <summary>A rolling stretch of hours ending now.</summary>
+    Rolling,
+
+    /// <summary>Everything ever logged.</summary>
+    AllTime,
+}
+
+/// <summary>
+/// A span of history a statistic is computed over.
+///
+/// <see cref="StatWindowKind.Rolling"/> is measured in hours back from now, not
+/// in calendar days. The HTML tracker this replaces used calendar days for its
+/// counts and rolling hours for its averages, so its "7-Day Count" and "7-Day
+/// Average" silently described different sets of entries. One definition is
+/// used here for both.
+/// </summary>
+public readonly record struct StatWindow(StatWindowKind Kind, int Days)
+{
+    public static StatWindow Today => new(StatWindowKind.Today, 0);
+    public static StatWindow AllTime => new(StatWindowKind.AllTime, 0);
+    public static StatWindow Rolling(int days) => new(StatWindowKind.Rolling, Math.Max(1, days));
+
+    /// <summary>The window's length, or null when it is not a fixed span.</summary>
+    public TimeSpan? Length =>
+        Kind == StatWindowKind.Rolling ? TimeSpan.FromDays(Days) : null;
+
+    /// <summary>Parses the form stored in <see cref="TrackerUiState.CountWindow"/>.</summary>
+    public static StatWindow Parse(string? text) => text switch
+    {
+        "all" => AllTime,
+        null or "today" => Today,
+        _ => int.TryParse(text, out var days) ? Rolling(days) : Today,
+    };
+
+    public override string ToString() => Kind switch
+    {
+        StatWindowKind.Today => "today",
+        StatWindowKind.AllTime => "all",
+        _ => Days.ToString(),
+    };
+}
+
+/// <summary>
+/// The numbers behind the tracker's stat cards and graphs.
+///
+/// Pure and side-effect free, taking "now" as an argument rather than reading
+/// the clock, so every one of these is testable against a fixed log set with
+/// hand-computed answers.
+///
+/// Every function reads the date, hour, and weekday from
+/// <see cref="TrackerLog.Timestamp"/> directly, using the offset the entry was
+/// logged under. Converting to the machine's current zone first — via
+/// <c>LocalDateTime</c> or <c>UtcDateTime</c> — would re-bucket historical
+/// entries into different hours and different days whenever the zone changed,
+/// which is the whole reason the offset is stored per entry.
+/// </summary>
+public static class TrackerStats
+{
+    /// <summary>
+    /// Averages are shown to one decimal place. An integer average hides
+    /// exactly the movement the tracker exists to show: 7.4 a day and 6.6 a day
+    /// are a meaningful change and both round to 7.
+    /// </summary>
+    public const string AverageFormat = "0.0";
+
+    /// <summary>
+    /// The shortest denominator any per-day average will use.
+    ///
+    /// Without it, history shorter than a day divides by a fraction and reports
+    /// something absurd — a single entry ten minutes after the first one would
+    /// read as 144 a day. Below a day of history "per day" cannot mean anything
+    /// else, so the answer is simply the count so far.
+    /// </summary>
+    private const double MinimumDenominatorDays = 1.0;
+
+    /// <summary>Entries falling inside <paramref name="window"/>.</summary>
+    public static IEnumerable<TrackerLog> InWindow(
+        IEnumerable<TrackerLog> logs, StatWindow window, DateTimeOffset now) => window.Kind switch
+    {
+        // "Today" is the one genuinely calendar-shaped window: it means the
+        // day you are currently in, not the last twenty-four hours.
+        StatWindowKind.Today => logs.Where(l => l.Timestamp.Date == now.Date),
+
+        StatWindowKind.Rolling => logs.Where(l => l.Timestamp > now - window.Length!.Value),
+
+        _ => logs,
+    };
+
+    /// <summary>How many entries fall inside <paramref name="window"/>.</summary>
+    public static int Count(IEnumerable<TrackerLog> logs, StatWindow window, DateTimeOffset now) =>
+        InWindow(logs, window, now).Count();
+
+    /// <summary>
+    /// Entries per day over <paramref name="window"/>, or null when nothing has
+    /// been logged yet and the question has no answer.
+    ///
+    /// Days with no entries count toward the denominator — a quiet day is a real
+    /// day, and excluding it makes the average unable to fall. What the
+    /// denominator will not do is reach back before the first entry ever
+    /// logged: a 30-day average over a week of history is an average over that
+    /// week, not a week padded with 23 days that predate the tracker and would
+    /// drag the figure toward zero for a month.
+    /// </summary>
+    public static double? AveragePerDay(
+        IEnumerable<TrackerLog> logs, StatWindow window, DateTimeOffset now)
+    {
+        var all = logs as IReadOnlyCollection<TrackerLog> ?? logs.ToList();
+        if (all.Count == 0) return null;
+
+        var count = Count(all, window, now);
+
+        // "Today" is a single day by definition; the general denominator would
+        // be measuring elapsed hours since midnight instead.
+        if (window.Kind == StatWindowKind.Today) return count;
+
+        return count / DenominatorDays(all.Min(l => l.Timestamp), now, window.Length);
+    }
+
+    /// <summary>
+    /// Days of history a per-day average divides by: the window, trimmed so it
+    /// never starts before the first entry, and floored at a single day.
+    /// </summary>
+    private static double DenominatorDays(DateTimeOffset first, DateTimeOffset now, TimeSpan? window)
+    {
+        var start = window is { } length && now - length > first ? now - length : first;
+        return Math.Max(MinimumDenominatorDays, (now - start).TotalDays);
+    }
+
+    /// <summary>
+    /// Time since the most recent entry, or null when there is none.
+    /// </summary>
+    public static TimeSpan? SinceLast(IEnumerable<TrackerLog> logs, DateTimeOffset now)
+    {
+        var last = LastEntry(logs);
+        return last is null ? null : now - last.Timestamp;
+    }
+
+    /// <summary>The most recent entry, or null.</summary>
+    public static TrackerLog? LastEntry(IEnumerable<TrackerLog> logs) =>
+        logs.OrderByDescending(l => l.Timestamp).FirstOrDefault();
+
+    /// <summary>
+    /// How long is left before the goal interval elapses, floored at zero.
+    ///
+    /// Returns the full interval when nothing has been logged yet, so a fresh
+    /// tracker reads as "the whole goal remaining" rather than as already
+    /// overdue. Null when there is no goal set.
+    /// </summary>
+    public static TimeSpan? GoalRemaining(
+        IEnumerable<TrackerLog> logs, int goalMinutes, DateTimeOffset now)
+    {
+        if (goalMinutes <= 0) return null;
+
+        var goal = TimeSpan.FromMinutes(goalMinutes);
+        var since = SinceLast(logs, now);
+        if (since is null) return goal;
+
+        var remaining = goal - since.Value;
+        return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+    }
+
+    /// <summary>True once the goal interval has fully elapsed.</summary>
+    public static bool GoalReached(IEnumerable<TrackerLog> logs, int goalMinutes, DateTimeOffset now) =>
+        GoalRemaining(logs, goalMinutes, now) == TimeSpan.Zero;
+
+    /// <summary>
+    /// Entries per hour of the day, as 24 buckets indexed 0–23, over
+    /// <paramref name="window"/>.
+    /// </summary>
+    public static int[] HourlyDistribution(
+        IEnumerable<TrackerLog> logs, StatWindow window, DateTimeOffset now)
+    {
+        var hours = new int[24];
+        foreach (var log in InWindow(logs, window, now))
+            hours[log.Timestamp.Hour]++;
+        return hours;
+    }
+
+    /// <summary>Entries per hour of the day, counting only one weekday.</summary>
+    public static int[] HourlyDistributionFor(IEnumerable<TrackerLog> logs, DayOfWeek weekday)
+    {
+        var hours = new int[24];
+        foreach (var log in logs.Where(l => l.Timestamp.DayOfWeek == weekday))
+            hours[log.Timestamp.Hour]++;
+        return hours;
+    }
+
+    /// <summary>
+    /// Average entries on a given weekday, or null when nothing has been logged.
+    ///
+    /// The denominator is how many times that weekday has come round since the
+    /// first entry — including the ones with nothing logged, for the same reason
+    /// <see cref="AveragePerDay"/> counts quiet days.
+    /// </summary>
+    public static double? AverageFor(IEnumerable<TrackerLog> logs, DayOfWeek weekday, DateTimeOffset now)
+    {
+        var all = logs as IReadOnlyCollection<TrackerLog> ?? logs.ToList();
+        if (all.Count == 0) return null;
+
+        var occurrences = WeekdayOccurrences(all.Min(l => l.Timestamp).Date, now.Date, weekday);
+        if (occurrences == 0) return null;
+
+        return all.Count(l => l.Timestamp.DayOfWeek == weekday) / (double)occurrences;
+    }
+
+    /// <summary>
+    /// How many times <paramref name="weekday"/> falls in the inclusive date
+    /// range. Counted arithmetically rather than by walking the range, which
+    /// would be thousands of iterations per repaint after a few years of use.
+    /// </summary>
+    private static int WeekdayOccurrences(DateTime from, DateTime to, DayOfWeek weekday)
+    {
+        if (to < from) return 0;
+
+        var totalDays = (to - from).Days + 1;
+        var whole = totalDays / 7;
+        var remainder = totalDays % 7;
+
+        // The leftover days run forward from `from`, so the weekday falls in
+        // them only if it is within `remainder` steps of the start.
+        var offset = ((int)weekday - (int)from.DayOfWeek + 7) % 7;
+        return whole + (offset < remainder ? 1 : 0);
+    }
+
+    /// <summary>
+    /// The shortest a bar representing at least one entry may be drawn.
+    ///
+    /// Scaled purely by proportion, a single entry beside an hour holding a
+    /// hundred comes out well under a pixel and disappears — so the graph would
+    /// show nothing at exactly the hours the user logs least, which is
+    /// information they are looking for.
+    /// </summary>
+    private const double MinimumVisibleBar = 3.0;
+
+    /// <summary>
+    /// Turns 24 hourly counts into bars scaled to <paramref name="maxHeight"/>,
+    /// tallest hour full height.
+    /// </summary>
+    /// <param name="labelEvery">
+    /// Label only every Nth hour, leaving the rest blank. This thins out the
+    /// axis on a crowded graph; it does *not* make the graph narrower, because
+    /// the columns are laid out uniformly and every one of them takes the width
+    /// of the widest — see <paramref name="compactLabels"/> for that.
+    /// </param>
+    public static IReadOnlyList<HourBar> ToBars(int[] hourly, double maxHeight, int labelEvery = 1)
+    {
+        var peak = hourly.Length == 0 ? 0 : hourly.Max();
+        var step = Math.Max(1, labelEvery);
+
+        var bars = new List<HourBar>(hourly.Length);
+        for (var hour = 0; hour < hourly.Length; hour++)
+        {
+            var count = hourly[hour];
+
+            // An empty graph has no peak to scale against; every bar is zero
+            // rather than a division by zero.
+            var height = count == 0 || peak == 0
+                ? 0
+                : Math.Max(MinimumVisibleBar, count / (double)peak * maxHeight);
+
+            var label = hour % step == 0 ? FormatHour(hour) : "";
+            bars.Add(new HourBar(hour, count, height, label, maxHeight));
+        }
+        return bars;
+    }
+
+    /// <summary>An hour of the day as a short 12-hour label.</summary>
+    public static string FormatHour(int hour)
+    {
+        var twelve = hour % 12 == 0 ? 12 : hour % 12;
+        return $"{twelve}{(hour < 12 ? "am" : "pm")}";
+    }
+
+    /// <summary>
+    /// Entry counts per calendar day, for the month grid. Days with no entries
+    /// are absent rather than zero — the caller is drawing a fixed grid and
+    /// already knows which dates it needs.
+    /// </summary>
+    public static Dictionary<DateOnly, int> DailyCounts(IEnumerable<TrackerLog> logs)
+    {
+        var counts = new Dictionary<DateOnly, int>();
+        foreach (var log in logs)
+        {
+            var day = DateOnly.FromDateTime(log.Timestamp.Date);
+            counts[day] = counts.GetValueOrDefault(day) + 1;
+        }
+        return counts;
+    }
+
+    /// <summary>
+    /// Builds one month's grid: leading blanks to line the first day up under
+    /// its weekday, then every day of the month with its entry count.
+    /// </summary>
+    /// <param name="firstDayOfWeek">
+    /// Which column the week starts in. Taken from the caller rather than
+    /// assumed to be Sunday, since that is a regional convention.
+    /// </param>
+    public static IReadOnlyList<CalendarDay> Month(
+        IEnumerable<TrackerLog> logs, int year, int month,
+        DateTimeOffset now, DayOfWeek firstDayOfWeek = DayOfWeek.Sunday)
+    {
+        var counts = DailyCounts(logs);
+        var today = DateOnly.FromDateTime(now.Date);
+
+        var first = new DateOnly(year, month, 1);
+        var blanks = ((int)first.DayOfWeek - (int)firstDayOfWeek + 7) % 7;
+
+        var cells = new List<CalendarDay>(blanks + 31);
+        for (var i = 0; i < blanks; i++)
+            cells.Add(new CalendarDay(null, 0, false));
+
+        foreach (var day in Enumerable.Range(1, DateTime.DaysInMonth(year, month)))
+        {
+            var date = new DateOnly(year, month, day);
+            cells.Add(new CalendarDay(date, counts.GetValueOrDefault(date), date == today));
+        }
+
+        return cells;
+    }
+
+    /// <summary>Every entry logged on one calendar day, oldest first.</summary>
+    public static IEnumerable<TrackerLog> OnDay(IEnumerable<TrackerLog> logs, DateOnly day) =>
+        logs.Where(l => DateOnly.FromDateTime(l.Timestamp.Date) == day)
+            .OrderBy(l => l.Timestamp);
+
+    /// <summary>
+    /// Gaps between consecutive entries, oldest first, for the "since previous"
+    /// column. The first entry has no predecessor and so has no gap.
+    /// </summary>
+    public static IEnumerable<(TrackerLog Log, TimeSpan? SincePrevious)> WithGaps(
+        IEnumerable<TrackerLog> logs)
+    {
+        TrackerLog? previous = null;
+        foreach (var log in logs.OrderBy(l => l.Timestamp))
+        {
+            yield return (log, previous is null ? null : log.Timestamp - previous.Timestamp);
+            previous = log;
+        }
+    }
+}

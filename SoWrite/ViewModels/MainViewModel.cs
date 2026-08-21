@@ -1,7 +1,9 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using SoWrite.Models;
 using SoWrite.Services;
 using SoWrite.ViewModels.Dialogs;
@@ -104,6 +106,155 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         folder.IdleTimeout = _settings.IdleTimeout;
         Current = folder;
     }
+
+    // ---- Modes ----------------------------------------------------------
+
+    /// <summary>Which of the application's modes is on screen.</summary>
+    [ObservableProperty] private AppMode _mode = AppMode.Notes;
+
+    public bool IsNotesMode => Mode == AppMode.Notes;
+    public bool IsTrackerMode => Mode == AppMode.Tracker;
+
+    partial void OnModeChanged(AppMode value)
+    {
+        OnPropertyChanged(nameof(IsNotesMode));
+        OnPropertyChanged(nameof(IsTrackerMode));
+    }
+
+    [RelayCommand]
+    private Task ShowNotes() => SwitchToAsync(AppMode.Notes);
+
+    [RelayCommand]
+    private Task ShowTracker() => SwitchToAsync(AppMode.Tracker);
+
+    /// <summary>
+    /// Moves to another mode, leaving the current one cleanly first.
+    ///
+    /// <see cref="Mode"/> is only updated once the new mode is actually
+    /// showing: opening the tracker can be cancelled at its unlock prompt, and
+    /// a mode marked active while a different screen is displayed would leave
+    /// the switcher lying about where you are.
+    /// </summary>
+    private async Task SwitchToAsync(AppMode target)
+    {
+        if (Mode == target) return;
+
+        LeaveCurrentMode();
+
+        if (target == AppMode.Tracker && !await OpenTrackerAsync())
+        {
+            // Cancelled or failed. LeaveCurrentMode has already returned the
+            // notes side to its folder list, which is where we stay.
+            Mode = AppMode.Notes;
+            return;
+        }
+
+        if (target == AppMode.Notes) ShowStartup();
+
+        Mode = target;
+    }
+
+    /// <summary>
+    /// Shuts down whatever the current mode has open — saving, locking and
+    /// stopping timers — so nothing is left running behind the new screen.
+    /// </summary>
+    private void LeaveCurrentMode()
+    {
+        // Saves, re-locks every protected item, and disposes the folder key.
+        OpenFolder?.CloseFolder();
+
+        // Saves and stops both of the tracker's timers. Without this the day
+        // timer would outlive the screen for the life of the process.
+        (Current as TrackerViewModel)?.Dispose();
+    }
+
+    /// <summary>
+    /// Opens the tracker, reporting failure on the screen that is still
+    /// standing rather than swapping to a broken one.
+    ///
+    /// The tracker lives beside the vaults but deliberately not among them: it
+    /// is a different kind of thing from a folder of documents, and a card in
+    /// the folder list that opened an entirely different screen would read as a
+    /// bug.
+    /// </summary>
+    private async Task<bool> OpenTrackerAsync()
+    {
+        try
+        {
+            var tracker = await TrackerViewModel.OpenAsync(OpenTrackerStore(_paths), this);
+            if (tracker is null) return false;
+
+            // Its own Close button returns to the notes side, so the switcher
+            // and the screen agree about which mode is active.
+            tracker.CloseRequested += () =>
+            {
+                Mode = AppMode.Notes;
+                ShowStartup();
+            };
+
+            Current = tracker;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            if (Current is StartupViewModel startup)
+                startup.StatusMessage = $"Could not open the tracker: {ex.Message}";
+            else
+                ShowStartup();
+
+            return false;
+        }
+    }
+
+    /// <summary>Mirrors <see cref="OpenStore"/> — see the note there about creation.</summary>
+    private static TrackerStore OpenTrackerStore(AppPaths paths) =>
+        new(paths.DataDirectory, createIfMissing: !paths.DataDirectoryIsConfigured);
+
+    /// <summary>
+    /// Records an entry from outside the UI — the tray menu.
+    ///
+    /// Routed through the open tracker when there is one, so what is on screen
+    /// and what is on disk cannot disagree. With no tracker open it goes
+    /// straight to the file, which is the case the tray exists for.
+    /// </summary>
+    public TrackerQuickLog.Result QuickLog()
+    {
+        if (Current is TrackerViewModel tracker)
+        {
+            tracker.Log();
+            var name = tracker.ActiveItem.Name;
+            return new TrackerQuickLog.Result(true, $"Logged {name}.", name);
+        }
+
+        return TrackerQuickLog.Append(OpenTrackerStore(_paths), DateTimeOffset.Now);
+    }
+
+    /// <summary>The active item's name, for labelling the tray menu.</summary>
+    public string? QuickLogItemName() => QuickLogStatus().ItemName;
+
+    /// <summary>
+    /// What the tray menu's log entry should say: which item, and how long is
+    /// left on its goal.
+    ///
+    /// Answered from the open tracker when there is one, so the tray can label
+    /// itself once a minute without reopening the file each time.
+    /// </summary>
+    public TrackerQuickLog.Status QuickLogStatus() =>
+        Current is TrackerViewModel tracker
+            ? new TrackerQuickLog.Status(tracker.ActiveItem.Name, tracker.GoalRemaining)
+            : TrackerQuickLog.Read(OpenTrackerStore(_paths), DateTimeOffset.Now);
+
+    /// <summary>Brings the tracker up, for the tray menu.</summary>
+    public Task ShowTrackerFromTrayAsync() => SwitchToAsync(AppMode.Tracker);
+
+    /// <summary>
+    /// Brings the notes side up, for the tray menu.
+    ///
+    /// The counterpart to <see cref="ShowTrackerFromTrayAsync"/>: the tray
+    /// offered a way into one mode and not the other, which made the tracker
+    /// look like the only thing the icon was for.
+    /// </summary>
+    public Task ShowNotesFromTrayAsync() => SwitchToAsync(AppMode.Notes);
 
     /// <summary>Opens settings, then applies and persists the result.</summary>
     public async Task ShowSettingsAsync()

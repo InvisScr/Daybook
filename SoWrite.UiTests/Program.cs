@@ -246,7 +246,27 @@ Capture(main, "startup-empty");
 // Every assertion below is a sampled pixel, because a background brush that is
 // built perfectly and never bound to anything is invisible from the view model.
 {
-    const int Left = 60, Right = 1040, Top = 30, Bottom = 660, MidY = 400;
+    // Derived from where the startup screen actually sits rather than from the
+    // window's own corners. The mode switcher takes a fixed strip down the left,
+    // so window-absolute probes would sample the rail instead of the background
+    // — which is exactly what happened when the rail was added, and three of
+    // these checks failed for a reason that had nothing to do with gradients.
+    var screen = main.GetVisualDescendants().OfType<SoWrite.Views.StartupView>().First();
+    var screenOrigin = screen.TranslatePoint(new Point(0, 0), main) ?? new Point(0, 0);
+    var screenX = (int)screenOrigin.X;
+    var screenW = (int)screen.Bounds.Width;
+    var screenH = (int)screen.Bounds.Height;
+
+    int Left = screenX + 60, Right = screenX + screenW - 60;
+    const int Top = 30;
+    int Bottom = screenH - 40, MidY = screenH / 2 - 50;
+
+    // Where a centred background image is drawn: the middle of the screen, not
+    // the middle of the window. Probed 20px left of dead centre, because the
+    // test image is a two-colour split and its exact midpoint is the seam
+    // between them — sampling there reads the average of both and matches
+    // neither.
+    int CentreX = screenX + screenW / 2 - 20, CentreY = screenH / 2;
 
     var dark = ThemeManager.Default;
 
@@ -360,12 +380,12 @@ Capture(main, "startup-empty");
         Show(Sample(main, Right, Bottom)));
     Capture(main, "startup-image-tiled");
 
-    // Centred: drawn once at 64x64 in the middle, so it covers 518..582 and
-    // nothing else. The far corner falling back to the page colour is what
-    // separates this from both of the above.
+    // Centred: drawn once at 64x64 in the middle of the screen and nowhere
+    // else. The far corner falling back to the page colour is what separates
+    // this from both of the above.
     ThemeManager.ApplyPalette(Img(BackgroundImageFit.Center, imagePath));
     Check("centred image is drawn at the centre",
-        Near(Sample(main, 530, 350), "#FFAA00"), Show(Sample(main, 530, 350)));
+        Near(Sample(main, CentreX, CentreY), "#FFAA00"), Show(Sample(main, CentreX, CentreY)));
     Check("centred image is not scaled up",
         Near(Sample(main, Right, Bottom), dark.Background),
         Show(Sample(main, Right, Bottom)));
@@ -2750,6 +2770,776 @@ if (entry is not null)
         (awayVm.Current as StartupViewModel)?.Folders.Any(f => f.Entry.Title == "On the drive") == true);
 
     awayWindow.Close();
+}
+
+// ---- Tracker mode ----
+{
+    var trackerHome = Path.Combine(dataHome, "tracker-mode");
+    Directory.CreateDirectory(trackerHome);
+
+    var trackerPaths = AppPaths.Resolve(trackerHome).WithSettingsFile(
+        Path.Combine(trackerHome, "settings.json"));
+
+    var trackerVm = new MainViewModel(new SettingsService(trackerPaths.SettingsFile), trackerPaths);
+    var trackerWindow = new SoWrite.Views.MainWindow { DataContext = trackerVm };
+    trackerWindow.Show();
+    Pump();
+
+    var trackerStartup = trackerVm.Current as StartupViewModel;
+    Check("tracker test starts on the folder list", trackerStartup is not null);
+
+    // Reached from the startup screen rather than from the folder list — a
+    // tracker is not a folder, and a card among the folders that opened a
+    // different screen would read as a bug.
+    Check("the folder list does not list the tracker as a folder",
+        trackerStartup!.Folders.All(f => !f.Title.Contains("Tracker", StringComparison.OrdinalIgnoreCase)));
+
+    var railTracker = trackerWindow.GetVisualDescendants().OfType<Button>()
+        .FirstOrDefault(b => b.Name == "TrackerMode");
+    var railNotes = trackerWindow.GetVisualDescendants().OfType<Button>()
+        .FirstOrDefault(b => b.Name == "NotesMode");
+    Check("the shell offers a mode switcher", railTracker is not null && railNotes is not null);
+
+    Check("notes is the mode on launch",
+        trackerVm.Mode == AppMode.Notes && trackerVm.IsNotesMode && !trackerVm.IsTrackerMode);
+    Check("and the notes button is the active one", railNotes!.Classes.Contains("active"));
+    Check("while the tracker button is not", !railTracker!.Classes.Contains("active"));
+
+    // Switched through the rail's own command, not by calling the shell.
+    railTracker.Command!.Execute(null);
+    PumpUntil(() => trackerVm.Current is TrackerViewModel, "the tracker opens");
+
+    Check("switching moves the mode", trackerVm.Mode == AppMode.Tracker);
+    Check("and the switcher follows", railTracker.Classes.Contains("active")
+        && !railNotes.Classes.Contains("active"));
+
+    var tracker = trackerVm.Current as TrackerViewModel;
+    Check("the tracker is showing", tracker is not null);
+    if (tracker is null) throw new InvalidOperationException("tracker never opened");
+
+    // Asked of the paths actually in use rather than of a path rebuilt here:
+    // the vault directory comes from XDG_DATA_HOME, which the harness redirects
+    // globally, so a locally reassembled path would be checking the wrong tree.
+    var trackerDir = trackerVm.Paths.DataDirectory;
+    Check("a first run creates a tracker file",
+        File.Exists(Path.Combine(trackerDir, TrackerStore.DefaultFileName)),
+        trackerDir);
+
+    Capture(trackerWindow, "tracker-empty");
+
+    // The view is on screen, so the per-second readout must be live.
+    Check("the tick runs while the tracker is on screen", tracker.IsTicking);
+
+    Check("an empty tracker shows no entries today", !tracker.HasEntriesToday);
+    Check("and nothing to count", tracker.CountValue == 0);
+    Check("and the whole goal remaining", tracker.GoalRemainingText == "1h 0m 0s",
+        tracker.GoalRemainingText);
+
+    // ---- Logging, through the real button ----
+    var logButton = trackerWindow.GetVisualDescendants().OfType<Button>()
+        .FirstOrDefault(b => b.Content as string == tracker.LogButtonText);
+    Check("the log button is labelled with the item", logButton is not null,
+        tracker.LogButtonText);
+
+    logButton!.Command?.Execute(logButton.CommandParameter);
+    Pump();
+
+    Check("logging records an entry", tracker.CountValue == 1);
+    Check("and it appears in today's log", tracker.TodayLog.Count == 1);
+    Check("the first entry has no preceding gap", tracker.TodayLog[0].SincePrevious is null);
+    Check("the goal countdown restarts from the entry",
+        tracker.GoalRemainingText.StartsWith("59m", StringComparison.Ordinal),
+        tracker.GoalRemainingText);
+
+    Capture(trackerWindow, "tracker-logged");
+
+    tracker.LogCommand.Execute(null);
+    Pump();
+    Check("a second entry is recorded", tracker.CountValue == 2);
+    Check("and the second row carries a gap", tracker.TodayLog[1].SincePrevious is not null);
+
+    // ---- Remarks are addressed by id, not by timestamp ----
+    var firstRow = tracker.TodayLog[0];
+    var otherEntry = tracker.TodayLog[1];
+    firstRow.Remark = "first one";
+    firstRow.CommitRemark();
+    Pump();
+
+    Check("a remark is written to the entry it was typed on",
+        firstRow.Log.Remark == "first one");
+    Check("and not to the other entry logged the same second",
+        otherEntry.Log.Remark is null);
+
+    // ---- Remarks run to more than one line ----
+    {
+        var remarkBox = trackerWindow.GetVisualDescendants().OfType<TextBox>()
+            .FirstOrDefault(t => t.Name == "RemarkBox");
+
+        Check("the remark field is found", remarkBox is not null);
+        Check("and takes a return rather than committing on it",
+            remarkBox!.AcceptsReturn && remarkBox.TextWrapping == TextWrapping.Wrap);
+
+        firstRow.Remark = "line one\nline two";
+        firstRow.CommitRemark();
+        Pump();
+
+        Check("a multi-line remark is kept whole",
+            firstRow.Log.Remark == "line one\nline two", firstRow.Log.Remark);
+
+        var multiStore = new TrackerStore(trackerVm.Paths.DataDirectory);
+        var multiline = multiStore.OpenUnprotected(multiStore.ReadFile(multiStore.DefaultPath));
+        Check("and reaches disk with its line break intact",
+            multiline.Logs.Any(l => l.Remark == "line one\nline two"));
+
+        // A newline is a field separator in CSV unless the field is quoted.
+        var csv = TrackerCsv.Write("Item", multiline.Logs);
+        Check("csv keeps a multi-line remark in one quoted field",
+            csv.Contains("\"line one\nline two\"", StringComparison.Ordinal), csv);
+
+        firstRow.Remark = "first one";
+        firstRow.CommitRemark();
+        Pump();
+    }
+
+    // ---- Undo removes exactly one entry ----
+    tracker.UndoLastCommand.Execute(null);
+    Pump();
+    Check("undo removes one entry", tracker.CountValue == 1);
+    Check("undo removes the most recent one, leaving the remark behind",
+        tracker.TodayLog.Count == 1 && tracker.TodayLog[0].Log.Remark == "first one");
+
+    // ---- Everything so far survives a reload from disk ----
+    var reloadStore = new TrackerStore(trackerDir);
+    var reloaded = reloadStore.OpenUnprotected(reloadStore.ReadFile(reloadStore.DefaultPath));
+    Check("the entry reached disk", reloaded.Logs.Count == 1);
+    Check("with its remark", reloaded.Logs[0].Remark == "first one");
+
+    // ---- Undo with nothing to undo says so rather than throwing ----
+    tracker.UndoLastCommand.Execute(null);
+    Pump();
+    tracker.UndoLastCommand.Execute(null);
+    Pump();
+    Check("undoing an empty tracker is reported, not crashed",
+        tracker.CountValue == 0 && tracker.StatusMessage == "Nothing to undo.");
+
+    // ---- Importing a Tracker Bro export replaces the history ----
+    tracker.LogCommand.Execute(null);
+    Pump();
+    Check("there is something to be replaced", tracker.CountValue == 1);
+
+    var export = """
+    {
+      "version": 2,
+      "activeItemId": "item-2",
+      "title": "Imported tracker",
+      "items": [
+        { "id": "default-item", "name": "Coffee", "goalMinutes": 45 },
+        { "id": "item-2", "name": "Tea", "goalMinutes": 90 }
+      ],
+      "logs": [
+        { "timestamp": 1767139200000, "itemId": "default-item", "remark": "old one" },
+        { "timestamp": 1767142800000, "newDay": true, "itemId": "default-item" },
+        { "timestamp": 1767146400000, "itemId": "item-2" },
+        { "itemId": "item-2" }
+      ]
+    }
+    """;
+
+    var (parsedImport, importReport) = TrackerImport.Parse(export);
+    tracker.ApplyImport(parsedImport, importReport);
+    Pump();
+
+    Check("import replaces the title", tracker.Title == "Imported tracker");
+    Check("import brings its items across", tracker.Items.Count == 2);
+    Check("import honours the exported active item",
+        tracker.ActiveItem.Name == "Tea", tracker.ActiveItem.Name);
+    Check("the log button follows the new active item",
+        tracker.LogButtonText == "Log Tea", tracker.LogButtonText);
+    Check("import loads the new item's goal", tracker.GoalHours == 1 && tracker.GoalMinutes == 30,
+        $"{tracker.GoalHours}h {tracker.GoalMinutes}m");
+
+    // The entry logged a moment ago is gone; only the imported history remains.
+    // Checked against the total across every item, not the active item's count:
+    // the imported entries are all from December, so a per-item "today" count
+    // would read zero whether the replace happened or not.
+    Check("import replaced the previous history rather than merging",
+        !tracker.HasEntriesToday);
+
+    // Two of the four records survive: one is a day marker, one has no
+    // timestamp at all.
+    Check("import reports what arrived",
+        tracker.StatusMessage is not null
+        && tracker.StatusMessage.Contains("2 entries", StringComparison.Ordinal)
+        && tracker.StatusMessage.Contains("2 items", StringComparison.Ordinal),
+        tracker.StatusMessage);
+    Check("and says what it skipped",
+        tracker.StatusMessage!.Contains("1 day marker", StringComparison.Ordinal)
+        && tracker.StatusMessage.Contains("1 unreadable record", StringComparison.Ordinal),
+        tracker.StatusMessage);
+
+    // The whole point of the migration: it has to be on disk, not just on screen.
+    var afterImport = reloadStore.OpenUnprotected(reloadStore.ReadFile(reloadStore.DefaultPath));
+    Check("the import reached disk", afterImport.Logs.Count == 2, afterImport.Logs.Count.ToString());
+    Check("and the replaced entry is gone from disk",
+        afterImport.Logs.All(l => l.Timestamp.Date != DateTimeOffset.Now.Date));
+    Check("with its items", afterImport.Items.Count == 2);
+    Check("and its title", afterImport.Title == "Imported tracker");
+
+    // Switching to the other imported item shows that item's own history.
+    tracker.ActiveItem = tracker.Items.First(i => i.Name == "Coffee");
+    Pump();
+    Check("switching items shows only that item's entries",
+        tracker.CountValue == 0, tracker.CountValue.ToString());
+    Check("and its own goal", tracker.GoalMinutes == 45,
+        $"{tracker.GoalHours}h {tracker.GoalMinutes}m");
+    Check("all-time count is per item",
+        TrackerStats.Count(afterImport.LogsFor(tracker.ActiveItem.Id), StatWindow.AllTime,
+            DateTimeOffset.Now) == 1);
+
+    Capture(trackerWindow, "tracker-imported");
+
+    // ---- Graphs and the month grid ----
+    Check("the hour graph has a bar per hour", tracker.AllTimeBars.Count == 24);
+    Check("both weekday graphs are built",
+        tracker.TodayWeekdayBars.Count == 24 && tracker.NextWeekdayBars.Count == 24);
+    Check("the weekday headers name their days and averages",
+        tracker.TodayWeekdayHeader.Contains("day", StringComparison.OrdinalIgnoreCase)
+        && tracker.NextWeekdayHeader.Contains(":", StringComparison.Ordinal),
+        $"{tracker.TodayWeekdayHeader} | {tracker.NextWeekdayHeader}");
+
+    Check("the month grid starts on this month",
+        tracker.MonthHeader == DateTimeOffset.Now.ToString("MMMM yyyy"), tracker.MonthHeader);
+    Check("the grid has seven weekday headings", tracker.WeekdayHeadings.Count == 7);
+    Check("the grid covers the whole month",
+        tracker.MonthDays.Count(d => !d.IsBlank) == DateTime.DaysInMonth(
+            DateTime.Now.Year, DateTime.Now.Month));
+    Check("today is marked in the grid", tracker.MonthDays.Count(d => d.IsToday) == 1);
+
+    // Navigating months must not lose or duplicate the grid.
+    var thisMonth = tracker.MonthHeader;
+    tracker.PreviousMonthCommand.Execute(null);
+    Pump();
+    Check("stepping back changes the month", tracker.MonthHeader != thisMonth, tracker.MonthHeader);
+    Check("and still renders a full grid", tracker.MonthDays.Count(d => !d.IsBlank) >= 28);
+
+    tracker.NextMonthCommand.Execute(null);
+    Pump();
+    Check("stepping forward returns", tracker.MonthHeader == thisMonth, tracker.MonthHeader);
+
+    // Collapse state is a preference and has to survive a reload.
+    var wasCollapsed = tracker.IsDistributionCollapsed;
+    tracker.ToggleDistributionCommand.Execute(null);
+    Pump();
+    Check("toggling collapses the distribution", tracker.IsDistributionCollapsed != wasCollapsed);
+
+    var uiSaved = reloadStore.OpenUnprotected(reloadStore.ReadFile(reloadStore.DefaultPath));
+    Check("and the collapse state reached disk",
+        uiSaved.Ui.DistributionCollapsed == tracker.IsDistributionCollapsed);
+
+    Capture(trackerWindow, "tracker-graphs");
+
+    // ---- The day-detail dialog ----
+    {
+        // Put two entries on a known day of the shown month so there is
+        // something for the dialog to list.
+        tracker.LogCommand.Execute(null);
+        tracker.LogCommand.Execute(null);
+        Pump();
+
+        var today = tracker.MonthDays.FirstOrDefault(d => d.IsToday);
+        Check("today's cell now carries a count", today is { Count: 2 }, today?.Count.ToString());
+
+        var dayTask = tracker.ShowDayCommand.ExecuteAsync(today);
+        PumpUntil(() => trackerVm.Dialog is not null, "the day dialog opens");
+
+        var dayDialog = trackerVm.Dialog as ConfirmViewModel;
+        Check("the day dialog is titled with the date",
+            dayDialog?.Title?.Contains(DateTime.Now.Day.ToString()) == true, dayDialog?.Title);
+        Check("and lists both entries",
+            dayDialog!.Message.Split('\n').Length == 2, dayDialog.Message);
+
+        // Nothing is being proposed, so there must be nothing to decline.
+        Check("a read-only day dialog offers no Cancel", !dayDialog.CanCancel);
+        Check("and no Cancel button is rendered",
+            !trackerWindow.GetVisualDescendants().OfType<Button>()
+                .Any(b => b.Content as string == "Cancel" && b.IsVisible));
+
+        Capture(trackerWindow, "tracker-day-detail");
+
+        dayDialog.ConfirmCommand.Execute(null);
+        Finish(dayTask, "the day dialog closes");
+        Check("closing the day dialog returns to the tracker", trackerVm.Dialog is null);
+
+        // A day with nothing on it says so rather than opening an empty list.
+        var quiet = tracker.MonthDays.FirstOrDefault(d => !d.IsBlank && d.Count == 0);
+        var quietTask = tracker.ShowDayCommand.ExecuteAsync(quiet);
+        PumpUntil(() => trackerVm.Dialog is not null, "the quiet day dialog opens");
+        Check("a day with nothing logged says so",
+            (trackerVm.Dialog as ConfirmViewModel)?.Message == "Nothing logged on this day.",
+            (trackerVm.Dialog as ConfirmViewModel)?.Message);
+        (trackerVm.Dialog as ConfirmViewModel)!.ConfirmCommand.Execute(null);
+        Finish(quietTask, "the quiet day dialog closes");
+
+        // A padding cell is not a day and must not open anything at all.
+        var blank = tracker.MonthDays.First(d => d.IsBlank);
+        var blankTask = tracker.ShowDayCommand.ExecuteAsync(blank);
+        Pump();
+        Check("a padding cell opens no dialog", trackerVm.Dialog is null);
+        Finish(blankTask, "the blank day command completes");
+
+        // Put the tracker back to empty for the checks that follow.
+        tracker.UndoLastCommand.Execute(null);
+        tracker.UndoLastCommand.Execute(null);
+        Pump();
+    }
+
+    // ---- Clearing a goal box, which is how you start retyping one ----
+    {
+        var goalBoxes = trackerWindow.GetVisualDescendants().OfType<NumericUpDown>().ToList();
+        Check("both goal fields are present", goalBoxes.Count == 2);
+
+        tracker.GoalHours = 2;
+        tracker.GoalMinutes = 15;
+        Pump();
+        Check("the goal reads back from the fields",
+            tracker.ActiveItem.GoalMinutes == 135, tracker.ActiveItem.GoalMinutes.ToString());
+
+        // Driven through the control, not the view model. Emptying the box sets
+        // NumericUpDown.Value to null, and the failure is in *converting* that
+        // null across the binding — assigning the view-model property directly
+        // never touches the binding and so cannot reproduce it at all.
+        var hoursBox = goalBoxes[0];
+        var minutesBox = goalBoxes[1];
+
+        hoursBox.Value = null;
+        Pump();
+
+        // The real signal, not a guessed style class: a failed binding conversion
+        // surfaces through DataValidationErrors, which is what draws the message
+        // under the field.
+        Check("clearing the hours field does not raise a binding error",
+            goalBoxes.All(b => !DataValidationErrors.GetHasErrors(b)));
+        Check("and an empty field counts as zero",
+            tracker.ActiveItem.GoalMinutes == 15, tracker.ActiveItem.GoalMinutes.ToString());
+        Check("while the box itself stays empty to type into",
+            hoursBox.Value is null && tracker.GoalHours is null);
+
+        minutesBox.Value = null;
+        Pump();
+        Check("clearing both raises no error either",
+            !DataValidationErrors.GetHasErrors(minutesBox));
+        Check("clearing both leaves no goal at all", tracker.ActiveItem.GoalMinutes == 0);
+
+        // Leaving the field settles it, so it does not sit blank afterwards.
+        tracker.CommitGoal();
+        Pump();
+        Check("leaving an empty field settles it to zero",
+            tracker.GoalHours == 0 && tracker.GoalMinutes == 0,
+            $"{tracker.GoalHours} / {tracker.GoalMinutes}");
+        Check("and the boxes show the zero too",
+            hoursBox.Value == 0 && minutesBox.Value == 0);
+
+        // Whole numbers only. A fractional hour was accepted, displayed, and
+        // then quietly used as its truncated self — 2.5 meant two hours, which
+        // is not what the field appeared to say.
+        hoursBox.Value = 2.5m;
+        Pump();
+        Check("a fractional hour is corrected rather than silently truncated",
+            hoursBox.Value == 2 && tracker.GoalHours == 2, hoursBox.Value?.ToString());
+
+        minutesBox.Value = 45.9m;
+        Pump();
+        Check("and so is a fractional minute",
+            minutesBox.Value == 45, minutesBox.Value?.ToString());
+        Check("the stored goal follows the corrected fields",
+            tracker.ActiveItem.GoalMinutes == 165, tracker.ActiveItem.GoalMinutes.ToString());
+
+        Check("the fields are rendered without a decimal place",
+            hoursBox.FormatString == "0" && minutesBox.FormatString == "0");
+        Check("and the wheel steps by a whole unit",
+            hoursBox.Increment == 1 && minutesBox.Increment == 1);
+
+        hoursBox.Value = 1;
+        minutesBox.Value = 30;
+        Pump();
+        Check("and the goal can be set again afterwards",
+            tracker.ActiveItem.GoalMinutes == 90);
+    }
+
+    // ---- The goal-reached pulse ----
+    {
+        Border? Ring(string name) => trackerWindow.GetVisualDescendants().OfType<Border>()
+            .FirstOrDefault(b => b.Name == name);
+
+        // A goal that has not elapsed yet: nothing should be pulsing.
+        tracker.LogCommand.Execute(null);
+        tracker.GoalHours = 2;
+        tracker.GoalMinutes = 0;
+        Pump();
+
+        Check("a goal still running is not marked reached", !tracker.IsGoalReached);
+        Check("and neither ring is shown",
+            Ring("GoalPulse")?.IsVisible == false && Ring("GoalHalo")?.IsVisible == false);
+
+        // Undoing that entry leaves the imported one from last December as the
+        // most recent, so the two-hour goal is long past. Reached by moving the
+        // history rather than by waiting — a goal short enough to elapse inside
+        // a test run would have to be under a second.
+        tracker.UndoLastCommand.Execute(null);
+        Pump();
+
+        Check("an elapsed goal is marked reached", tracker.IsGoalReached);
+        Check("and both rings appear",
+            Ring("GoalPulse")?.IsVisible == true && Ring("GoalHalo")?.IsVisible == true);
+        Check("the rings do not intercept clicks meant for the card",
+            Ring("GoalPulse")?.IsHitTestVisible == false
+            && Ring("GoalHalo")?.IsHitTestVisible == false);
+
+        Capture(trackerWindow, "tracker-goal-reached");
+
+        // A still frame cannot tell a running animation from a declared one, so
+        // the ring is sampled twice a little apart. If the pulse were not
+        // actually animating, both samples would be identical.
+        var pulse = Ring("GoalPulse");
+        var at = pulse?.TranslatePoint(new Point(1, pulse.Bounds.Height / 2), trackerWindow);
+
+        Check("the pulse ring has a position to sample", at is not null);
+
+        if (at is { } probe)
+        {
+            var first = Sample(trackerWindow, (int)probe.X, (int)probe.Y);
+
+            // Two thirds of the way through a 1.4s alternating cycle, so the
+            // two readings land at clearly different points on the curve.
+            var settled = Environment.TickCount64 + 900;
+            while (Environment.TickCount64 < settled)
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(10);
+            }
+
+            var second = Sample(trackerWindow, (int)probe.X, (int)probe.Y);
+
+            Check("the goal ring is actually animating, not just styled",
+                first is not null && second is not null && !Near(second, Show(first), 2),
+                $"{Show(first)} then {Show(second)}");
+        }
+
+        // Logging restarts the interval, which must put the pulse away again.
+        tracker.LogCommand.Execute(null);
+        Pump();
+        Check("logging clears the reached state", !tracker.IsGoalReached);
+        Check("and the rings go away", Ring("GoalPulse")?.IsVisible == false);
+
+        // Back to just the imported entry, for the checks that follow.
+        tracker.UndoLastCommand.Execute(null);
+        Pump();
+    }
+
+    // ---- Renaming and deleting items ----
+    {
+        Check("two items came across from the import", tracker.Items.Count == 2);
+        Check("the selected item is the one to act on", tracker.ActiveItem.Name == "Coffee");
+
+        var renameTask = tracker.RenameItemCommand.ExecuteAsync(null);
+        PumpUntil(() => trackerVm.Dialog is TextPromptViewModel, "the rename prompt opens");
+
+        var renamePrompt = (TextPromptViewModel)trackerVm.Dialog!;
+        Check("the rename prompt starts from the current name", renamePrompt.Value == "Coffee",
+            renamePrompt.Value);
+
+        renamePrompt.Value = "Espresso";
+        renamePrompt.AcceptCommand.Execute(null);
+        Finish(renameTask, "the rename completes");
+
+        Check("the item is renamed", tracker.ActiveItem.Name == "Espresso");
+        Check("the log button follows the new name",
+            tracker.LogButtonText == "Log Espresso", tracker.LogButtonText);
+        Check("and the drop-down shows it",
+            tracker.Items.Any(i => i.Name == "Espresso"));
+
+        var renamedOnDisk = reloadStore.OpenUnprotected(reloadStore.ReadFile(reloadStore.DefaultPath));
+        Check("the rename reached disk", renamedOnDisk.Items.Any(i => i.Name == "Espresso"));
+
+        // Deleting takes the item's entries with it, so the count has to be
+        // named before anything is destroyed.
+        var doomedEntries = renamedOnDisk.LogsFor(tracker.ActiveItem.Id).Count();
+        Check("the item being deleted has history", doomedEntries == 1,
+            doomedEntries.ToString());
+
+        var deleteTask = tracker.DeleteItemCommand.ExecuteAsync(null);
+        PumpUntil(() => trackerVm.Dialog is ConfirmViewModel, "the delete confirmation opens");
+
+        var confirm = (ConfirmViewModel)trackerVm.Dialog!;
+        Check("the confirmation names the item", confirm.Title.Contains("Espresso"), confirm.Title);
+        Check("and how much history goes with it",
+            confirm.Message.Contains("1 entry", StringComparison.Ordinal), confirm.Message);
+        Check("and is styled as destructive", confirm.IsDestructive);
+
+        // Declining must change nothing at all.
+        confirm.CancelCommand.Execute(null);
+        Finish(deleteTask, "the declined delete completes");
+        Check("declining leaves the item alone", tracker.Items.Count == 2);
+
+        deleteTask = tracker.DeleteItemCommand.ExecuteAsync(null);
+        PumpUntil(() => trackerVm.Dialog is ConfirmViewModel, "the delete confirmation reopens");
+        ((ConfirmViewModel)trackerVm.Dialog!).ConfirmCommand.Execute(null);
+        Finish(deleteTask, "the delete completes");
+
+        Check("the item is gone", tracker.Items.Count == 1 && tracker.Items[0].Name == "Tea");
+        Check("and the selection moved to one that still exists",
+            tracker.ActiveItem.Name == "Tea");
+
+        var afterDelete = reloadStore.OpenUnprotected(reloadStore.ReadFile(reloadStore.DefaultPath));
+        Check("the delete reached disk", afterDelete.Items.Count == 1);
+        Check("and took its entries with it",
+            afterDelete.Logs.All(l => l.ItemId == afterDelete.Items[0].Id));
+
+        // The last item cannot go: a tracker with none has nothing to log
+        // against, and Normalize would invent one straight back.
+        var lastTask = tracker.DeleteItemCommand.ExecuteAsync(null);
+        Pump();
+        Check("the only item cannot be deleted", trackerVm.Dialog is null);
+        Check("and it says why rather than doing nothing",
+            tracker.StatusMessage?.Contains("only item", StringComparison.Ordinal) == true,
+            tracker.StatusMessage);
+        Finish(lastTask, "the refused delete completes");
+        Check("the item survives", tracker.Items.Count == 1);
+    }
+
+    // ---- Nothing overflows a narrow window ----
+    {
+        // Everything expanded at the smallest size the window can be, which is
+        // where the weekday pair used to run past the right edge.
+        tracker.IsDistributionCollapsed = false;
+        tracker.IsHistoricalCollapsed = false;
+        Pump();
+
+        // Narrow enough to force every horizontal scroller, but tall enough that
+        // the scrollbars are actually in frame — the point of the capture is
+        // where they sit relative to the card border.
+        trackerWindow.Width = 720;
+        trackerWindow.Height = 700;
+        Pump();
+        Capture(trackerWindow, "tracker-narrow");
+
+        // The invariant is that the *page* never scrolls sideways. Walking every
+        // descendant and comparing its right edge to the window does not say
+        // that: content inside a horizontal scroller is meant to be wider than
+        // its viewport, and is clipped — the first version of this check flagged
+        // nine control types and none of them were actually visible off-screen.
+        var content = trackerWindow.GetVisualDescendants().OfType<ScrollViewer>()
+            .FirstOrDefault(s => s.Name == "ContentScroll");
+
+        Check("the tracker page is found", content is not null);
+        Check("the page does not scroll horizontally at its narrowest",
+            content!.Extent.Width <= content.Viewport.Width + 1,
+            $"extent {content.Extent.Width:0} vs viewport {content.Viewport.Width:0}");
+
+        // The weekday pair is the one thing allowed to be wider than the window,
+        // and only because it scrolls inside its own card rather than pushing
+        // the page out.
+        var sideways = trackerWindow.GetVisualDescendants().OfType<ScrollViewer>()
+            .FirstOrDefault(s => s.Name != "ContentScroll"
+                                 && s.VerticalScrollBarVisibility == ScrollBarVisibility.Disabled);
+
+        Check("the weekday graphs scroll inside their own card", sideways is not null);
+
+        // Selected by name. Both graph cards scroll sideways with vertical
+        // scrolling disabled, so matching on that shape alone silently picked
+        // whichever came first in the tree and measured the wrong graph.
+        ScrollViewer Scroller(string name) => trackerWindow.GetVisualDescendants()
+            .OfType<ScrollViewer>().First(s => s.Name == name);
+
+        var weekdayCard = Scroller("WeekdayScroll");
+        var distributionCard = Scroller("DistributionScroll");
+
+        distributionCard.BringIntoView();
+        Pump();
+        Capture(trackerWindow, "tracker-distribution-narrow");
+
+        weekdayCard.BringIntoView();
+        Pump();
+        Capture(trackerWindow, "tracker-weekday-narrow");
+
+        Check("the weekday pair really does overflow at this width",
+            weekdayCard.Extent.Width > weekdayCard.Viewport.Width,
+            $"extent {weekdayCard.Extent.Width:0} vs viewport {weekdayCard.Viewport.Width:0}");
+
+        // The all-time graph has to scroll here too, or its 24 clock labels are
+        // squeezed into each other rather than made smaller.
+        Check("the all-time graph also scrolls rather than squeezing",
+            distributionCard.Extent.Width > distributionCard.Viewport.Width,
+            $"extent {distributionCard.Extent.Width:0} vs viewport {distributionCard.Viewport.Width:0}");
+
+        trackerWindow.Width = 1100;
+        trackerWindow.Height = 700;
+        Pump();
+
+        // Everything expanded at full size, from the top — the stat cards are
+        // what this one is for, and a leftover scroll position would frame the
+        // graphs instead.
+        content.ScrollToHome();
+        Pump();
+        Capture(trackerWindow, "tracker-expanded");
+
+        // The goal card holds two spinners and their units, and is the one card
+        // whose content has to fit a fixed width rather than being a single
+        // number. Its trailing "m" hung outside the border once.
+        var goalUnit = trackerWindow.GetVisualDescendants().OfType<TextBlock>()
+            .FirstOrDefault(t => t.Text == "m");
+        var goalCard = goalUnit?.GetVisualAncestors().OfType<Border>()
+            .FirstOrDefault(b => b.Classes.Contains("stat"));
+
+        Check("the goal card and its minutes unit are found",
+            goalUnit is not null && goalCard is not null);
+
+        if (goalUnit is not null && goalCard is not null)
+        {
+            var unitRight = goalUnit.TranslatePoint(new Point(goalUnit.Bounds.Width, 0), goalCard);
+            Check("the minutes unit sits inside the goal card",
+                unitRight is { } p && p.X <= goalCard.Bounds.Width,
+                $"unit ends at {unitRight?.X:0} of {goalCard.Bounds.Width:0}");
+        }
+
+        weekdayCard.BringIntoView();
+        Pump();
+        Capture(trackerWindow, "tracker-weekday");
+
+        // At the normal window size the pair must fit without scrolling. It did
+        // not at first: thinning the hour labels was assumed to make the graphs
+        // narrower, and with uniform columns — every one as wide as the widest
+        // label — it changed nothing at all.
+        Check("the weekday pair fits at the normal window width",
+            weekdayCard.Extent.Width <= weekdayCard.Viewport.Width + 1,
+            $"extent {weekdayCard.Extent.Width:0} vs viewport {weekdayCard.Viewport.Width:0}");
+
+        // Scrolled to the very bottom: the last card's own bottom edge has to be
+        // reachable. It was not, because the inset was padding on the scroller
+        // — which sits outside the scrollable extent — rather than a margin on
+        // the content inside it.
+        // Something logged today, so the grid actually shows a count rather
+        // than a month of empty cells.
+        tracker.LogCommand.Execute(null);
+        tracker.LogCommand.Execute(null);
+        tracker.LogCommand.Execute(null);
+        Pump();
+
+        content.ScrollToEnd();
+        Pump();
+        Check("the bottom of the page can be scrolled to",
+            content.Offset.Y >= content.Extent.Height - content.Viewport.Height - 1,
+            $"offset {content.Offset.Y:0} of {content.Extent.Height - content.Viewport.Height:0}");
+
+        Capture(trackerWindow, "tracker-bottom");
+    }
+
+    // ---- The tray's two "Show" entries ----
+    //
+    // A separate call path from the rail buttons, and the only way into either
+    // mode when the window is tucked away. The menu item itself needs a real
+    // tray to exist, but what it calls does not.
+    {
+        Check("the tracker is what is showing", trackerVm.Mode == AppMode.Tracker);
+
+        Finish(trackerVm.ShowNotesFromTrayAsync(), "the tray opens the notes side");
+        Check("the tray can reach the notes side",
+            trackerVm.Mode == AppMode.Notes && trackerVm.Current is StartupViewModel,
+            trackerVm.Current?.GetType().Name);
+
+        Finish(trackerVm.ShowTrackerFromTrayAsync(), "the tray reopens the tracker");
+        Check("and can reach the tracker again",
+            trackerVm.Mode == AppMode.Tracker && trackerVm.Current is TrackerViewModel,
+            trackerVm.Current?.GetType().Name);
+
+        // Asking for the mode already showing must not rebuild it — that would
+        // discard the open tracker and its timers on every menu click.
+        var showing = trackerVm.Current;
+        Finish(trackerVm.ShowTrackerFromTrayAsync(), "asking twice is harmless");
+        Check("asking for the mode already showing changes nothing",
+            ReferenceEquals(trackerVm.Current, showing));
+
+        // The tracker was rebuilt, so pick up the new instance for what follows.
+        tracker = (TrackerViewModel)trackerVm.Current!;
+    }
+
+    // ---- Leaving the tracker stops the per-second tick ----
+    tracker.CloseCommand.Execute(null);
+    PumpUntil(() => trackerVm.Current is StartupViewModel, "closing returns to the folder list");
+    Check("closing the tracker stops the tick", !tracker.IsTicking);
+
+    trackerWindow.Close();
+}
+
+// ---- Minimise goes to the tray; close still closes ----
+{
+    var trayWindow = new Window { Width = 500, Height = 400 };
+    trayWindow.Show();
+    Pump();
+
+    var placementSaves = 0;
+    var attached = TrayWindowBehaviour.Attach(trayWindow, () => placementSaves++);
+
+    Check("the window starts visible and normal",
+        trayWindow.IsVisible && trayWindow.WindowState == WindowState.Normal);
+
+    // The hide is posted rather than done inline — see TrayWindowBehaviour —
+    // so this waits for it instead of assuming it has already happened.
+    trayWindow.WindowState = WindowState.Minimized;
+    PumpUntil(() => !trayWindow.IsVisible, "minimising sends the window to the tray");
+
+    Check("minimising hides the window instead of leaving it in the task bar",
+        !trayWindow.IsVisible);
+
+    // Hidden while still flagged minimised, it would come back from the tray
+    // minimised again and the tray item would look like it did nothing.
+    Check("and it is left in a state it can be restored from",
+        trayWindow.WindowState == WindowState.Normal,
+        trayWindow.WindowState.ToString());
+
+    Check("the placement is captured on the way out", placementSaves == 1,
+        placementSaves.ToString());
+
+    TrayWindowBehaviour.Restore(trayWindow);
+    Pump();
+    Check("restoring from the tray brings the window back",
+        trayWindow.IsVisible && trayWindow.WindowState == WindowState.Normal);
+
+    // Minimising again must work a second time, not just once — the deferred
+    // hide carries a re-entrancy guard that has to be released properly.
+    trayWindow.WindowState = WindowState.Minimized;
+    PumpUntil(() => !trayWindow.IsVisible, "minimising works a second time");
+    Check("minimising works again after a restore", !trayWindow.IsVisible);
+    TrayWindowBehaviour.Restore(trayWindow);
+    Pump();
+
+    // Closing is not intercepted: the close button means close.
+    var closed = false;
+    trayWindow.Closed += (_, _) => closed = true;
+    trayWindow.Close();
+    Pump();
+
+    Check("closing the window actually closes it", closed);
+    Check("and it does not come back hidden", !trayWindow.IsVisible);
+
+    // Detaching stops the behaviour, so quitting cannot re-hide a window on
+    // its way out.
+    var detachWindow = new Window { Width = 400, Height = 300 };
+    detachWindow.Show();
+    Pump();
+
+    var detachAttached = TrayWindowBehaviour.Attach(detachWindow, () => { });
+    detachAttached.Dispose();
+
+    detachWindow.WindowState = WindowState.Minimized;
+    Pump();
+    Check("a detached window minimises normally again",
+        detachWindow.WindowState == WindowState.Minimized);
+    Check("and is not hidden by a handler that should be gone",
+        detachWindow.IsVisible);
+
+    detachWindow.Close();
+    attached.Dispose();
 }
 
 Directory.Delete(dataHome, true);

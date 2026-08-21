@@ -16,9 +16,66 @@
         <vm:MainViewModel />
     </Design.DataContext>
 
+    <Window.Styles>
+        <!-- A mode button. Flat and quiet until it is the one you are in. -->
+        <Style Selector="Button.mode /template/ ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="CornerRadius" Value="8" />
+        </Style>
+        <Style Selector="Button.mode:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AppSurfaceHover}" />
+        </Style>
+        <!-- Declared after :pointerover so the active mode keeps its fill while
+             the pointer is over it, rather than flickering to the hover colour. -->
+        <Style Selector="Button.mode.active /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AppSurfaceRaised}" />
+        </Style>
+        <Style Selector="Button.mode TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource AppTextMuted}" />
+        </Style>
+        <Style Selector="Button.mode.active TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource AppText}" />
+        </Style>
+    </Window.Styles>
+
     <Panel>
-        <!-- Startup screen or open folder, resolved through ViewLocator. -->
-        <ContentControl Content="{Binding Current}" />
+        <Grid ColumnDefinitions="Auto,*">
+            <!-- Mode switcher. Notes and the tracker are peers: leaving one
+                 saves and closes everything it had open, so neither keeps
+                 timers or decrypted material alive behind the other. -->
+            <Border Grid.Column="0"
+                    Background="{DynamicResource AppSurface}"
+                    BorderBrush="{DynamicResource AppBorder}"
+                    BorderThickness="0,0,1,0"
+                    Padding="8,14">
+                <StackPanel Spacing="6" Width="64">
+                    <Button Classes="mode" Name="NotesMode"
+                            Classes.active="{Binding IsNotesMode}"
+                            Command="{Binding ShowNotesCommand}"
+                            HorizontalAlignment="Stretch" Padding="0,10"
+                            ToolTip.Tip="Notes and passwords">
+                        <StackPanel Spacing="3">
+                            <TextBlock Text="📄" FontSize="18" HorizontalAlignment="Center" />
+                            <TextBlock Text="Notes" FontSize="11" HorizontalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+
+                    <Button Classes="mode" Name="TrackerMode"
+                            Classes.active="{Binding IsTrackerMode}"
+                            Command="{Binding ShowTrackerCommand}"
+                            HorizontalAlignment="Stretch" Padding="0,10"
+                            ToolTip.Tip="Log tracker">
+                        <StackPanel Spacing="3">
+                            <TextBlock Text="📈" FontSize="18" HorizontalAlignment="Center" />
+                            <TextBlock Text="Tracker" FontSize="11" HorizontalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Border>
+
+            <!-- The active mode's screen, resolved through ViewLocator. -->
+            <ContentControl Grid.Column="1" Content="{Binding Current}" />
+        </Grid>
 
         <!-- Modal overlay. Clicking the backdrop dismisses the dialog. -->
         <Border IsVisible="{Binding HasDialog}" Background="#B3000000">

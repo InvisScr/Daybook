@@ -37,6 +37,17 @@ public partial class App : Application
             window.Closing += (_, _) => viewModel.SaveWindowPlacement(window);
 
             desktop.MainWindow = window;
+
+            // After MainWindow is set: the tray menu's actions reach into the
+            // shell, and the file dialogs the shell opens hang off this window.
+            //
+            // Installed last and allowed to fail. On a desktop with no
+            // notification area the icon cannot be created, and in that case
+            // nothing is changed — minimising goes to the task bar as usual,
+            // rather than hiding a window with nothing to restore it from.
+            new TrayController(desktop, viewModel, window,
+                    () => viewModel.SaveWindowPlacement(window))
+                .Install(this);
         }
 
         base.OnFrameworkInitializationCompleted();

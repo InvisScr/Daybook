@@ -1,0 +1,166 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using SoWrite.Models;
+
+namespace SoWrite.Services;
+
+/// <summary>
+/// Reading and writing the <see cref="VaultFile"/> envelope, and the file and
+/// directory permissions that go with it.
+///
+/// Shared by every store that keeps data in the vault directory. The set of
+/// extensions SoWrite manages lives here, in one place, because
+/// <see cref="TryRestrictDirectory"/> has to recognise all of them: it treats a
+/// file it does not know as evidence the directory belongs to the user, and
+/// leaves the permissions alone. A store that introduced its own extension
+/// without adding it here would silently switch off the hardening for every
+/// other store's files too.
+/// </summary>
+public static class VaultFileIo
+{
+    /// <summary>A folder of notes and passwords.</summary>
+    public const string VaultExtension = ".swv";
+
+    /// <summary>A tracker.</summary>
+    public const string TrackerExtension = ".swt";
+
+    private static readonly string[] ManagedExtensions = { VaultExtension, TrackerExtension };
+
+    /// <summary>
+    /// UTF-8 without a BOM. <c>Encoding.UTF8</c> emits one, which every standard
+    /// JSON parser rejects — and the whole point of this format is that a file
+    /// stays inspectable and recoverable with ordinary tools.
+    /// </summary>
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
+    internal static readonly JsonSerializerOptions Json = new()
+    {
+        WriteIndented = false,
+        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    /// <summary>Reads the envelope. Does not decrypt anything.</summary>
+    public static VaultFile Read(string path)
+    {
+        // Encoding.UTF8 here still strips a leading BOM, so files written by
+        // earlier builds keep opening.
+        var json = File.ReadAllText(path, Encoding.UTF8);
+        return JsonSerializer.Deserialize<VaultFile>(json, Json)
+               ?? throw new InvalidDataException($"'{Path.GetFileName(path)}' is not a readable SoWrite file.");
+    }
+
+    /// <summary>
+    /// Writes via a temp file and an atomic replace, so a crash mid-save
+    /// cannot leave a half-written file.
+    /// </summary>
+    public static void Save(string path, VaultFile file)
+    {
+        CreateRestrictedDirectory(Path.GetDirectoryName(path)!);
+        var tmp = path + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(file, Json), Utf8NoBom);
+
+        if (File.Exists(path))
+            File.Replace(tmp, path, null);
+        else
+            File.Move(tmp, path);
+
+        TryRestrictPermissions(path);
+    }
+
+    /// <summary>True for a file name this application created and manages.</summary>
+    public static bool IsManagedFileName(string name) =>
+        ManagedExtensions.Any(ext =>
+            name.EndsWith(ext, StringComparison.Ordinal)
+            || name.EndsWith(ext + ".tmp", StringComparison.Ordinal));
+
+    /// <summary>
+    /// Best-effort 0600 on a stored file. Silently ignored where the platform
+    /// or filesystem does not support it (e.g. a FAT/NTFS mount).
+    /// </summary>
+    private static void TryRestrictPermissions(string path)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        try
+        {
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+        catch (Exception)
+        {
+            // Not fatal — the contents may already be encrypted.
+        }
+    }
+
+    /// <summary>
+    /// Tightens an existing directory to owner-only, best-effort.
+    ///
+    /// Only when it holds nothing but SoWrite's own files. A directory the user
+    /// pointed us at that also holds their other documents is theirs, not ours,
+    /// and quietly making it private would be a surprising thing for a notes
+    /// app to do to someone's Documents folder.
+    /// </summary>
+    public static void TryRestrictDirectory(string path)
+    {
+        if (OperatingSystem.IsWindows() || !Directory.Exists(path)) return;
+
+        const UnixFileMode shared =
+            UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
+            | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+
+        try
+        {
+            // Nothing to do, and nothing to explain in the common case.
+            if ((File.GetUnixFileMode(path) & shared) == 0) return;
+
+            foreach (var entry in Directory.EnumerateFileSystemEntries(path))
+            {
+                // A subdirectory is not something this app puts here.
+                if (Directory.Exists(entry)) return;
+
+                if (!IsManagedFileName(Path.GetFileName(entry))) return;
+            }
+
+            File.SetUnixFileMode(path,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        catch (Exception)
+        {
+            // A filesystem without Unix modes, or a directory owned by someone
+            // else. The contents may already be encrypted either way.
+        }
+    }
+
+    /// <summary>
+    /// Creates a directory that only its owner can read, best-effort.
+    ///
+    /// The contents of a vault are encrypted, but its *filename* is the folder
+    /// title verbatim, so a world-readable directory lists the names of
+    /// everything the user keeps — their banks, their employer, their
+    /// circumstances. Directory.CreateDirectory alone applies the umask, which
+    /// is typically 0755.
+    /// </summary>
+    public static void CreateRestrictedDirectory(string path)
+    {
+        if (Directory.Exists(path)) return;
+
+        if (OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(path);
+            return;
+        }
+
+        try
+        {
+            Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite
+                                            | UnixFileMode.UserExecute);
+        }
+        catch (Exception)
+        {
+            // A filesystem without Unix modes (FAT on a USB stick) still needs
+            // the directory to exist.
+            Directory.CreateDirectory(path);
+        }
+    }
+}

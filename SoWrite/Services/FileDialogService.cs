@@ -100,6 +100,62 @@ public static class FileDialogService
     }
 
     /// <summary>
+    /// Asks for an existing JSON file to read, and returns its path. Null if
+    /// the user cancelled, or there is no window — the headless test platform.
+    /// </summary>
+    public static async Task<string?> PickJsonSourceAsync(string title)
+    {
+        var window = (Application.Current?.ApplicationLifetime
+            as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
+        if (window is null) return null;
+
+        var files = await window.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = title,
+            AllowMultiple = false,
+            FileTypeFilter = new List<FilePickerFileType>
+            {
+                new("JSON") { Patterns = new[] { "*.json" } },
+                new("All files") { Patterns = new[] { "*" } },
+            },
+        });
+
+        return files.Count > 0 ? files[0].TryGetLocalPath() : null;
+    }
+
+    /// <summary>
+    /// Asks where to put a CSV file and writes <paramref name="content"/>
+    /// there. Returns the chosen path, or null if the user cancelled.
+    /// </summary>
+    public static async Task<string?> SaveCsvAsync(string suggestedName, string content)
+    {
+        var window = (Application.Current?.ApplicationLifetime
+            as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
+        if (window is null) return null;
+
+        var file = await window.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Export entries",
+            SuggestedFileName = suggestedName,
+            DefaultExtension = "csv",
+            ShowOverwritePrompt = true,
+            FileTypeChoices = new List<FilePickerFileType>
+            {
+                new("CSV") { Patterns = new[] { "*.csv" } },
+                new("All files") { Patterns = new[] { "*" } },
+            },
+        });
+
+        if (file is null) return null;
+
+        await using var stream = await file.OpenWriteAsync();
+        await using var writer = new System.IO.StreamWriter(stream, System.Text.Encoding.UTF8);
+        await writer.WriteAsync(content);
+
+        return file.TryGetLocalPath() ?? file.Name;
+    }
+
+    /// <summary>
     /// Asks for a destination and writes <paramref name="content"/> there.
     /// Returns the chosen path, or null if the user cancelled.
     /// </summary>

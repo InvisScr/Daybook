@@ -13,6 +13,15 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The harnesses assert on a few things that are not part of the app's own
+         surface — whether the tracker's per-second timer is running, for one.
+         Those would otherwise be untestable from outside, and a stopped timer
+         looks exactly like a running one from the view model's public state. -->
+    <InternalsVisibleTo Include="SoWrite.Tests" />
+    <InternalsVisibleTo Include="SoWrite.UiTests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Avalonia" Version="12.1.0" />
     <PackageReference Include="Avalonia.Desktop" Version="12.1.0" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.0" />
