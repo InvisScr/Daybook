@@ -3,9 +3,9 @@
 The long-form version: every decision, its reasoning, and the traps found along
 the way. For a quick tour, see the [README](../README.md).
 
-A small dark-themed plain-text word processor for Linux that doubles as a
-copy/paste password keeper. Built with C# and Avalonia, so it runs natively on
-Nobara — no Wine.
+A small plain-text word processor for Linux that doubles as a copy/paste
+password keeper. Built with C# and Avalonia, so it runs natively on Nobara — no
+Wine.
 
 ## Running
 

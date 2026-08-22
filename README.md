@@ -1,7 +1,7 @@
 # SoWrite
 
-A small dark-themed desktop suite for Linux, built with C# and Avalonia — no
-Wine. Two modes share one window, picked from the rail on the left:
+A small desktop suite for Linux, built with C# and Avalonia — no Wine. Two
+modes share one window, picked from the rail on the left:
 
 - **Notes** — a plain-text word processor that doubles as a copy/paste password
   keeper, with optional per-item encryption.
