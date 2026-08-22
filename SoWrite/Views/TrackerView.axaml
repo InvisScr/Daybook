@@ -218,7 +218,11 @@
         </Style>
     </UserControl.Styles>
 
-    <Grid RowDefinitions="Auto,*,Auto" Background="{DynamicResource AppBackground}">
+    <!-- Focusable so a click on the page itself can take focus off an in-place
+         field. Without somewhere for focus to go, clicking away from a remark
+         left it looking like it was still being edited. -->
+    <Grid Name="Surface" Focusable="True"
+          RowDefinitions="Auto,*,Auto" Background="{DynamicResource AppBackground}">
 
         <!-- Header: title, item, and the actions that belong to them -->
         <StackPanel Grid.Row="0" Margin="32,28,32,16" Spacing="14">

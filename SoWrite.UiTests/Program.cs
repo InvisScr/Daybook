@@ -123,6 +123,14 @@ Color? Sample(Window w, int x, int y)
     using var frame = w.CaptureRenderedFrame();
     if (frame is null) return null;
 
+    // A probe outside the frame reports as no colour rather than throwing.
+    // CopyPixels rejects an out-of-range rectangle, and a probe that drifted
+    // off-screen — because something scrolled the page since the coordinates
+    // were worked out — took the whole harness down instead of failing the one
+    // check that had gone wrong.
+    if (x < 0 || y < 0 || x >= frame.PixelSize.Width || y >= frame.PixelSize.Height)
+        return null;
+
     var buffer = System.Runtime.InteropServices.Marshal.AllocHGlobal(4);
     try
     {
@@ -2896,6 +2904,36 @@ if (entry is not null)
         Check("csv keeps a multi-line remark in one quoted field",
             csv.Contains("\"line one\nline two\"", StringComparison.Ordinal), csv);
 
+        // ---- Clicking away from a remark lets go of it ----
+        //
+        // Most of this page is inert, so a press on it moved focus nowhere and
+        // the field stayed active-looking, as though the text had not been
+        // saved. Leaving the field is what commits, so this had to become a way
+        // of leaving it.
+        {
+            var view = trackerWindow.GetVisualDescendants().OfType<SoWrite.Views.TrackerView>().First();
+
+            remarkBox!.Focus();
+            Pump();
+            Check("the remark field takes focus when clicked into", remarkBox.IsFocused);
+
+            remarkBox.Text = "typed but not yet left";
+            Pump();
+
+            view.DismissFieldFocus();
+            Pump();
+
+            Check("pressing elsewhere takes focus off the field", !remarkBox.IsFocused);
+            Check("and the edit is committed on the way out",
+                firstRow.Log.Remark == "typed but not yet left", firstRow.Log.Remark);
+
+            // The dismissal must not disturb anything else — it fires on every
+            // press anywhere on the page, including presses on real controls.
+            view.DismissFieldFocus();
+            Pump();
+            Check("dismissing with nothing focused is harmless", !remarkBox.IsFocused);
+        }
+
         firstRow.Remark = "first one";
         firstRow.CommitRemark();
         Pump();
@@ -3046,27 +3084,45 @@ if (entry is not null)
         tracker.LogCommand.Execute(null);
         Pump();
 
+        // One of them carries a remark over several lines — the case whose
+        // later lines used to wrap back under the timestamp.
+        tracker.TodayLog[1].Remark = "went long today\nsecond line of the note\nand a third";
+        tracker.TodayLog[1].CommitRemark();
+        Pump();
+
         var today = tracker.MonthDays.FirstOrDefault(d => d.IsToday);
         Check("today's cell now carries a count", today is { Count: 2 }, today?.Count.ToString());
 
         var dayTask = tracker.ShowDayCommand.ExecuteAsync(today);
         PumpUntil(() => trackerVm.Dialog is not null, "the day dialog opens");
 
-        var dayDialog = trackerVm.Dialog as ConfirmViewModel;
+        var dayDialog = trackerVm.Dialog as DayEntriesViewModel;
         Check("the day dialog is titled with the date",
             dayDialog?.Title?.Contains(DateTime.Now.Day.ToString()) == true, dayDialog?.Title);
-        Check("and lists both entries",
-            dayDialog!.Message.Split('\n').Length == 2, dayDialog.Message);
+        Check("and lists both entries", dayDialog!.Entries.Count == 2);
+        Check("each entry keeps its own row",
+            dayDialog.Entries.All(r => !string.IsNullOrWhiteSpace(r.TimeText)));
+        Check("the first entry has no preceding gap to show",
+            dayDialog.Entries[0].SincePreviousText == "");
+        Check("and the second one does",
+            dayDialog.Entries[1].SincePreviousText.Contains("since last", StringComparison.Ordinal),
+            dayDialog.Entries[1].SincePreviousText);
+
+        // A remark is its own column, so its later lines wrap under the first
+        // one rather than back to the left margin under the timestamp.
+        var remarkCell = trackerWindow.GetVisualDescendants().OfType<TextBlock>()
+            .FirstOrDefault(t => t.Text is not null && t.Text.Contains('\n'));
+        Check("a multi-line remark is laid out as one wrapping cell",
+            remarkCell is null || remarkCell.TextWrapping == TextWrapping.Wrap);
 
         // Nothing is being proposed, so there must be nothing to decline.
-        Check("a read-only day dialog offers no Cancel", !dayDialog.CanCancel);
-        Check("and no Cancel button is rendered",
+        Check("the day dialog offers no Cancel",
             !trackerWindow.GetVisualDescendants().OfType<Button>()
                 .Any(b => b.Content as string == "Cancel" && b.IsVisible));
 
         Capture(trackerWindow, "tracker-day-detail");
 
-        dayDialog.ConfirmCommand.Execute(null);
+        dayDialog.CloseCommand.Execute(null);
         Finish(dayTask, "the day dialog closes");
         Check("closing the day dialog returns to the tracker", trackerVm.Dialog is null);
 
@@ -3075,10 +3131,65 @@ if (entry is not null)
         var quietTask = tracker.ShowDayCommand.ExecuteAsync(quiet);
         PumpUntil(() => trackerVm.Dialog is not null, "the quiet day dialog opens");
         Check("a day with nothing logged says so",
-            (trackerVm.Dialog as ConfirmViewModel)?.Message == "Nothing logged on this day.",
-            (trackerVm.Dialog as ConfirmViewModel)?.Message);
-        (trackerVm.Dialog as ConfirmViewModel)!.ConfirmCommand.Execute(null);
+            (trackerVm.Dialog as DayEntriesViewModel)?.IsEmpty == true);
+        (trackerVm.Dialog as DayEntriesViewModel)!.CloseCommand.Execute(null);
         Finish(quietTask, "the quiet day dialog closes");
+
+        // The longest gap the wording can produce, beside a remark. Two entries
+        // on one day can be at most a minute short of 24 hours apart, so
+        // "(23h 59m 59s since last)" is the widest this column ever gets.
+        {
+            var widest = TrackerViewModel.DescribeGap(
+                TimeSpan.FromHours(24) - TimeSpan.FromSeconds(1));
+
+            var longGapTask = trackerVm.ShowDialogAsync(new DayEntriesViewModel(
+                "Widest case",
+                new[]
+                {
+                    new DayEntryRow("12:00:00 AM", "", "first"),
+                    new DayEntryRow("11:59:59 PM", widest, "a remark right beside it"),
+                }));
+
+            PumpUntil(() => trackerVm.Dialog is DayEntriesViewModel { Title: "Widest case" },
+                "the widest-case day dialog opens");
+            Pump();
+
+            Check("the longest gap wording is the one being measured",
+                widest == "(23h 59m 59s since last)", widest);
+
+            var gapCell = trackerWindow.GetVisualDescendants().OfType<TextBlock>()
+                .FirstOrDefault(t => t.Text == widest);
+            var remarkCellBeside = trackerWindow.GetVisualDescendants().OfType<TextBlock>()
+                .FirstOrDefault(t => t.Text == "a remark right beside it");
+
+            Check("both cells are on screen", gapCell is not null && remarkCellBeside is not null);
+            if (gapCell is null || remarkCellBeside is null)
+                throw new InvalidOperationException("the widest-case row never rendered");
+
+            // Measured against each other rather than against the column widths:
+            // what matters is that the text does not collide, whatever the
+            // columns happen to be set to.
+            var gapRight = gapCell.TranslatePoint(new Point(gapCell.Bounds.Width, 0), trackerWindow);
+            var remarkLeft = remarkCellBeside.TranslatePoint(new Point(0, 0), trackerWindow);
+
+            Check("a full-width gap does not run into the remark beside it",
+                gapRight is { } gr && remarkLeft is { } rl && gr.X <= rl.X,
+                $"gap ends at {gapRight?.X:0}, remark starts at {remarkLeft?.X:0}");
+
+            // The discriminating half. The check above compares layout boxes,
+            // and a TextBlock paints outside its box rather than clipping — so
+            // a column too narrow for its text still reports tidy bounds while
+            // visibly running into the neighbour. Given enough room for the
+            // text, the columns keep them apart.
+            Check("and the gap itself is not truncated",
+                gapCell.Bounds.Width >= gapCell.DesiredSize.Width - 0.5,
+                $"{gapCell.Bounds.Width:0.#} of {gapCell.DesiredSize.Width:0.#} needed");
+
+            Capture(trackerWindow, "tracker-day-widest-gap");
+
+            ((DayEntriesViewModel)trackerVm.Dialog!).CloseCommand.Execute(null);
+            Finish(longGapTask, "the widest-case dialog closes");
+        }
 
         // A padding cell is not a day and must not open anything at all.
         var blank = tracker.MonthDays.First(d => d.IsBlank);
@@ -3200,7 +3311,13 @@ if (entry is not null)
         // A still frame cannot tell a running animation from a declared one, so
         // the ring is sampled twice a little apart. If the pulse were not
         // actually animating, both samples would be identical.
+        // Scrolled into view first: focusing a field earlier in the run scrolls
+        // the page, and the probe below is a window coordinate worked out from
+        // wherever the ring happens to be sitting.
         var pulse = Ring("GoalPulse");
+        pulse?.BringIntoView();
+        Pump();
+
         var at = pulse?.TranslatePoint(new Point(1, pulse.Bounds.Height / 2), trackerWindow);
 
         Check("the pulse ring has a position to sample", at is not null);

@@ -1,0 +1,61 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:SoWrite.ViewModels.Dialogs"
+             x:Class="SoWrite.Views.Dialogs.DayEntriesView"
+             x:DataType="vm:DayEntriesViewModel"
+             Width="640">
+    <StackPanel Spacing="16">
+        <TextBlock Text="{Binding Title}" Classes="h2" />
+
+        <TextBlock Text="Nothing logged on this day." Classes="muted"
+                   IsVisible="{Binding IsEmpty}" />
+
+        <!-- Its own scroller, with the button below it pinned. The dialog card
+             is capped by the window height and does not scroll as a whole, so a
+             busy day has to scroll its list rather than push its own Close
+             button off the bottom of the screen. -->
+        <ScrollViewer MaxHeight="420" IsVisible="{Binding !IsEmpty}"
+                      HorizontalScrollBarVisibility="Disabled">
+            <ItemsControl ItemsSource="{Binding Entries}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <StackPanel Spacing="2" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:DayEntryRow">
+                        <!-- Fixed columns, so the remark occupies one column of
+                             its own and every line of it wraps inside that
+                             column. Laid out as a single run of text, a
+                             remark's later lines started back at the left
+                             margin under the timestamp. The widths match the
+                             day's log on the main screen so the two read the
+                             same way. The gap column is sized for the longest
+                             wording it can produce — "(23h 59m 59s since last)"
+                             — and carries a right margin, so a long gap cannot
+                             run into the remark beside it. -->
+                        <Grid ColumnDefinitions="110,215,*" Margin="0,5">
+                            <TextBlock Grid.Column="0" Text="{Binding TimeText}"
+                                       FontSize="15" VerticalAlignment="Top" />
+
+                            <TextBlock Grid.Column="1" Text="{Binding SincePreviousText}"
+                                       Foreground="{DynamicResource AppTextMuted}"
+                                       FontSize="14" Margin="0,1,12,0"
+                                       VerticalAlignment="Top" />
+
+                            <TextBlock Grid.Column="2" Text="{Binding Remark}"
+                                       IsVisible="{Binding HasRemark}"
+                                       FontSize="14" Margin="0,1,0,0"
+                                       TextWrapping="Wrap"
+                                       VerticalAlignment="Top" />
+                        </Grid>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
+
+        <Button Content="Close" Classes="primary" IsDefault="True"
+                HorizontalAlignment="Right"
+                Command="{Binding CloseCommand}" />
+    </StackPanel>
+</UserControl>

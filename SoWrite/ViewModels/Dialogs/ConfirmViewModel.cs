@@ -18,24 +18,14 @@ public partial class ConfirmViewModel : DialogViewModelBase
     /// </summary>
     public bool CanCancel { get; }
 
-    /// <summary>
-    /// True when the message is content to be read rather than a one-line
-    /// question — a listing of a day's entries, say. A confirmation prompt is a
-    /// sentence you skim before clicking; a listing is the reason the dialog was
-    /// opened, and setting it in small muted type makes it the hardest thing on
-    /// screen to read.
-    /// </summary>
-    public bool IsListing { get; }
-
     public ConfirmViewModel(string title, string message, string confirmLabel = "OK",
-        bool isDestructive = false, bool canCancel = true, bool isListing = false)
+        bool isDestructive = false, bool canCancel = true)
     {
         Title = title;
         Message = message;
         ConfirmLabel = confirmLabel;
         IsDestructive = isDestructive;
         CanCancel = canCancel;
-        IsListing = isListing;
     }
 
     [RelayCommand]

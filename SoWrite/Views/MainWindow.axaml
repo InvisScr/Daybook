@@ -91,7 +91,7 @@
                  dialogs scroll their own bodies with their buttons pinned. -->
             <Border Classes="dialog"
                     HorizontalAlignment="Center" VerticalAlignment="Center"
-                    MaxWidth="600" Margin="24">
+                    MaxWidth="720" Margin="24">
                 <ContentControl Content="{Binding Dialog}" />
             </Border>
         </Border>

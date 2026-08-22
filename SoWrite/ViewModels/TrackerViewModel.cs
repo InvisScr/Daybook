@@ -777,25 +777,15 @@ public partial class TrackerViewModel : ViewModelBase
     {
         if (day?.Date is not { } date) return;
 
-        var entries = TrackerStats.OnDay(ActiveLogs, date).ToList();
+        var rows = TrackerStats.WithGaps(TrackerStats.OnDay(ActiveLogs, date))
+            .Select(e => new DayEntryRow(
+                e.Log.Timestamp.ToString("h:mm:ss tt"),
+                DescribeGap(e.SincePrevious),
+                e.Log.Remark))
+            .ToList();
 
-        var body = entries.Count == 0
-            ? "Nothing logged on this day."
-            : string.Join("\n", TrackerStats.WithGaps(entries).Select(e =>
-            {
-                var gap = e.SincePrevious is { } g ? $"   {DescribeGap(g)}" : "";
-                var remark = string.IsNullOrWhiteSpace(e.Log.Remark) ? "" : $"   {e.Log.Remark}";
-                return $"{e.Log.Timestamp:h:mm:ss tt}{gap}{remark}";
-            }));
-
-        // Nothing is being proposed here, so there is nothing to cancel — and
-        // the list of entries is the point of the dialog, not fine print.
-        await _host.ShowDialogAsync(new ConfirmViewModel(
-            date.ToString("dddd d MMMM yyyy"),
-            body,
-            "Close",
-            canCancel: false,
-            isListing: true));
+        await _host.ShowDialogAsync(
+            new DayEntriesViewModel(date.ToString("dddd d MMMM yyyy"), rows));
     }
 
     private void RefreshGraphs()

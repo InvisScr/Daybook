@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.VisualTree;
 using SoWrite.ViewModels;
 
 namespace SoWrite.Views;
@@ -32,6 +33,38 @@ public partial class TrackerView : UserControl
         // the shell swaps screens and swaps back.
         AttachedToVisualTree += OnAttached;
         DetachedFromVisualTree += OnDetached;
+
+        // Tunnelling, so a press is seen before the control under it handles
+        // and marks it handled.
+        AddHandler(PointerPressedEvent, OnPressedAnywhere, RoutingStrategies.Tunnel);
+    }
+
+    /// <summary>
+    /// Takes focus off an in-place field when the press landed somewhere else.
+    ///
+    /// Most of this page is inert — cards, labels, graphs — so clicking away
+    /// from a remark moved focus nowhere and the field stayed active-looking,
+    /// as though the text had not been saved. It had: leaving the field is what
+    /// commits, and this is what makes clicking away count as leaving.
+    /// </summary>
+    private void OnPressedAnywhere(object? sender, PointerPressedEventArgs e)
+    {
+        // A press inside a text field is that field's own business.
+        if (e.Source is Visual source && source.FindAncestorOfType<TextBox>(includeSelf: true) is not null)
+            return;
+
+        DismissFieldFocus();
+    }
+
+    /// <summary>
+    /// Moves focus to the page itself, which raises LostFocus on whatever field
+    /// had it and so commits the edit.
+    /// </summary>
+    internal void DismissFieldFocus()
+    {
+        if (TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() is not TextBox) return;
+
+        Surface.Focus();
     }
 
     private TrackerViewModel? Model => DataContext as TrackerViewModel;
@@ -92,8 +125,10 @@ public partial class TrackerView : UserControl
             box.Text = _valueBeforeEdit;
 
         // Moving focus is what raises LostFocus, which is what commits — so the
-        // reverted text above is what gets written back.
-        Focus();
+        // reverted text above is what gets written back. Focus goes to the page
+        // rather than to this control, which is not focusable and so would
+        // leave the field holding focus.
+        Surface.Focus();
         e.Handled = true;
     }
 }

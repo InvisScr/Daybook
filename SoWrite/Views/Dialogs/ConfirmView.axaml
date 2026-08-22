@@ -6,15 +6,7 @@
              Width="420">
     <StackPanel Spacing="16">
         <TextBlock Text="{Binding Title}" Classes="h2" />
-        <!-- Two spellings of the same text rather than a bound font size: a
-             question is small and muted, a listing is the content of the dialog
-             and is set to be read. -->
-        <TextBlock Text="{Binding Message}" Classes="muted" TextWrapping="Wrap"
-                   IsVisible="{Binding !IsListing}" />
-        <TextBlock Text="{Binding Message}" TextWrapping="Wrap"
-                   IsVisible="{Binding IsListing}"
-                   FontSize="15" LineHeight="24"
-                   Foreground="{DynamicResource AppText}" />
+        <TextBlock Text="{Binding Message}" Classes="muted" TextWrapping="Wrap" />
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
             <Button Content="Cancel" Command="{Binding CancelCommand}"
                     IsVisible="{Binding CanCancel}" />
