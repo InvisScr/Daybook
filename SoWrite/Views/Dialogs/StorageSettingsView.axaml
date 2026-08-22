@@ -83,5 +83,18 @@
 
         <TextBlock Classes="faint" TextWrapping="Wrap"
                    Text="Moving applies straight away, not on Save — Cancel will not put it back." />
+
+        <!-- Beside the locations they act on, rather than with the backup
+             preferences: these do something now, and everything else in this
+             section does too. -->
+        <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,10,0,0"
+                    IsVisible="{Binding CanBackUp}">
+            <Button Content="Copy to second location now"
+                    Command="{Binding CopyNowCommand}"
+                    ToolTip.Tip="Update the copy without waiting for the background one" />
+            <Button Content="Save an archive…"
+                    Command="{Binding ArchiveNowCommand}"
+                    ToolTip.Tip="Write one dated zip of everything stored, wherever you choose" />
+        </StackPanel>
     </StackPanel>
 </UserControl>

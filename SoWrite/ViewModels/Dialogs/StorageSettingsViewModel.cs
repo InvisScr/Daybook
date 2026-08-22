@@ -22,6 +22,9 @@ public partial class StorageSettingsViewModel : ViewModelBase
     private readonly Func<AppPaths> _paths;
     private readonly Func<string, string, Task<RelocationResult>> _relocate;
 
+    /// <summary>Copies the store to its second location. Null where the shell is not available.</summary>
+    private readonly Func<(bool Copied, string Message)>? _copyNow;
+
     /// <summary>
     /// Cached: the check writes and deletes a probe file, and it is reached from
     /// two bound properties, so leaving it uncached meant real disk I/O on the
@@ -46,10 +49,61 @@ public partial class StorageSettingsViewModel : ViewModelBase
     /// Applies new locations and reports how it went. Owned by the shell, which
     /// is what has to rebind to the new paths.
     /// </param>
-    public StorageSettingsViewModel(Func<AppPaths> paths, Func<string, string, Task<RelocationResult>> relocate)
+    public StorageSettingsViewModel(Func<AppPaths> paths,
+        Func<string, string, Task<RelocationResult>> relocate,
+        Func<(bool Copied, string Message)>? copyNow = null)
     {
         _paths = paths;
         _relocate = relocate;
+        _copyNow = copyNow;
+    }
+
+    /// <summary>Whether the backup actions have anything behind them.</summary>
+    public bool CanBackUp => _copyNow is not null;
+
+    /// <summary>
+    /// Copies the store to its second location now, rather than waiting for the
+    /// background copy to come round.
+    /// </summary>
+    [RelayCommand]
+    private void CopyNow()
+    {
+        if (_copyNow is null) return;
+
+        var (copied, message) = _copyNow();
+        StatusIsWarning = !copied;
+        Status = message;
+    }
+
+    /// <summary>
+    /// Writes one dated archive of everything stored, wherever the user picks.
+    ///
+    /// Deliberate rather than automatic: this is the copy you take before doing
+    /// something you might regret, and it goes where you choose rather than
+    /// where a setting last pointed.
+    /// </summary>
+    [RelayCommand]
+    private async Task ArchiveNow()
+    {
+        Status = null;
+
+        var suggested = BackupService.ArchiveName(DateTimeOffset.Now);
+        var destination = await FileDialogService.PickArchiveDestinationAsync(
+            "Save a backup archive", suggested);
+
+        if (destination is null) return;
+
+        try
+        {
+            BackupService.WriteArchive(Paths.DataDirectory, destination);
+            StatusIsWarning = false;
+            Status = $"Saved a backup to {destination}.";
+        }
+        catch (Exception ex)
+        {
+            StatusIsWarning = true;
+            Status = $"Could not write the archive: {ex.Message}";
+        }
     }
 
     public AppPaths Paths => _paths();

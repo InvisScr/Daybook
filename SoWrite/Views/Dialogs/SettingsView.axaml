@@ -125,6 +125,36 @@
             <TextBlock Text="{Binding EditorFontSizeDescription}" Classes="faint" />
         </StackPanel>
 
+        <!-- Backups -->
+        <StackPanel Spacing="6">
+            <TextBlock Text="Backups" Classes="muted" />
+
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <Slider Grid.Column="0" Minimum="0" Maximum="50"
+                        TickFrequency="1" IsSnapToTickEnabled="True"
+                        Value="{Binding BackupVersions, Mode=TwoWay}" />
+                <TextBlock Grid.Column="1" VerticalAlignment="Center" Width="34"
+                           Text="{Binding BackupVersionsAsInt}" />
+            </Grid>
+            <TextBlock Text="{Binding BackupVersionsDescription}" Classes="faint" />
+
+            <!-- Said plainly, because it is the thing people get wrong about
+                 backups that sit next to the data they are backing up. -->
+            <TextBlock Classes="faint" TextWrapping="Wrap"
+                       Text="Versions are kept beside your folders, so they survive a mistake but not a failed disk. A second copy on another drive covers that." />
+
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8" Margin="0,6,0,0">
+                <TextBox Grid.Column="0" Text="{Binding MirrorDirectory, Mode=TwoWay}"
+                         PlaceholderText="No second copy" />
+                <Button Grid.Column="1" Content="Choose…" Command="{Binding ChooseMirrorCommand}" />
+                <Button Grid.Column="2" Content="Clear" Classes="flat"
+                        IsVisible="{Binding HasMirror}"
+                        Command="{Binding ClearMirrorCommand}" />
+            </Grid>
+            <TextBlock Classes="faint" TextWrapping="Wrap"
+                       Text="Kept up to date in the background and on exit." />
+        </StackPanel>
+
         <!-- Idle lock -->
         <StackPanel Spacing="6">
             <TextBlock Text="Idle lock" Classes="muted" />

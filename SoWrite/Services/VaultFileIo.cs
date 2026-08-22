@@ -53,11 +53,32 @@ public static class VaultFileIo
     }
 
     /// <summary>
+    /// How saves preserve the version they are about to replace. Off until the
+    /// application configures it, so nothing keeps backups by accident — a test
+    /// harness writing to a temp directory least of all.
+    /// </summary>
+    public static BackupPolicy Backups { get; set; } = BackupPolicy.None;
+
+    /// <summary>
+    /// Raised after a file has been written, with its path.
+    ///
+    /// This is the one place every stored file passes through, so it is the
+    /// only honest place to notice that something changed. Kept as an event
+    /// rather than a call so the file layer does not have to know that copying
+    /// the store elsewhere is a thing anyone wants.
+    /// </summary>
+    public static event Action<string>? Saved;
+
+    /// <summary>
     /// Writes via a temp file and an atomic replace, so a crash mid-save
     /// cannot leave a half-written file.
     /// </summary>
     public static void Save(string path, VaultFile file)
     {
+        // Before the write, while the previous contents are still there.
+        if (Backups.VersionsDirectory is { } versions)
+            BackupService.Snapshot(path, versions, Backups.Keep, Backups.Throttle, DateTimeOffset.Now);
+
         CreateRestrictedDirectory(Path.GetDirectoryName(path)!);
         var tmp = path + ".tmp";
         File.WriteAllText(tmp, JsonSerializer.Serialize(file, Json), Utf8NoBom);
@@ -68,6 +89,8 @@ public static class VaultFileIo
             File.Move(tmp, path);
 
         TryRestrictPermissions(path);
+
+        Saved?.Invoke(path);
     }
 
     /// <summary>True for a file name this application created and manages.</summary>

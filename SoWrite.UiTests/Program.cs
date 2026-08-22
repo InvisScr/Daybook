@@ -3324,22 +3324,28 @@ if (entry is not null)
 
         if (at is { } probe)
         {
-            var first = Sample(trackerWindow, (int)probe.X, (int)probe.Y);
+            // Sampled across a whole cycle rather than twice.
+            //
+            // Two point samples were flaky: the pulse is eased, so it lingers
+            // near each end, and two readings a fixed gap apart can land at
+            // mirrored points and match by chance. The spread over a full cycle
+            // cannot.
+            var readings = new List<Color>();
+            var until = Environment.TickCount64 + 1600;
 
-            // Two thirds of the way through a 1.4s alternating cycle, so the
-            // two readings land at clearly different points on the curve.
-            var settled = Environment.TickCount64 + 900;
-            while (Environment.TickCount64 < settled)
+            while (Environment.TickCount64 < until)
             {
+                if (Sample(trackerWindow, (int)probe.X, (int)probe.Y) is { } c) readings.Add(c);
                 Dispatcher.UIThread.RunJobs();
-                Thread.Sleep(10);
+                Thread.Sleep(60);
             }
 
-            var second = Sample(trackerWindow, (int)probe.X, (int)probe.Y);
+            var spread = readings.Count == 0
+                ? 0
+                : readings.Max(c => (int)c.B) - readings.Min(c => (int)c.B);
 
             Check("the goal ring is actually animating, not just styled",
-                first is not null && second is not null && !Near(second, Show(first), 2),
-                $"{Show(first)} then {Show(second)}");
+                spread > 20, $"{readings.Count} readings, blue spread {spread}");
         }
 
         // Logging restarts the interval, which must put the pulse away again.
@@ -3657,6 +3663,109 @@ if (entry is not null)
 
     detachWindow.Close();
     attached.Dispose();
+}
+
+// ---- Backup settings survive a trip through the dialog ----
+{
+    var mirrorAt = Path.Combine(dataHome, "second-copy");
+
+    settingsService.Current.BackupVersions = 7;
+    settingsService.Current.MirrorDirectory = mirrorAt;
+
+    var backupDialog = new SettingsViewModel(settingsService.Current);
+
+    Check("the dialog shows the retention in force", backupDialog.BackupVersionsAsInt == 7);
+    Check("and the second location", backupDialog.MirrorDirectory == mirrorAt);
+    Check("and knows it has one", backupDialog.HasMirror);
+
+    // Anything the dialog forgets to carry is reset to its default on save.
+    // For the second location that would silently switch backups off, which is
+    // the sort of thing nobody notices until they need the copy.
+    var back = backupDialog.SaveCommand;
+    back.Execute(null);
+    var result = Settle(backupDialog.Completion, "the settings dialog closes") as AppSettings;
+
+    Check("saving carries the retention through", result?.BackupVersions == 7,
+        result?.BackupVersions.ToString());
+    Check("and does not quietly drop the second location",
+        result?.MirrorDirectory == mirrorAt, result?.MirrorDirectory);
+
+    // Clearing it means none, not a path pointing at nothing.
+    var cleared = new SettingsViewModel(settingsService.Current);
+    cleared.ClearMirrorCommand.Execute(null);
+    Check("clearing the second location empties the field", !cleared.HasMirror);
+
+    cleared.SaveCommand.Execute(null);
+    var clearedResult = Settle(cleared.Completion, "the cleared dialog closes") as AppSettings;
+    Check("and saves it as none rather than as blank text",
+        clearedResult?.MirrorDirectory is null);
+
+    // ---- The copy actually happens, through the shell ----
+    {
+        var home = Path.Combine(dataHome, "backup-live");
+        Directory.CreateDirectory(home);
+
+        var paths = AppPaths.Resolve(home).WithSettingsFile(Path.Combine(home, "settings.json"));
+        var svc = new SettingsService(paths.SettingsFile);
+        svc.Current.BackupVersions = 4;
+        svc.Current.MirrorDirectory = Path.Combine(home, "elsewhere");
+
+        var shell = new MainViewModel(svc, paths);
+        shell.ApplyBackupPolicy();
+
+        var liveStore = shell.Paths.DataDirectory;
+        new VaultStore(liveStore).CreateFolder("Worth keeping");
+
+        var (copied, message) = shell.BackUpNow();
+        Check("the shell copies the store on request", copied, message);
+        Check("and the copy holds the folder",
+            File.Exists(Path.Combine(svc.Current.MirrorDirectory!,
+                "Worth keeping" + VaultStore.Extension)), message);
+
+        // Versions come from the same save path the app actually uses.
+        var vaults = new VaultStore(liveStore);
+        var kept = Path.Combine(liveStore, "Worth keeping" + VaultStore.Extension);
+        vaults.RenameFolder(kept, "Renamed once");
+
+        Check("and saving keeps the version it replaced",
+            BackupService.VersionsOf(kept, shell.VersionsDirectory).Count == 1,
+            shell.VersionsDirectory);
+
+        Check("versions are kept beside the store, not in it",
+            !AppPaths.IsUnder(shell.VersionsDirectory, liveStore));
+
+        // With no second location there is nothing to copy to, and it says so
+        // rather than pretending it worked.
+        svc.Current.MirrorDirectory = null;
+        var (none, why) = shell.BackUpNow();
+        Check("with no second location it declines and explains", !none, why);
+
+        VaultFileIo.Backups = BackupPolicy.None;
+    }
+
+    // A hand-edited settings file must not be able to ask for thousands.
+    //
+    // On a file of its own: the storage tests above relocate the shared
+    // settings file, so re-reading it from the path it started at would be
+    // reading somewhere the service no longer writes.
+    {
+        var clampPath = Path.Combine(dataHome, "clamp-settings.json");
+        var clampSvc = new SettingsService(clampPath);
+        clampSvc.Current.BackupVersions = 5000;
+        clampSvc.Current.MirrorDirectory = "   ";
+        clampSvc.Save();
+
+        var reread = new SettingsService(clampPath);
+        Check("an absurd retention is clamped", reread.Current.BackupVersions == 100,
+            reread.Current.BackupVersions.ToString());
+        Check("and a blank location reads as none", reread.Current.MirrorDirectory is null);
+
+        var negative = new SettingsService(Path.Combine(dataHome, "clamp-negative.json"));
+        negative.Current.BackupVersions = -3;
+        negative.Save();
+        Check("and a negative one means keep none",
+            new SettingsService(negative.FilePath).Current.BackupVersions == 0);
+    }
 }
 
 Directory.Delete(dataHome, true);

@@ -129,6 +129,15 @@ public sealed class SettingsService
 
         Current.EditorFontSize = TypographyManager.Clamp(Current.EditorFontSize);
 
+        // 0 is meaningful (keep no versions); a hand-edited file asking for
+        // thousands would fill the disk with copies of the same folder.
+        Current.BackupVersions = Math.Clamp(Current.BackupVersions, 0, 100);
+
+        // Blank is the same as unset, so an emptied field in the settings
+        // dialog turns the copy off rather than aiming it at nowhere.
+        if (string.IsNullOrWhiteSpace(Current.MirrorDirectory))
+            Current.MirrorDirectory = null;
+
         Current.Window ??= new WindowPlacement();
 
         // A zero-sized window would be unrecoverable without editing the file.

@@ -262,7 +262,7 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         // The paths are read through a delegate rather than captured: relocating
         // replaces the AppPaths instance, and the open dialog has to see the new
         // one rather than keep reporting where the files used to be.
-        var storage = new StorageSettingsViewModel(() => _paths, RelocateStorageAsync);
+        var storage = new StorageSettingsViewModel(() => _paths, RelocateStorageAsync, BackUpNow);
 
         var result = await ShowDialogAsync(new SettingsViewModel(_settings.Current, this, storage));
         if (result is not AppSettings updated) return;
@@ -277,8 +277,14 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         _settings.Current.CustomThemes = updated.CustomThemes.ToList();
         _settings.Save();
 
+        _settings.Current.BackupVersions = updated.BackupVersions;
+        _settings.Current.MirrorDirectory = updated.MirrorDirectory;
+
         ThemeManager.Apply(_settings.Current.Theme);
         TypographyManager.Apply(_settings.Current.EditorFontSize);
+
+        // Retention and the second location may both have changed.
+        ApplyBackupPolicy();
 
         // An open folder is already running on the old timeout.
         if (OpenFolder is { } folder)
@@ -412,6 +418,10 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
             ShowStartup();
         }
 
+        // The backups follow the data. Left alone, versions would keep being
+        // written beside where the store used to be.
+        ApplyBackupPolicy();
+
         OnPropertyChanged(nameof(Paths));
     }
 
@@ -439,6 +449,42 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         return string.Join("\n\n", parts);
     }
 
+    // ---- Backups ----------------------------------------------------------
+
+    /// <summary>
+    /// Copies the store to its second location, on a throttle, whenever
+    /// anything is saved. Created lazily so nothing keeps backups until the
+    /// application has said it wants them.
+    /// </summary>
+    private BackupRunner? _backups;
+
+    /// <summary>
+    /// Points the backup machinery at the locations and limits currently in
+    /// force. Called at startup, after the storage location moves, and after
+    /// the settings dialog changes the retention.
+    /// </summary>
+    public void ApplyBackupPolicy()
+    {
+        VaultFileIo.Backups = BackupPolicy.For(_paths.DataDirectory, _settings.Current.BackupVersions);
+
+        // Reads the current values each time rather than capturing them, so a
+        // relocation or a settings change does not leave the copy aimed at
+        // where the data used to be.
+        _backups ??= new BackupRunner(
+            () => _paths.DataDirectory,
+            () => _settings.Current.MirrorDirectory);
+    }
+
+    /// <summary>Copies the store to its second location now. Used by the settings screen.</summary>
+    public (bool Copied, string Message) BackUpNow()
+    {
+        ApplyBackupPolicy();
+        return _backups!.CopyNow();
+    }
+
+    /// <summary>Where previous versions of the stored files are kept.</summary>
+    public string VersionsDirectory => BackupService.VersionsDirectoryFor(_paths.DataDirectory);
+
     /// <summary>Records where the window ended up so the next launch matches.</summary>
     public void SaveWindowPlacement(Avalonia.Controls.Window window)
     {
@@ -462,7 +508,15 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     public void CancelDialog() => Dialog?.Cancel();
 
     /// <summary>Saves and locks on window close, so quitting behaves like closing the folder.</summary>
-    public void OnApplicationExit() => OpenFolder?.CloseFolder();
+    public void OnApplicationExit()
+    {
+        OpenFolder?.CloseFolder();
+
+        // After the close above, so the last edits are in the files being
+        // copied. The throttle would otherwise leave a session's final changes
+        // uncopied until the next launch.
+        _backups?.Flush();
+    }
 
     partial void OnDialogChanged(DialogViewModelBase? value) => OnPropertyChanged(nameof(HasDialog));
 

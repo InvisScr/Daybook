@@ -30,6 +30,10 @@ public partial class App : Application
             var viewModel = new MainViewModel(settings, paths);
             var window = new MainWindow { DataContext = viewModel };
 
+            // Before anything can save. The shell keeps this in step when the
+            // storage location moves or the retention setting changes.
+            viewModel.ApplyBackupPolicy();
+
             WindowPlacementService.Restore(window, settings.Current.Window);
 
             // Captured on Closing rather than after close, while the window still

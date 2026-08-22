@@ -2041,6 +2041,195 @@ if (!OperatingSystem.IsWindows())
         TrackerQuickLog.ActiveItemName(brokenStore) is null);
 }
 
+// ---- Backups: versions ----
+{
+    var backupStore = Path.Combine(root, "backup", "Folders");
+    var vaults = new VaultStore(backupStore);
+    var versions = BackupService.VersionsDirectoryFor(backupStore);
+
+    // Beside the store, never inside it: the vault directory's hardening treats
+    // any subdirectory as the user's own and stops tightening the permissions.
+    Check("versions live beside the store, not inside it",
+        !AppPaths.IsUnder(versions, backupStore), versions);
+
+    var path = vaults.CreateFolder("Notes");
+    var at = new DateTimeOffset(2026, 5, 1, 9, 0, 0, TimeSpan.Zero);
+
+    // Nothing is preserved before the first save — there is no previous
+    // content, and a version of an empty file is noise.
+    var fresh = Path.Combine(backupStore, "never-written" + VaultStore.Extension);
+    Check("a file that does not exist yet has nothing to preserve",
+        BackupService.Snapshot(fresh, versions, 5, TimeSpan.Zero, at) is null);
+
+    Check("saving over a file preserves what was there",
+        BackupService.Snapshot(path, versions, 5, TimeSpan.Zero, at) is not null);
+    Check("and the version is readable as a vault",
+        VaultFileIo.Read(BackupService.VersionsOf(path, versions)[0]).Title == "Notes");
+
+    // Saving is event-driven and constant, so the history has to be spaced out
+    // or it becomes a hundred copies of one afternoon and nothing older.
+    Check("a second save moments later does not take another version",
+        BackupService.Snapshot(path, versions, 5, TimeSpan.FromMinutes(5),
+            at.AddSeconds(30)) is null);
+    Check("but one well after the last does",
+        BackupService.Snapshot(path, versions, 5, TimeSpan.FromMinutes(5),
+            at.AddMinutes(10)) is not null);
+
+    for (var i = 0; i < 8; i++)
+        BackupService.Snapshot(path, versions, 5, TimeSpan.Zero, at.AddHours(i + 1));
+
+    var kept = BackupService.VersionsOf(path, versions);
+    Check("only the newest versions are kept", kept.Count == 5, kept.Count.ToString());
+    Check("and they come back newest first",
+        kept.SequenceEqual(kept.OrderByDescending(p => p, StringComparer.Ordinal)));
+
+    Check("one folder's versions do not include another's",
+        BackupService.VersionsOf(Path.Combine(backupStore, "Other" + VaultStore.Extension), versions)
+            .Count == 0);
+
+    if (!OperatingSystem.IsWindows())
+        Check("a version is readable only by its owner",
+            (File.GetUnixFileMode(kept[0]) & (UnixFileMode.GroupRead | UnixFileMode.OtherRead)) == 0);
+
+    // ---- Restoring ----
+    vaults.RenameFolder(path, "Renamed since");
+    Check("the live file has moved on", VaultFileIo.Read(path).Title == "Renamed since");
+
+    var restoreFrom = BackupService.VersionsOf(path, versions).Last();
+    BackupService.Restore(restoreFrom, path, versions, 5, at.AddDays(1));
+
+    Check("restoring puts the old contents back",
+        VaultFileIo.Read(path).Title == "Notes", VaultFileIo.Read(path).Title);
+
+    // Restoring the wrong version has to be undoable too.
+    Check("and takes a version of what it replaced first",
+        BackupService.VersionsOf(path, versions)
+            .Any(v => VaultFileIo.Read(v).Title == "Renamed since"));
+}
+
+// ---- Backups: the policy that drives them ----
+{
+    var policyStore = Path.Combine(root, "policy", "Folders");
+
+    Check("retention of zero keeps nothing",
+        BackupPolicy.For(policyStore, 0).VersionsDirectory is null);
+    Check("and a real retention points beside the store",
+        BackupPolicy.For(policyStore, 5).VersionsDirectory
+            == BackupService.VersionsDirectoryFor(policyStore));
+    Check("versions are spaced out rather than taken on every save",
+        BackupPolicy.For(policyStore, 5).Throttle > TimeSpan.Zero);
+
+    // Saving is the single choke point for every stored file, so a version is
+    // taken there — but only once the application has asked for it. A harness
+    // writing to a temp directory must not start leaving copies around.
+    Check("nothing is kept until the application says so",
+        VaultFileIo.Backups.VersionsDirectory is null);
+
+    var hooked = new VaultStore(policyStore);
+    var hookedPath = hooked.CreateFolder("Hooked");
+    var hookedVersions = BackupService.VersionsDirectoryFor(policyStore);
+
+    Check("so an unconfigured save keeps no version",
+        !Directory.Exists(hookedVersions) || BackupService.VersionsOf(hookedPath, hookedVersions).Count == 0);
+
+    var saved = new List<string>();
+    void Watch(string p) => saved.Add(p);
+
+    VaultFileIo.Backups = BackupPolicy.For(policyStore, 3) with { Throttle = TimeSpan.Zero };
+    VaultFileIo.Saved += Watch;
+    try
+    {
+        hooked.RenameFolder(hookedPath, "Hooked again");
+
+        Check("a configured save keeps the version it replaced",
+            BackupService.VersionsOf(hookedPath, hookedVersions).Count == 1);
+        Check("and the version holds what was there before",
+            VaultFileIo.Read(BackupService.VersionsOf(hookedPath, hookedVersions)[0]).Title == "Hooked");
+
+        Check("every save is announced, so a second copy can follow it",
+            saved.Contains(hookedPath), string.Join(", ", saved));
+    }
+    finally
+    {
+        VaultFileIo.Saved -= Watch;
+        VaultFileIo.Backups = BackupPolicy.None;
+    }
+
+    Check("and it can be turned off again", VaultFileIo.Backups.VersionsDirectory is null);
+}
+
+// ---- Backups: mirror ----
+{
+    var backupStore = Path.Combine(root, "mirror-src", "Folders");
+    var vaults = new VaultStore(backupStore);
+    vaults.CreateFolder("One");
+    vaults.CreateFolder("Two");
+    new TrackerStore(backupStore).OpenOrCreateDefault();
+
+    // Something of the user's own, which is not ours to copy anywhere.
+    File.WriteAllText(Path.Combine(backupStore, "their-notes.txt"), "not ours");
+
+    var mirror = Path.Combine(root, "mirror-dst");
+    Check("mirroring copies the store", BackupService.Mirror(backupStore, mirror) == 3);
+
+    Check("the folders arrived",
+        Directory.EnumerateFiles(mirror, "*" + VaultStore.Extension).Count() == 2);
+    Check("and the tracker did too",
+        File.Exists(Path.Combine(mirror, TrackerStore.DefaultFileName)));
+    Check("but the user's own file was left where it was",
+        !File.Exists(Path.Combine(mirror, "their-notes.txt")));
+
+    // A mirror onto a slow or remote disk should not rewrite everything each
+    // time; only what actually changed.
+    Check("an unchanged store copies nothing the second time",
+        BackupService.Mirror(backupStore, mirror) == 0);
+
+    vaults.RenameFolder(Path.Combine(backupStore, "One" + VaultStore.Extension), "One renamed");
+    Check("a changed file is copied again", BackupService.Mirror(backupStore, mirror) == 1);
+
+    // A folder deleted here must not live on in the copy — a mirror that only
+    // grew would keep resurrecting things the user had deleted.
+    vaults.DeleteFolder(Path.Combine(backupStore, "Two" + VaultStore.Extension));
+    BackupService.Mirror(backupStore, mirror);
+    Check("a deleted folder is removed from the copy",
+        !File.Exists(Path.Combine(mirror, "Two" + VaultStore.Extension)));
+
+    var refused = 0;
+    foreach (var bad in new[] { backupStore, Path.Combine(backupStore, "inside") })
+    {
+        try { BackupService.Mirror(backupStore, bad); }
+        catch (IOException) { refused++; }
+    }
+    Check("a copy onto or inside the original is refused", refused == 2, refused.ToString());
+}
+
+// ---- Backups: archive ----
+{
+    var backupStore = Path.Combine(root, "archive-src", "Folders");
+    var vaults = new VaultStore(backupStore);
+    vaults.CreateFolder("Archived");
+    File.WriteAllText(Path.Combine(backupStore, "theirs.txt"), "not ours");
+
+    var zip = Path.Combine(root, BackupService.ArchiveName(
+        new DateTimeOffset(2026, 5, 1, 14, 32, 0, TimeSpan.Zero)));
+
+    Check("the archive is named for when it was taken",
+        Path.GetFileName(zip) == "SoWrite-20260501-1432.zip", Path.GetFileName(zip));
+
+    BackupService.WriteArchive(backupStore, zip);
+    Check("the archive was written", File.Exists(zip));
+
+    using (var opened = System.IO.Compression.ZipFile.OpenRead(zip))
+    {
+        Check("it holds the folder", opened.Entries.Any(e => e.Name.EndsWith(VaultStore.Extension)));
+        Check("and nothing of the user's own", opened.Entries.All(e => e.Name != "theirs.txt"));
+    }
+
+    // Taking one twice over must not fail on the existing file.
+    BackupService.WriteArchive(backupStore, zip);
+    Check("archiving again replaces the previous one", File.Exists(zip));
+}
+
 Directory.Delete(root, true);
 Console.WriteLine(failures == 0 ? "\nALL PASSED" : $"\n{failures} FAILURE(S)");
 return failures == 0 ? 0 : 1;

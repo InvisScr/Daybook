@@ -38,6 +38,12 @@ public partial class SettingsViewModel : DialogViewModelBase
     [ObservableProperty] private bool _copyPasswordOnInsert;
     [ObservableProperty] private double _editorFontSize;
 
+    /// <summary>How many previous versions of each stored file to keep.</summary>
+    [ObservableProperty] private double _backupVersions;
+
+    /// <summary>A second location the whole store is copied to, or empty for none.</summary>
+    [ObservableProperty] private string _mirrorDirectory = "";
+
     /// <summary>Every theme on offer: the built-ins, then the user's own.</summary>
     public ObservableCollection<ThemePalette> Themes { get; } = new();
 
@@ -66,6 +72,8 @@ public partial class SettingsViewModel : DialogViewModelBase
         _editorFontSize = settings.EditorFontSize;
         _idleLockMinutes = settings.IdleLockMinutes;
         _copyPasswordOnInsert = settings.CopyPasswordOnInsert;
+        _backupVersions = settings.BackupVersions;
+        _mirrorDirectory = settings.MirrorDirectory ?? "";
 
         // Work on a copy: the settings object belongs to the service, and this
         // dialog is allowed to be cancelled.
@@ -87,6 +95,36 @@ public partial class SettingsViewModel : DialogViewModelBase
         : $"Lock after {IdleLockMinutesAsInt} minute{(IdleLockMinutesAsInt == 1 ? "" : "s")} of inactivity";
 
     public int EditorFontSizeAsInt => (int)EditorFontSize;
+
+    public int BackupVersionsAsInt => (int)BackupVersions;
+
+    public string BackupVersionsDescription => BackupVersionsAsInt == 0
+        ? "Keep no previous versions"
+        : $"Keep the last {BackupVersionsAsInt} version{(BackupVersionsAsInt == 1 ? "" : "s")} "
+          + "of each folder";
+
+    public bool HasMirror => !string.IsNullOrWhiteSpace(MirrorDirectory);
+
+    partial void OnBackupVersionsChanged(double value)
+    {
+        OnPropertyChanged(nameof(BackupVersionsAsInt));
+        OnPropertyChanged(nameof(BackupVersionsDescription));
+    }
+
+    partial void OnMirrorDirectoryChanged(string value) => OnPropertyChanged(nameof(HasMirror));
+
+    /// <summary>Picks the second location, so it need not be typed by hand.</summary>
+    [RelayCommand]
+    private async Task ChooseMirror()
+    {
+        var chosen = await FileDialogService.PickFolderAsync(
+            "Choose where to keep a second copy", MirrorDirectory);
+
+        if (chosen is not null) MirrorDirectory = chosen;
+    }
+
+    [RelayCommand]
+    private void ClearMirror() => MirrorDirectory = "";
 
     public string EditorFontSizeDescription =>
         $"Document text at {EditorFontSizeAsInt} point"
@@ -199,6 +237,12 @@ public partial class SettingsViewModel : DialogViewModelBase
         IdleLockMinutes = IdleLockMinutesAsInt,
         CopyPasswordOnInsert = CopyPasswordOnInsert,
         CustomThemes = CustomThemes.ToList(),
+
+        // Carried through explicitly. Anything this dialog forgets to copy is
+        // silently reset to its default when the settings are saved — which for
+        // the second backup location would quietly switch backups off.
+        BackupVersions = BackupVersionsAsInt,
+        MirrorDirectory = string.IsNullOrWhiteSpace(MirrorDirectory) ? null : MirrorDirectory.Trim(),
     });
 
     /// <summary>

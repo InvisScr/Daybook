@@ -100,6 +100,31 @@ public static class FileDialogService
     }
 
     /// <summary>
+    /// Asks where to put a backup archive and returns the chosen path without
+    /// writing anything — the caller fills it.
+    /// </summary>
+    public static async Task<string?> PickArchiveDestinationAsync(string title, string suggestedName)
+    {
+        var window = (Application.Current?.ApplicationLifetime
+            as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
+        if (window is null) return null;
+
+        var file = await window.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = title,
+            SuggestedFileName = suggestedName,
+            DefaultExtension = "zip",
+            ShowOverwritePrompt = true,
+            FileTypeChoices = new List<FilePickerFileType>
+            {
+                new("Zip archive") { Patterns = new[] { "*.zip" } },
+            },
+        });
+
+        return file?.TryGetLocalPath();
+    }
+
+    /// <summary>
     /// Asks for an existing JSON file to read, and returns its path. Null if
     /// the user cancelled, or there is no window — the headless test platform.
     /// </summary>

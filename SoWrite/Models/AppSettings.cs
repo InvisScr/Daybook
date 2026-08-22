@@ -59,5 +59,24 @@ public sealed class AppSettings
     /// </summary>
     [JsonPropertyName("customThemes")] public List<CustomTheme> CustomThemes { get; set; } = new();
 
+    /// <summary>
+    /// How many previous versions of each stored file to keep beside it. Zero
+    /// keeps none.
+    ///
+    /// Versions answer the common loss — something was overwritten or deleted
+    /// and you want it back. They sit next to the data, so they are no help
+    /// against a failing disk; <see cref="MirrorDirectory"/> is what covers
+    /// that.
+    /// </summary>
+    [JsonPropertyName("backupVersions")] public int BackupVersions { get; set; } = 10;
+
+    /// <summary>
+    /// A second location the whole store is copied to, or null for none.
+    ///
+    /// Worth pointing at another disk. A copy on the same disk as the original
+    /// survives a mistake but not the drive it lives on.
+    /// </summary>
+    [JsonPropertyName("mirrorDirectory")] public string? MirrorDirectory { get; set; }
+
     [JsonPropertyName("window")] public WindowPlacement Window { get; set; } = new();
 }
