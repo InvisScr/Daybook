@@ -78,5 +78,18 @@ public sealed class AppSettings
     /// </summary>
     [JsonPropertyName("mirrorDirectory")] public string? MirrorDirectory { get; set; }
 
+    /// <summary>
+    /// Last top-level screen: 0 for notes, 1 for tracker. Numeric so session
+    /// state never copies a user-visible title into the preferences file.
+    /// </summary>
+    [JsonPropertyName("lastMode")] public int LastMode { get; set; }
+
+    /// <summary>
+    /// Position in the visible folder list to reopen, or -1 for the folder
+    /// list itself. Tab and document selections remain in the vault payload as
+    /// opaque ids, encrypted whenever their containing level is protected.
+    /// </summary>
+    [JsonPropertyName("lastFolderIndex")] public int LastFolderIndex { get; set; } = -1;
+
     [JsonPropertyName("window")] public WindowPlacement Window { get; set; } = new();
 }

@@ -76,6 +76,11 @@ public sealed class TrayController
         // some seconds after launch — which looks exactly like a crash.
         TrayIcon.SetIcons(app, new TrayIcons { _icon });
 
+        // TrayIcon.Clicked is the platform's primary activation (normally a
+        // left click). The context-menu click remains available for actions;
+        // primary activation simply brings back exactly what was showing.
+        _icon.Clicked += (_, _) => Dispatcher.UIThread.Post(Show);
+
         // Only once the tray is genuinely there, so a hidden window always has
         // something to bring it back.
         //

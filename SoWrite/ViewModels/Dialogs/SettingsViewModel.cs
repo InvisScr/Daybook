@@ -11,21 +11,16 @@ using SoWrite.Services;
 namespace SoWrite.ViewModels.Dialogs;
 
 /// <summary>
-/// Application preferences. The theme previews live as you change it — the
-/// dialog is drawn in the theme it is selecting — and Cancel puts the original
-/// back.
+/// Application preferences. Every change is applied and persisted immediately,
+/// so closing the dialog never has to decide which half of the screen is pending.
 ///
 /// Custom themes are edited here too, through a nested theme editor. They are
-/// held in this view model until Save, so cancelling the settings dialog
-/// discards a newly created theme along with everything else — a dialog that
-/// silently committed half its changes on Cancel would be worse than one that
-/// committed none.
+/// persisted as soon as the nested editor accepts them.
 /// </summary>
 public partial class SettingsViewModel : DialogViewModelBase
 {
-    private readonly string _originalTheme;
-    private readonly double _originalFontSize;
     private readonly IDialogHost? _host;
+    private readonly Action<AppSettings>? _apply;
 
     /// <summary>
     /// Nullable because the ListBox it is bound to clears its own selection when
@@ -61,14 +56,12 @@ public partial class SettingsViewModel : DialogViewModelBase
     /// still works — minus theme editing — anywhere a host is not available.
     /// </param>
     public SettingsViewModel(AppSettings settings, IDialogHost? host = null,
-        StorageSettingsViewModel? storage = null)
+        StorageSettingsViewModel? storage = null, Action<AppSettings>? apply = null)
     {
         Title = "Settings";
         _host = host;
+        _apply = apply;
         Storage = storage;
-
-        _originalTheme = settings.Theme;
-        _originalFontSize = settings.EditorFontSize;
         _editorFontSize = settings.EditorFontSize;
         _idleLockMinutes = settings.IdleLockMinutes;
         _copyPasswordOnInsert = settings.CopyPasswordOnInsert;
@@ -89,6 +82,8 @@ public partial class SettingsViewModel : DialogViewModelBase
 
     public int IdleLockMinutesAsInt => (int)IdleLockMinutes;
 
+    public string IdleLockLabel => IdleLockMinutesAsInt == 0 ? "Off" : $"{IdleLockMinutesAsInt} min";
+
     /// <summary>Spells out what zero means, since "0 minutes" reads as a mistake.</summary>
     public string IdleLockDescription => IdleLockMinutesAsInt == 0
         ? "Never lock on idle"
@@ -96,22 +91,40 @@ public partial class SettingsViewModel : DialogViewModelBase
 
     public int EditorFontSizeAsInt => (int)EditorFontSize;
 
+    public string EditorFontSizeLabel => $"{EditorFontSizeAsInt} pt";
+
     public int BackupVersionsAsInt => (int)BackupVersions;
+
+    public string BackupVersionsLabel => BackupVersionsAsInt == 1
+        ? "1 version"
+        : $"{BackupVersionsAsInt} versions";
 
     public string BackupVersionsDescription => BackupVersionsAsInt == 0
         ? "Keep no previous versions"
         : $"Keep the last {BackupVersionsAsInt} version{(BackupVersionsAsInt == 1 ? "" : "s")} "
           + "of each folder";
 
+    public string BackupCaptureDescription => BackupVersionsAsInt == 0
+        ? "Version capture is off."
+        : "SoWrite captures the previous contents just before saving a changed folder or tracker. "
+          + "For each file, it captures at most one version every five minutes.";
+
     public bool HasMirror => !string.IsNullOrWhiteSpace(MirrorDirectory);
 
     partial void OnBackupVersionsChanged(double value)
     {
         OnPropertyChanged(nameof(BackupVersionsAsInt));
+        OnPropertyChanged(nameof(BackupVersionsLabel));
         OnPropertyChanged(nameof(BackupVersionsDescription));
+        OnPropertyChanged(nameof(BackupCaptureDescription));
+        ApplyCurrent();
     }
 
-    partial void OnMirrorDirectoryChanged(string value) => OnPropertyChanged(nameof(HasMirror));
+    partial void OnMirrorDirectoryChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasMirror));
+        ApplyCurrent();
+    }
 
     /// <summary>Picks the second location, so it need not be typed by hand.</summary>
     [RelayCommand]
@@ -137,8 +150,10 @@ public partial class SettingsViewModel : DialogViewModelBase
     partial void OnEditorFontSizeChanged(double value)
     {
         OnPropertyChanged(nameof(EditorFontSizeAsInt));
+        OnPropertyChanged(nameof(EditorFontSizeLabel));
         OnPropertyChanged(nameof(EditorFontSizeDescription));
         TypographyManager.Apply(value);
+        ApplyCurrent();
     }
 
     /// <summary>Editing and deleting only apply to the user's own themes.</summary>
@@ -152,14 +167,22 @@ public partial class SettingsViewModel : DialogViewModelBase
     partial void OnIdleLockMinutesChanged(double value)
     {
         OnPropertyChanged(nameof(IdleLockMinutesAsInt));
+        OnPropertyChanged(nameof(IdleLockLabel));
         OnPropertyChanged(nameof(IdleLockDescription));
+        ApplyCurrent();
     }
+
+    partial void OnCopyPasswordOnInsertChanged(bool value) => ApplyCurrent();
 
     /// <summary>Applying a theme immediately is the only honest way to preview it.</summary>
     partial void OnSelectedThemeChanged(ThemePalette? value)
     {
         OnPropertyChanged(nameof(CanEditSelected));
-        if (value is not null) ThemeManager.ApplyPalette(value);
+        if (value is not null)
+        {
+            ThemeManager.ApplyPalette(value);
+            ApplyCurrent();
+        }
     }
 
     // ---- Custom themes -----------------------------------------------------
@@ -206,6 +229,7 @@ public partial class SettingsViewModel : DialogViewModelBase
             Themes.Add(palette);
 
         SelectedTheme = palette;
+        ApplyCurrent();
     }
 
     [RelayCommand]
@@ -225,12 +249,12 @@ public partial class SettingsViewModel : DialogViewModelBase
         // Never leave nothing selected: fall back to the first built-in, which
         // is guaranteed to still be there.
         SelectedTheme = Themes.FirstOrDefault() ?? ThemeManager.Default;
+        ApplyCurrent();
     }
 
     // ---- Result ------------------------------------------------------------
 
-    [RelayCommand]
-    private void Save() => Complete(new AppSettings
+    private AppSettings CurrentSettings() => new()
     {
         Theme = (SelectedTheme ?? ThemeManager.Default).Key,
         EditorFontSize = EditorFontSizeAsInt,
@@ -243,16 +267,13 @@ public partial class SettingsViewModel : DialogViewModelBase
         // the second backup location would quietly switch backups off.
         BackupVersions = BackupVersionsAsInt,
         MirrorDirectory = string.IsNullOrWhiteSpace(MirrorDirectory) ? null : MirrorDirectory.Trim(),
-    });
+    };
 
-    /// <summary>
-    /// Reverts the live theme preview before dismissing. The custom themes
-    /// edited in this dialog go with it — they were only ever held here.
-    /// </summary>
-    public override void Cancel()
-    {
-        ThemeManager.Apply(_originalTheme);
-        TypographyManager.Apply(_originalFontSize);
-        base.Cancel();
-    }
+    private void ApplyCurrent() => _apply?.Invoke(CurrentSettings());
+
+    [RelayCommand]
+    private void Close() => Complete(null);
+
+    /// <summary>Escape and backdrop clicks mean Close now; there is nothing pending.</summary>
+    public override void Cancel() => Close();
 }

@@ -42,7 +42,7 @@ public sealed partial class TrackerEntryViewModel : ViewModelBase
 
     public string Id => _log.Id;
 
-    public string TimeText => _log.Timestamp.ToString("h:mm:ss tt");
+    public string TimeText => _log.HasKnownTime ? _log.Timestamp.ToString("h:mm:ss tt") : "Time unknown";
 
     public TimeSpan? SincePrevious { get; }
 
@@ -99,6 +99,21 @@ public partial class TrackerViewModel : ViewModelBase
     [ObservableProperty] private string _title;
     [ObservableProperty] private TrackerItem _activeItem;
     [ObservableProperty] private string? _statusMessage;
+    private int _statusRevision;
+
+    /// <summary>
+    /// Advances for every report, including the same message twice. A normal
+    /// property setter intentionally suppresses identical values, but the view
+    /// still has to draw attention to a repeated refused action.
+    /// </summary>
+    public int StatusRevision => _statusRevision;
+
+    private void Report(string? message)
+    {
+        StatusMessage = message;
+        _statusRevision++;
+        OnPropertyChanged(nameof(StatusRevision));
+    }
 
     [ObservableProperty] private StatWindowOption _countWindow;
     [ObservableProperty] private StatWindowOption _averageWindow;
@@ -291,7 +306,7 @@ public partial class TrackerViewModel : ViewModelBase
         _data.Logs.Add(new TrackerLog { ItemId = ActiveItem.Id, Timestamp = Now });
         Save();
         RebuildAll();
-        StatusMessage = null;
+        Report(null);
     }
 
     /// <summary>
@@ -306,14 +321,14 @@ public partial class TrackerViewModel : ViewModelBase
         var last = TrackerStats.LastEntry(ActiveLogs);
         if (last is null)
         {
-            StatusMessage = "Nothing to undo.";
+            Report("Nothing to undo.");
             return;
         }
 
         _data.Logs.RemoveAll(l => l.Id == last.Id);
         Save();
         RebuildAll();
-        StatusMessage = $"Removed the entry from {last.Timestamp:h:mm:ss tt}.";
+        Report($"Removed the entry from {last.Timestamp:h:mm:ss tt}.");
     }
 
     [RelayCommand]
@@ -347,7 +362,7 @@ public partial class TrackerViewModel : ViewModelBase
         if (name is null || name == ActiveItem.Name) return;
 
         CommitItemName(name);
-        StatusMessage = $"Renamed to “{ActiveItem.Name}”.";
+        Report($"Renamed to “{ActiveItem.Name}”.");
     }
 
     /// <summary>
@@ -365,7 +380,7 @@ public partial class TrackerViewModel : ViewModelBase
         // active item — Normalize would invent one back on the next load.
         if (Items.Count <= 1)
         {
-            StatusMessage = "This is the only item, so it cannot be deleted. Rename it instead.";
+            Report("This is the only item, so it cannot be deleted. Rename it instead.");
             return;
         }
 
@@ -395,7 +410,7 @@ public partial class TrackerViewModel : ViewModelBase
         Save();
         RebuildAll();
 
-        StatusMessage = $"Deleted “{doomed.Name}”.";
+        Report($"Deleted “{doomed.Name}”.");
     }
 
     [RelayCommand]
@@ -430,12 +445,12 @@ public partial class TrackerViewModel : ViewModelBase
         }
         catch (TrackerImportException ex)
         {
-            StatusMessage = ex.Message;
+            Report(ex.Message);
             return;
         }
         catch (Exception ex)
         {
-            StatusMessage = $"Could not read that file: {ex.Message}";
+            Report($"Could not read that file: {ex.Message}");
             return;
         }
 
@@ -468,7 +483,7 @@ public partial class TrackerViewModel : ViewModelBase
         Save();
         RebuildAll();
 
-        StatusMessage = SummariseImport(report);
+        Report(SummariseImport(report));
     }
 
     /// <summary>Writes the active item's entries out as CSV.</summary>
@@ -481,11 +496,11 @@ public partial class TrackerViewModel : ViewModelBase
         try
         {
             var saved = await FileDialogService.SaveCsvAsync($"{name}-entries.csv", csv);
-            StatusMessage = saved is null ? null : $"Exported to {saved}.";
+            Report(saved is null ? null : $"Exported to {saved}.");
         }
         catch (Exception ex)
         {
-            StatusMessage = $"Could not export: {ex.Message}";
+            Report($"Could not export: {ex.Message}");
         }
     }
 
@@ -777,15 +792,46 @@ public partial class TrackerViewModel : ViewModelBase
     {
         if (day?.Date is not { } date) return;
 
-        var rows = TrackerStats.WithGaps(TrackerStats.OnDay(ActiveLogs, date))
-            .Select(e => new DayEntryRow(
-                e.Log.Timestamp.ToString("h:mm:ss tt"),
-                DescribeGap(e.SincePrevious),
-                e.Log.Remark))
-            .ToList();
+        IReadOnlyList<DayEntryData> LoadRows() =>
+            TrackerStats.WithGaps(TrackerStats.OnDay(ActiveLogs, date))
+                .Select(e => new DayEntryData(
+                    e.Log.Id,
+                    e.Log.HasKnownTime ? e.Log.Timestamp.ToString("h:mm:ss tt") : "Time unknown",
+                    DescribeGap(e.SincePrevious),
+                    e.Log.Remark))
+                .ToList();
 
-        await _host.ShowDialogAsync(
-            new DayEntriesViewModel(date.ToString("dddd d MMMM yyyy"), rows));
+        void Add(int count, bool timeKnown, int hour, int minute)
+        {
+            var local = date.ToDateTime(new TimeOnly(timeKnown ? hour : 12, timeKnown ? minute : 0));
+            var at = new DateTimeOffset(local, TimeZoneInfo.Local.GetUtcOffset(local));
+            for (var i = 0; i < count; i++)
+                _data.Logs.Add(new TrackerLog
+                {
+                    ItemId = ActiveItem.Id,
+                    Timestamp = at,
+                    TimeKnown = timeKnown ? null : false,
+                });
+
+            _data.Logs = _data.Logs.OrderBy(l => l.Timestamp).ToList();
+            Save();
+            RebuildAll();
+            Report($"Added {count} corrected entr{(count == 1 ? "y" : "ies")} to {date:d MMM yyyy}.");
+        }
+
+        void Remove(string id)
+        {
+            if (_data.Logs.RemoveAll(l => l.Id == id) == 0) return;
+            Save();
+            RebuildAll();
+            Report($"Removed one entry from {date:d MMM yyyy}.");
+        }
+
+        var today = DateOnly.FromDateTime(Now.Date);
+        var defaultKnown = date == today;
+        await _host.ShowDialogAsync(new DayEntriesViewModel(
+            date.ToString("dddd d MMMM yyyy"), LoadRows, Add, Remove,
+            defaultKnown, defaultKnown ? Now.Hour : 12, defaultKnown ? Now.Minute : 0));
     }
 
     private void RefreshGraphs()
@@ -953,7 +999,7 @@ public partial class TrackerViewModel : ViewModelBase
         {
             // Losing the window is worse than losing one write; the entry is
             // still in memory and the next save will carry it.
-            StatusMessage = $"Could not save: {ex.Message}";
+            Report($"Could not save: {ex.Message}");
         }
     }
 }

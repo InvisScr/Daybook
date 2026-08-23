@@ -60,6 +60,10 @@ public partial class StartupViewModel : ViewModelBase
 
     public bool HasFolders => Folders.Count > 0;
 
+    /// <summary>Reopens a remembered numeric position without persisting its title.</summary>
+    public Task OpenAtIndexAsync(int index) =>
+        index >= 0 && index < Folders.Count ? Open(Folders[index]) : Task.CompletedTask;
+
     [RelayCommand]
     public void Refresh()
     {

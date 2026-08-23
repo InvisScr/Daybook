@@ -66,6 +66,9 @@ public partial class FolderViewModel : ViewModelBase
 
     public bool IsFolderProtected => _file.Protection is not null;
 
+    /// <summary>Used only to turn the open folder back into a numeric list position.</summary>
+    public string FilePath => _path;
+
     private FolderViewModel(VaultStore store, IDialogHost host, string path, VaultFile file,
         FolderPayload payload, SecretKey? folderKey)
     {

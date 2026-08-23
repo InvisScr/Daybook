@@ -48,8 +48,13 @@ public static class TrayWindowBehaviour
             {
                 try
                 {
-                    // The user may have restored it again before this ran.
-                    if (window.WindowState != WindowState.Minimized) return;
+                    // Withdraw the task-bar entry before changing the state
+                    // back to Normal. Some Linux window managers briefly
+                    // report Normal again during a task-bar minimise. Treating
+                    // that bounce as a restore used to abandon this transition
+                    // with `hiding` still true, so every later minimise was
+                    // ignored and went to the task bar.
+                    window.ShowInTaskbar = false;
 
                     // Un-minimise first, then hide on the following turn.
                     //
@@ -98,8 +103,14 @@ public static class TrayWindowBehaviour
     /// <summary>Brings a window back from the tray.</summary>
     public static void Restore(Window window)
     {
-        window.Show();
+        // A full hide/show repairs the native surface too. In particular, it
+        // recovers a compositor that left an outline mapped after a raced
+        // task-bar restore instead of asking Show() to operate on a window it
+        // already considers visible.
+        window.Hide();
         window.WindowState = WindowState.Normal;
+        window.ShowInTaskbar = true;
+        window.Show();
         window.Activate();
     }
 

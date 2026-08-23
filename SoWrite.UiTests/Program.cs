@@ -1433,7 +1433,7 @@ double scrollToSurviveDisk;
         Check("theme preview applied live", previewed == Color.Parse("#FFFFFF"), previewed.ToString());
         Capture(main, "theme-light-preview");
 
-        st.SaveCommand.Execute(null);
+        st.CloseCommand.Execute(null);
     }
     Pump();
 
@@ -1450,7 +1450,7 @@ double scrollToSurviveDisk;
         && rehydrated.Current.IdleLockMinutes == 25
         && !rehydrated.Current.CopyPasswordOnInsert);
 
-    // Cancelling must roll the preview back rather than leave it applied.
+    // Closing must keep an immediately applied preference.
     var cancelTask = vm.ShowSettingsAsync();
     Pump();
     if (vm.Dialog is SettingsViewModel st2)
@@ -1464,8 +1464,8 @@ double scrollToSurviveDisk;
     }
     Pump();
     var afterCancel = (Application.Current!.Resources["AppBackground"] as ISolidColorBrush)?.Color;
-    Check("cancel reverted the theme", afterCancel == Color.Parse("#FFFFFF"), afterCancel.ToString());
-    Check("cancel left settings untouched", settingsService.Current.Theme == "Light");
+    Check("close keeps the applied theme", afterCancel == Color.Parse("#000000"), afterCancel.ToString());
+    Check("close leaves the new theme persisted", settingsService.Current.Theme == "Midnight");
 
     // Render every theme so they can be eyeballed.
     foreach (var t in ThemeManager.Available)
@@ -1641,8 +1641,8 @@ double scrollToSurviveDisk;
         // pushed off the bottom. The overlay scrolls, so they stay reachable
         // either way — which is exactly why nothing else would notice.
         var settingsSave = main.GetVisualDescendants().OfType<Button>()
-            .FirstOrDefault(b => b.Content as string == "Save");
-        Check("settings save button found", settingsSave is not null);
+            .FirstOrDefault(b => b.Content as string == "Close");
+        Check("settings close button found", settingsSave is not null);
 
         var settingsCard = main.GetVisualDescendants().OfType<Border>()
             .FirstOrDefault(b => b.Classes.Contains("dialog"));
@@ -1655,11 +1655,31 @@ double scrollToSurviveDisk;
 
             var bottom = (settingsSave.TranslatePoint(default, main)?.Y ?? 0)
                          + settingsSave.Bounds.Height;
-            Check("the settings save button is on screen", bottom <= main.Height,
+            Check("the settings close button is on screen", bottom <= main.Height,
                 $"bottom at {bottom:F0} of {main.Height}");
+
+            var originalWidth = main.Width;
+            var originalHeight = main.Height;
+            main.Width = main.MinWidth;
+            main.Height = main.MinHeight;
+            Pump();
+
+            var closeOrigin = settingsSave.TranslatePoint(default, main) ?? default;
+            var closeRight = closeOrigin.X + settingsSave.Bounds.Width;
+            var closeBottom = closeOrigin.Y + settingsSave.Bounds.Height;
+            Check("the settings close button fits at minimum window width",
+                closeRight <= main.Bounds.Width,
+                $"right at {closeRight:F0} of {main.Bounds.Width:F0}");
+            Check("the settings close button fits at minimum window height",
+                closeBottom <= main.Bounds.Height,
+                $"bottom at {closeBottom:F0} of {main.Bounds.Height:F0}");
+
+            main.Width = originalWidth;
+            main.Height = originalHeight;
+            Pump();
         }
 
-        sz.SaveCommand.Execute(null);
+        sz.CloseCommand.Execute(null);
     }
     Pump();
 
@@ -1683,7 +1703,7 @@ double scrollToSurviveDisk;
             var crowdedCard = main.GetVisualDescendants().OfType<Border>()
                 .FirstOrDefault(b => b.Classes.Contains("dialog"));
             Console.WriteLine($"DEBUG crowded card height = {crowdedCard?.Bounds.Height}");
-            Check("many themes do not push the save button off screen",
+            Check("many themes do not push the close button off screen",
                 crowdedCard is not null && crowdedCard.Bounds.Height + 48 <= main.Height,
                 $"card {crowdedCard?.Bounds.Height:F0} + margins vs {main.Height}");
             Capture(main, "dialog-settings-many-themes");
@@ -1703,7 +1723,7 @@ double scrollToSurviveDisk;
     Check("font size survives a restart",
         new SettingsService(settingsPath).Current.EditorFontSize == 20);
 
-    // Cancelling must put the previous size back, like the theme does.
+    // Closing through Escape/backdrop semantics keeps the immediately saved size.
     var sizeCancelTask = vm.ShowSettingsAsync();
     Pump();
     if (vm.Dialog is SettingsViewModel sz2)
@@ -1722,11 +1742,11 @@ double scrollToSurviveDisk;
 
     var afterCancel = main.GetVisualDescendants().OfType<TextBox>()
         .FirstOrDefault(t => t.Name == "Editor");
-    Check("cancel restored the previous font size",
-        afterCancel is not null && Math.Abs(afterCancel.FontSize - 20) < 0.01,
+    Check("close keeps the new font size",
+        afterCancel is not null && Math.Abs(afterCancel.FontSize - 30) < 0.01,
         $"{afterCancel?.FontSize}");
-    Check("cancel left the saved size untouched",
-        settingsService.Current.EditorFontSize == 20);
+    Check("close persisted the new font size",
+        settingsService.Current.EditorFontSize == 30);
 }
 
 // ---- Custom themes, through the real settings and editor dialogs ----
@@ -2005,11 +2025,10 @@ double scrollToSurviveDisk;
         Check("the new theme kept its colours",
             settings.SelectedTheme.Background == "#2A0A3C", settings.SelectedTheme.Background);
 
-        // Not registered until the settings dialog itself is saved.
-        Check("an unsaved theme is not registered yet",
-            !ThemeManager.Available.Any(t => t.Key == "Grape"));
+        Check("a new theme is registered immediately",
+            ThemeManager.Available.Any(t => t.Key == "Grape"));
 
-        settings.SaveCommand.Execute(null);
+        settings.CloseCommand.Execute(null);
     }
     Pump();
 
@@ -2059,7 +2078,7 @@ double scrollToSurviveDisk;
         Check("the theme was renamed", s2.Themes.Any(t => t.Key == "Plum"));
         Check("the old name is gone", !s2.Themes.Any(t => t.Key == "Grape"));
 
-        s2.SaveCommand.Execute(null);
+        s2.CloseCommand.Execute(null);
     }
     Pump();
 
@@ -2120,7 +2139,7 @@ double scrollToSurviveDisk;
         Check("theme deleted", !s3.Themes.Any(t => t.IsCustom));
         Check("selection fell back to a built-in", !s3.SelectedTheme.IsCustom);
 
-        s3.SaveCommand.Execute(null);
+        s3.CloseCommand.Execute(null);
     }
     Pump();
 
@@ -3108,6 +3127,36 @@ if (entry is not null)
             dayDialog.Entries[1].SincePreviousText.Contains("since last", StringComparison.Ordinal),
             dayDialog.Entries[1].SincePreviousText);
 
+        var originalIds = dayDialog.Entries.Select(e => e.Id).ToHashSet();
+        var hourlyBeforeCorrection = tracker.AllTimeBars.Sum(b => b.Count);
+
+        dayDialog.Quantity = 2;
+        dayDialog.TimeKnown = false;
+        dayDialog.AddEntriesCommand.Execute(null);
+        Pump();
+        Check("unknown-time corrections increase the day's count",
+            dayDialog.Entries.Count == 4, dayDialog.Entries.Count.ToString());
+        Check("unknown-time corrections are labelled honestly",
+            dayDialog.Entries.Count(e => e.TimeText == "Time unknown") == 2);
+        Check("unknown-time corrections do not alter hourly distributions",
+            tracker.AllTimeBars.Sum(b => b.Count) == hourlyBeforeCorrection);
+
+        dayDialog.Quantity = 1;
+        dayDialog.TimeKnown = true;
+        dayDialog.Hour = 3;
+        dayDialog.Minute = 15;
+        dayDialog.AddEntriesCommand.Execute(null);
+        Pump();
+        Check("a known-time correction enters its chosen hour",
+            tracker.AllTimeBars.Sum(b => b.Count) == hourlyBeforeCorrection + 1);
+
+        foreach (var correction in dayDialog.Entries.Where(e => !originalIds.Contains(e.Id)).ToList())
+            correction.RemoveCommand.Execute(null);
+        Pump();
+        Check("individual corrections can be removed again", dayDialog.Entries.Count == 2);
+        Check("removing corrections restores the hourly distribution",
+            tracker.AllTimeBars.Sum(b => b.Count) == hourlyBeforeCorrection);
+
         // A remark is its own column, so its later lines wrap under the first
         // one rather than back to the left margin under the timestamp.
         var remarkCell = trackerWindow.GetVisualDescendants().OfType<TextBlock>()
@@ -3119,6 +3168,53 @@ if (entry is not null)
         Check("the day dialog offers no Cancel",
             !trackerWindow.GetVisualDescendants().OfType<Button>()
                 .Any(b => b.Content as string == "Cancel" && b.IsVisible));
+
+        // Exercise the widest legal text in every spinner. A 100px control
+        // leaves too little room after its two buttons and clips two digits.
+        dayDialog.Quantity = 50;
+        dayDialog.Hour = 23;
+        dayDialog.Minute = 59;
+        Pump();
+        var correctionSpinners = trackerWindow.GetVisualDescendants()
+            .OfType<NumericUpDown>()
+            .Where(n => n.IsVisible && n.ShowButtonSpinner
+                        && n.Maximum is 23 or 50 or 59)
+            .ToList();
+        Check("all correction spinners leave room for two-digit values",
+            correctionSpinners.Count == 3
+            && correctionSpinners.All(n => n.Bounds.Width >= 116),
+            string.Join(", ", correctionSpinners.Select(n => n.Bounds.Width.ToString("F0"))));
+
+        // The dialog shell contributes 44px of padding and the overlay keeps
+        // 24px of margin on either side. Keep the fixed-width content narrow
+        // enough that neither edge is clipped at the window's minimum size.
+        var dayTitle = trackerWindow.GetVisualDescendants().OfType<TextBlock>()
+            .FirstOrDefault(t => t.Text == dayDialog.Title);
+        var firstTime = trackerWindow.GetVisualDescendants().OfType<TextBlock>()
+            .FirstOrDefault(t => t.Text == dayDialog.Entries[0].TimeText);
+        var dayClose = trackerWindow.GetVisualDescendants().OfType<Button>()
+            .FirstOrDefault(b => b.Content as string == "Close" && b.IsVisible);
+        Check("the day dialog edge controls are present",
+            dayTitle is not null && firstTime is not null && dayClose is not null);
+
+        var originalDayWidth = trackerWindow.Width;
+        trackerWindow.Width = trackerWindow.MinWidth;
+        Pump();
+
+        var titleLeft = dayTitle?.TranslatePoint(default, trackerWindow)?.X ?? -1;
+        var timeLeft = firstTime?.TranslatePoint(default, trackerWindow)?.X ?? -1;
+        var closeOrigin = dayClose?.TranslatePoint(default, trackerWindow) ?? default;
+        var closeRight = closeOrigin.X + (dayClose?.Bounds.Width ?? 0);
+        Check("the day title fits at minimum window width", titleLeft >= 0,
+            $"left at {titleLeft:F0}");
+        Check("the day rows fit at minimum window width", timeLeft >= 0,
+            $"left at {timeLeft:F0}");
+        Check("the day close button fits at minimum window width",
+            closeRight <= trackerWindow.Bounds.Width,
+            $"right at {closeRight:F0} of {trackerWindow.Bounds.Width:F0}");
+
+        trackerWindow.Width = originalDayWidth;
+        Pump();
 
         Capture(trackerWindow, "tracker-day-detail");
 
@@ -3144,11 +3240,12 @@ if (entry is not null)
 
             var longGapTask = trackerVm.ShowDialogAsync(new DayEntriesViewModel(
                 "Widest case",
-                new[]
+                () => new[]
                 {
-                    new DayEntryRow("12:00:00 AM", "", "first"),
-                    new DayEntryRow("11:59:59 PM", widest, "a remark right beside it"),
-                }));
+                    new DayEntryData("first", "12:00:00 AM", "", "first"),
+                    new DayEntryData("second", "11:59:59 PM", widest, "a remark right beside it"),
+                },
+                (_, _, _, _) => { }, _ => { }, false, 12, 0));
 
             PumpUntil(() => trackerVm.Dialog is DayEntriesViewModel { Title: "Widest case" },
                 "the widest-case day dialog opens");
@@ -3426,6 +3523,24 @@ if (entry is not null)
         Check("and it says why rather than doing nothing",
             tracker.StatusMessage?.Contains("only item", StringComparison.Ordinal) == true,
             tracker.StatusMessage);
+        var animatedStatus = trackerWindow.GetVisualDescendants().OfType<TextBlock>()
+            .FirstOrDefault(t => t.Name == "StatusText");
+        var animatedBar = trackerWindow.GetVisualDescendants().OfType<Border>()
+            .FirstOrDefault(t => t.Name == "StatusBar");
+        Check("a new status message starts its attention animation",
+            animatedStatus?.Classes.Contains("attention") == true
+            && animatedBar?.Classes.Contains("attention") == true);
+
+        var firstRevision = tracker.StatusRevision;
+        var repeatedLastTask = tracker.DeleteItemCommand.ExecuteAsync(null);
+        Pump();
+        Check("an identical status report still advances the animation signal",
+            tracker.StatusRevision == firstRevision + 1,
+            $"{firstRevision} -> {tracker.StatusRevision}");
+        Check("an identical status report restarts the attention animation",
+            animatedStatus?.Classes.Contains("attention") == true
+            && animatedBar?.Classes.Contains("attention") == true);
+        Finish(repeatedLastTask, "the repeated refused delete completes");
         Finish(lastTask, "the refused delete completes");
         Check("the item survives", tracker.Items.Count == 1);
     }
@@ -3613,6 +3728,8 @@ if (entry is not null)
 
     Check("minimising hides the window instead of leaving it in the task bar",
         !trayWindow.IsVisible);
+    Check("a tray-hidden window is withdrawn from the task bar",
+        !trayWindow.ShowInTaskbar);
 
     // Hidden while still flagged minimised, it would come back from the tray
     // minimised again and the tray item would look like it did nothing.
@@ -3627,6 +3744,7 @@ if (entry is not null)
     Pump();
     Check("restoring from the tray brings the window back",
         trayWindow.IsVisible && trayWindow.WindowState == WindowState.Normal);
+    Check("restoring puts the window back in the task bar", trayWindow.ShowInTaskbar);
 
     // Minimising again must work a second time, not just once — the deferred
     // hide carries a re-entrancy guard that has to be released properly.
@@ -3635,6 +3753,19 @@ if (entry is not null)
     Check("minimising works again after a restore", !trayWindow.IsVisible);
     TrayWindowBehaviour.Restore(trayWindow);
     Pump();
+
+    // Some desktops bounce back to Normal before the deferred handler runs
+    // when minimising by clicking the focused task-bar icon. The minimise must
+    // still complete, and the state machine must remain usable afterwards.
+    trayWindow.WindowState = WindowState.Minimized;
+    trayWindow.WindowState = WindowState.Normal;
+    PumpUntil(() => !trayWindow.IsVisible, "a task-bar state bounce still goes to the tray");
+    Check("the bounced minimise is withdrawn from the task bar", !trayWindow.ShowInTaskbar);
+    TrayWindowBehaviour.Restore(trayWindow);
+    Pump();
+    Check("the bounced window restores with its content surface",
+        trayWindow.IsVisible && trayWindow.WindowState == WindowState.Normal
+        && trayWindow.ShowInTaskbar);
 
     // Closing is not intercepted: the close button means close.
     var closed = false;
@@ -3672,33 +3803,40 @@ if (entry is not null)
     settingsService.Current.BackupVersions = 7;
     settingsService.Current.MirrorDirectory = mirrorAt;
 
-    var backupDialog = new SettingsViewModel(settingsService.Current);
+    AppSettings? appliedBackup = null;
+    var backupDialog = new SettingsViewModel(settingsService.Current,
+        apply: value => appliedBackup = value);
 
     Check("the dialog shows the retention in force", backupDialog.BackupVersionsAsInt == 7);
+    Check("the dialog explains when versions are captured",
+        backupDialog.BackupCaptureDescription.Contains("before saving")
+        && backupDialog.BackupCaptureDescription.Contains("five minutes"),
+        backupDialog.BackupCaptureDescription);
     Check("and the second location", backupDialog.MirrorDirectory == mirrorAt);
     Check("and knows it has one", backupDialog.HasMirror);
 
     // Anything the dialog forgets to carry is reset to its default on save.
     // For the second location that would silently switch backups off, which is
     // the sort of thing nobody notices until they need the copy.
-    var back = backupDialog.SaveCommand;
-    back.Execute(null);
-    var result = Settle(backupDialog.Completion, "the settings dialog closes") as AppSettings;
+    backupDialog.CopyPasswordOnInsert = !backupDialog.CopyPasswordOnInsert;
+    backupDialog.CloseCommand.Execute(null);
+    Settle(backupDialog.Completion, "the settings dialog closes");
 
-    Check("saving carries the retention through", result?.BackupVersions == 7,
-        result?.BackupVersions.ToString());
+    Check("an immediate update carries the retention through", appliedBackup?.BackupVersions == 7,
+        appliedBackup?.BackupVersions.ToString());
     Check("and does not quietly drop the second location",
-        result?.MirrorDirectory == mirrorAt, result?.MirrorDirectory);
+        appliedBackup?.MirrorDirectory == mirrorAt, appliedBackup?.MirrorDirectory);
 
     // Clearing it means none, not a path pointing at nothing.
-    var cleared = new SettingsViewModel(settingsService.Current);
+    AppSettings? appliedClear = null;
+    var cleared = new SettingsViewModel(settingsService.Current, apply: value => appliedClear = value);
     cleared.ClearMirrorCommand.Execute(null);
     Check("clearing the second location empties the field", !cleared.HasMirror);
 
-    cleared.SaveCommand.Execute(null);
-    var clearedResult = Settle(cleared.Completion, "the cleared dialog closes") as AppSettings;
+    cleared.CloseCommand.Execute(null);
+    Settle(cleared.Completion, "the cleared dialog closes");
     Check("and saves it as none rather than as blank text",
-        clearedResult?.MirrorDirectory is null);
+        appliedClear?.MirrorDirectory is null);
 
     // ---- The copy actually happens, through the shell ----
     {
@@ -3766,6 +3904,65 @@ if (entry is not null)
         Check("and a negative one means keep none",
             new SettingsService(negative.FilePath).Current.BackupVersions == 0);
     }
+}
+
+// ---- Last session reopens without writing item names into settings ----
+{
+    var home = Path.Combine(dataHome, "session-restore");
+    Directory.CreateDirectory(home);
+    var paths = AppPaths.Resolve(home).WithSettingsFile(Path.Combine(home, "settings.json"));
+    var sessionStore = new VaultStore(paths.DataDirectory);
+
+    var folderPath = sessionStore.CreateFolder("Private folder name");
+    var file = sessionStore.ReadFile(folderPath);
+    var payload = sessionStore.OpenUnprotected(file);
+    var secondTab = new TabData { Title = "Private tab name" };
+    var firstDoc = new DocumentData { Title = "First private document" };
+    var secondDoc = new DocumentData { Title = "Last private document" };
+    secondTab.Documents!.Add(firstDoc);
+    secondTab.Documents.Add(secondDoc);
+    secondTab.ActiveDocumentId = secondDoc.Id;
+    payload.Tabs.Add(secondTab);
+    payload.ActiveTabId = secondTab.Id;
+    sessionStore.ApplyPayload(file, payload, null);
+    sessionStore.Save(folderPath, file);
+
+    var sessionSettings = new SettingsService(paths.SettingsFile);
+    sessionSettings.Current.LastMode = (int)AppMode.Notes;
+    sessionSettings.Current.LastFolderIndex = 0;
+    sessionSettings.Save();
+
+    var restoredNotes = new MainViewModel(sessionSettings, paths);
+    Finish(restoredNotes.RestoreSessionAsync(), "the notes session restores");
+    Check("the last folder reopens by numeric position", restoredNotes.OpenFolder is not null);
+    Check("the vault restores its own last tab",
+        restoredNotes.OpenFolder?.ActiveTab?.Id == secondTab.Id);
+    Check("the tab restores its own last document",
+        restoredNotes.OpenFolder?.ActiveDocument?.Id == secondDoc.Id);
+    restoredNotes.OnApplicationExit();
+
+    var rawSettings = File.ReadAllText(paths.SettingsFile);
+    Check("session settings do not reveal folder, tab, or document names",
+        !rawSettings.Contains("Private folder name")
+        && !rawSettings.Contains("Private tab name")
+        && !rawSettings.Contains("Last private document"));
+
+    var trackerStore = new TrackerStore(paths.DataDirectory);
+    var (trackerPath, trackerFile, trackerData) = trackerStore.OpenOrCreateDefault();
+    var rememberedItem = new TrackerItem { Name = "Private tracker item" };
+    trackerData!.Items.Add(rememberedItem);
+    trackerData.ActiveItemId = rememberedItem.Id;
+    trackerStore.ApplyData(trackerFile, trackerData, null);
+    trackerStore.Save(trackerPath, trackerFile);
+
+    sessionSettings.Current.LastMode = (int)AppMode.Tracker;
+    sessionSettings.Save();
+    var restoredTracker = new MainViewModel(sessionSettings, paths);
+    Finish(restoredTracker.RestoreSessionAsync(), "the tracker session restores");
+    Check("the last tracker screen reopens", restoredTracker.Current is TrackerViewModel);
+    Check("the tracker restores its own active item",
+        (restoredTracker.Current as TrackerViewModel)?.ActiveItem.Id == rememberedItem.Id);
+    restoredTracker.OnApplicationExit();
 }
 
 Directory.Delete(dataHome, true);

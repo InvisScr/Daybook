@@ -67,8 +67,11 @@ public sealed class BackupRunner : IDisposable
         if (_mirrorDirectory() is not { } destination)
             return (false, "No second location is set.");
 
-        if (!_running.Wait(0))
-            return (false, "A copy is already running.");
+        // An explicit request should finish with the copy up to date even when
+        // a save started the background pass a moment earlier. CopyNow is
+        // already synchronous by contract, so waiting for that pass is less
+        // surprising than making the button fail because it lost a race.
+        _running.Wait();
 
         try
         {

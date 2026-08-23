@@ -1,3 +1,6 @@
+using System.ComponentModel;
+using System.Threading;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -23,6 +26,8 @@ public partial class TrackerView : UserControl
     /// every keystroke, so by the time Escape arrives it holds the edit.
     /// </summary>
     private string? _valueBeforeEdit;
+    private TrackerViewModel? _subscribedModel;
+    private CancellationTokenSource? _statusAnimation;
 
     public TrackerView()
     {
@@ -69,7 +74,15 @@ public partial class TrackerView : UserControl
 
     private TrackerViewModel? Model => DataContext as TrackerViewModel;
 
-    private void OnAttached(object? sender, VisualTreeAttachmentEventArgs e) => Model?.Activate();
+    private void OnAttached(object? sender, VisualTreeAttachmentEventArgs e)
+    {
+        _subscribedModel = Model;
+        if (_subscribedModel is null) return;
+
+        _subscribedModel.PropertyChanged += OnModelPropertyChanged;
+        _subscribedModel.Activate();
+        if (_subscribedModel.StatusMessage is not null) RestartStatusAnimation();
+    }
 
     /// <summary>
     /// Stops the per-second tick when the view goes away.
@@ -78,7 +91,50 @@ public partial class TrackerView : UserControl
     /// in the tray, so a tick left running would wake the process once a second
     /// for a view nobody is looking at, all day.
     /// </summary>
-    private void OnDetached(object? sender, VisualTreeAttachmentEventArgs e) => Model?.Deactivate();
+    private void OnDetached(object? sender, VisualTreeAttachmentEventArgs e)
+    {
+        _statusAnimation?.Cancel();
+        _statusAnimation?.Dispose();
+        _statusAnimation = null;
+
+        if (_subscribedModel is null) return;
+        _subscribedModel.PropertyChanged -= OnModelPropertyChanged;
+        _subscribedModel.Deactivate();
+        _subscribedModel = null;
+    }
+
+    private void OnModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(TrackerViewModel.StatusRevision)
+            && _subscribedModel?.StatusMessage is not null)
+            RestartStatusAnimation();
+    }
+
+    /// <summary>Removes and re-adds the class so even rapid updates restart the cue.</summary>
+    private async void RestartStatusAnimation()
+    {
+        _statusAnimation?.Cancel();
+        _statusAnimation?.Dispose();
+        var animation = _statusAnimation = new CancellationTokenSource();
+
+        StatusText.Classes.Remove("attention");
+        StatusBar.Classes.Remove("attention");
+        await Task.Yield();
+        if (animation.IsCancellationRequested) return;
+        StatusText.Classes.Add("attention");
+        StatusBar.Classes.Add("attention");
+
+        try
+        {
+            await Task.Delay(1850, animation.Token);
+            StatusText.Classes.Remove("attention");
+            StatusBar.Classes.Remove("attention");
+        }
+        catch (TaskCanceledException)
+        {
+            // A newer message owns the class now.
+        }
+    }
 
     // FocusChangedEventArgs, not GotFocusEventArgs: Avalonia 12 renamed it.
     private void OnFieldGotFocus(object? sender, FocusChangedEventArgs e) =>

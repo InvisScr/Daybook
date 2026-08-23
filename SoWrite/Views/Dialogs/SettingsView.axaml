@@ -1,194 +1,90 @@
-<UserControl xmlns="https://github.com/avaloniaui"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:vm="using:SoWrite.ViewModels.Dialogs"
-             xmlns:svc="using:SoWrite.Services"
-             x:Class="SoWrite.Views.Dialogs.SettingsView"
-             x:DataType="vm:SettingsViewModel"
-             Width="470">
-
+<UserControl xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:SoWrite.ViewModels.Dialogs" xmlns:svc="using:SoWrite.Services"
+             x:Class="SoWrite.Views.Dialogs.SettingsView" x:DataType="vm:SettingsViewModel"
+             Width="620" Height="380">
     <UserControl.Styles>
-        <Style Selector="ListBox.themes">
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="Padding" Value="0" />
-        </Style>
-        <Style Selector="ListBox.themes ListBoxItem">
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="Padding" Value="4" />
-            <Setter Property="Margin" Value="0,0,8,8" />
-            <Setter Property="CornerRadius" Value="8" />
-        </Style>
-        <Style Selector="ListBox.themes ListBoxItem:selected /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource AppAccentDim}" />
-        </Style>
-        <Style Selector="ListBox.themes ListBoxItem:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource AppSurfaceHover}" />
-        </Style>
+        <Style Selector="ListBox.themes"><Setter Property="Background" Value="Transparent"/><Setter Property="Padding" Value="0"/></Style>
+        <Style Selector="ListBox.themes ListBoxItem"><Setter Property="Background" Value="Transparent"/><Setter Property="Padding" Value="4"/><Setter Property="Margin" Value="0,0,8,8"/><Setter Property="CornerRadius" Value="8"/></Style>
+        <Style Selector="ListBox.themes ListBoxItem:selected /template/ ContentPresenter"><Setter Property="Background" Value="{DynamicResource AppAccentDim}"/></Style>
+        <Style Selector="ListBox.themes ListBoxItem:pointerover /template/ ContentPresenter"><Setter Property="Background" Value="{DynamicResource AppSurfaceHover}"/></Style>
+        <Style Selector="TabControl.settings-tabs TabStrip"><Setter Property="Width" Value="142"/><Setter Property="Margin" Value="0,0,18,0"/></Style>
+        <Style Selector="TabControl.settings-tabs TabItem"><Setter Property="HorizontalContentAlignment" Value="Left"/><Setter Property="FontSize" Value="15"/><Setter Property="Padding" Value="12,9"/></Style>
+        <Style Selector="Border.setting-card"><Setter Property="Background" Value="{DynamicResource AppBackground}"/><Setter Property="BorderBrush" Value="{DynamicResource AppBorder}"/><Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="8"/><Setter Property="Padding" Value="14"/></Style>
     </UserControl.Styles>
 
     <Grid RowDefinitions="Auto,*,Auto">
-        <TextBlock Grid.Row="0" Text="{Binding Title}" Classes="h2" Margin="0,0,0,13" />
+        <StackPanel Grid.Row="0" Spacing="3" Margin="0,0,0,14">
+            <TextBlock Text="{Binding Title}" Classes="h2"/>
+            <TextBlock Text="Changes are saved immediately." Classes="faint"/>
+        </StackPanel>
 
-        <!-- Only the body scrolls; Cancel and Save stay put however tall this
-             dialog grows or however short the window gets. -->
-        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
-                      HorizontalScrollBarVisibility="Disabled" Padding="0,0,4,0">
-        <StackPanel Spacing="13">
-
-        <!-- Theme -->
-        <StackPanel Spacing="8">
-            <TextBlock Text="Colour theme" Classes="muted" />
-            <!-- Bounded and scrolling: the grid wraps to another row every four
-                 themes, so without a cap enough custom themes would push the
-                 dialog's own buttons off the bottom of the window. Padded on the
-                 right so the overlay scrollbar does not sit on the swatches. -->
-            <ScrollViewer MaxHeight="164" VerticalScrollBarVisibility="Auto"
-                          HorizontalScrollBarVisibility="Disabled" Padding="0,0,12,0">
-            <ListBox Classes="themes"
-                     ItemsSource="{Binding Themes}"
-                     SelectedItem="{Binding SelectedTheme, Mode=TwoWay}">
-                <ListBox.ItemsPanel>
-                    <ItemsPanelTemplate>
-                        <WrapPanel />
-                    </ItemsPanelTemplate>
-                </ListBox.ItemsPanel>
-                <ListBox.ItemTemplate>
-                    <DataTemplate x:DataType="svc:ThemePalette">
-                        <StackPanel Spacing="5" Width="92">
-                            <!-- A miniature of the app: page, panel, accent. -->
-                            <Border Height="34" CornerRadius="6" BorderThickness="1"
-                                    BorderBrush="{DynamicResource AppBorder}"
-                                    Background="{Binding PageSwatch}">
-                                <Grid ColumnDefinitions="*,*" Margin="5">
-                                    <Border Grid.Column="0" CornerRadius="3" Margin="0,0,3,0"
-                                            Background="{Binding SurfaceSwatch}" />
-                                    <Border Grid.Column="1" CornerRadius="3"
-                                            Background="{Binding AccentSwatch}" />
-                                </Grid>
-                            </Border>
-                            <StackPanel Orientation="Horizontal" Spacing="4"
-                                        HorizontalAlignment="Center">
-                                <!-- Marks the themes that are yours, and so the
-                                     ones Edit and Delete will act on. -->
-                                <TextBlock Text="✎" FontSize="10" VerticalAlignment="Center"
-                                           Classes="faint"
-                                           IsVisible="{Binding IsCustom}" />
-                                <TextBlock Text="{Binding Name}" FontSize="12"
-                                           TextTrimming="CharacterEllipsis" MaxWidth="76" />
-                            </StackPanel>
+        <TabControl Grid.Row="1" Classes="settings-tabs" TabStripPlacement="Left">
+            <TabItem Header="Appearance">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel Spacing="12" Margin="0,0,8,0">
+                        <StackPanel Spacing="3"><TextBlock Text="Colour theme" Classes="h2"/><TextBlock Text="Select a built-in theme or make one of your own." Classes="faint"/></StackPanel>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="2" IsVisible="{Binding CanUseEditor}">
+                            <Button Content="New…" Classes="flat" Command="{Binding NewThemeCommand}"/><Button Content="Duplicate" Classes="flat" Command="{Binding DuplicateSelectedThemeCommand}"/><Button Content="Edit" Classes="flat" IsEnabled="{Binding CanEditSelected}" Command="{Binding EditSelectedThemeCommand}"/><Button Content="Delete" Classes="flat" IsEnabled="{Binding CanEditSelected}" Command="{Binding DeleteSelectedThemeCommand}"/>
                         </StackPanel>
-                    </DataTemplate>
-                </ListBox.ItemTemplate>
-            </ListBox>
-            </ScrollViewer>
-            <!-- Buttons on their own row: sharing one with the hint left no room
-                 for it and simply cut the sentence off. -->
-            <StackPanel Spacing="6">
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="2"
-                            IsVisible="{Binding CanUseEditor}">
-                    <Button Content="New…" Classes="flat"
-                            ToolTip.Tip="Create a theme, starting from the selected one"
-                            Command="{Binding NewThemeCommand}" />
-                    <Button Content="Duplicate" Classes="flat"
-                            ToolTip.Tip="Copy the selected theme into one you can edit"
-                            Command="{Binding DuplicateSelectedThemeCommand}" />
-                    <Button Content="Edit" Classes="flat"
-                            ToolTip.Tip="Only your own themes can be edited"
-                            IsEnabled="{Binding CanEditSelected}"
-                            Command="{Binding EditSelectedThemeCommand}" />
-                    <Button Content="Delete" Classes="flat"
-                            IsEnabled="{Binding CanEditSelected}"
-                            Command="{Binding DeleteSelectedThemeCommand}" />
-                </StackPanel>
-                <TextBlock Classes="faint" TextWrapping="Wrap"
-                           Text="Applies immediately so you can see it; Cancel puts it back. Edit and Delete apply to your own themes, marked ✎." />
-            </StackPanel>
-        </StackPanel>
+                        <ListBox Classes="themes" ItemsSource="{Binding Themes}" SelectedItem="{Binding SelectedTheme, Mode=TwoWay}" MaxHeight="300">
+                            <ListBox.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ListBox.ItemsPanel>
+                            <ListBox.ItemTemplate><DataTemplate x:DataType="svc:ThemePalette">
+                                <StackPanel Spacing="5" Width="92">
+                                    <Border Height="34" CornerRadius="6" BorderThickness="1" BorderBrush="{DynamicResource AppBorder}" Background="{Binding PageSwatch}">
+                                        <Grid ColumnDefinitions="*,*" Margin="5"><Border Grid.Column="0" CornerRadius="3" Margin="0,0,3,0" Background="{Binding SurfaceSwatch}"/><Border Grid.Column="1" CornerRadius="3" Background="{Binding AccentSwatch}"/></Grid>
+                                    </Border>
+                                    <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Center"><TextBlock Text="✎" FontSize="10" VerticalAlignment="Center" Classes="faint" IsVisible="{Binding IsCustom}"/><TextBlock Text="{Binding Name}" FontSize="12" TextTrimming="CharacterEllipsis" MaxWidth="76"/></StackPanel>
+                                </StackPanel>
+                            </DataTemplate></ListBox.ItemTemplate>
+                        </ListBox>
+                        <TextBlock Classes="faint" TextWrapping="Wrap" Text="Custom themes are marked ✎. Theme changes are visible and saved immediately."/>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
 
-        <!-- Editor text size -->
-        <StackPanel Spacing="6">
-            <TextBlock Text="Editor text size" Classes="muted" />
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
-                <Slider Grid.Column="0" Minimum="9" Maximum="32"
-                        TickFrequency="1" IsSnapToTickEnabled="True"
-                        Value="{Binding EditorFontSize, Mode=TwoWay}" />
-                <TextBlock Grid.Column="1" VerticalAlignment="Center" Width="34"
-                           Text="{Binding EditorFontSizeAsInt}" />
-            </Grid>
-            <!-- Sized from the same setting, so this line is a true sample. -->
-            <Border Background="{DynamicResource AppBackground}"
-                    BorderBrush="{DynamicResource AppBorder}" BorderThickness="1"
-                    CornerRadius="6" Padding="10,6">
-                <TextBlock Text="The quick brown fox — Y*jSz]&amp;Aa}h@h2"
-                           FontSize="{Binding EditorFontSize}"
-                           TextTrimming="CharacterEllipsis" />
-            </Border>
-            <TextBlock Text="{Binding EditorFontSizeDescription}" Classes="faint" />
-        </StackPanel>
+            <TabItem Header="Editor">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel Spacing="12" Margin="0,0,8,0">
+                    <StackPanel Spacing="3"><TextBlock Text="Editor" Classes="h2"/><TextBlock Text="Adjust the document writing experience." Classes="faint"/></StackPanel>
+                    <Border Classes="setting-card"><StackPanel Spacing="8">
+                        <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Document text size"/><TextBlock Grid.Column="1" Text="{Binding EditorFontSizeLabel}" Classes="muted"/></Grid>
+                        <Slider Minimum="9" Maximum="32" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding EditorFontSize, Mode=TwoWay}"/>
+                        <Border Background="{DynamicResource AppSurface}" BorderBrush="{DynamicResource AppBorder}" BorderThickness="1" CornerRadius="6" Padding="10,8"><TextBlock Text="The quick brown fox — Y*jSz]&amp;Aa}h@h2" FontSize="{Binding EditorFontSize}" TextTrimming="CharacterEllipsis"/></Border>
+                        <TextBlock Text="{Binding EditorFontSizeDescription}" Classes="faint"/>
+                    </StackPanel></Border>
+                </StackPanel></ScrollViewer>
+            </TabItem>
 
-        <!-- Backups -->
-        <StackPanel Spacing="6">
-            <TextBlock Text="Backups" Classes="muted" />
+            <TabItem Header="Security">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel Spacing="12" Margin="0,0,8,0">
+                    <StackPanel Spacing="3"><TextBlock Text="Security" Classes="h2"/><TextBlock Text="Control automatic locking and generated passwords." Classes="faint"/></StackPanel>
+                    <Border Classes="setting-card"><StackPanel Spacing="8">
+                        <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Idle lock"/><TextBlock Grid.Column="1" Text="{Binding IdleLockLabel}" Classes="muted"/></Grid>
+                        <Slider Minimum="0" Maximum="120" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding IdleLockMinutes, Mode=TwoWay}"/><TextBlock Text="{Binding IdleLockDescription}" Classes="faint"/>
+                    </StackPanel></Border>
+                    <Border Classes="setting-card"><StackPanel Spacing="7"><TextBlock Text="Password generator"/><CheckBox Content="Copy to clipboard as well as inserting" IsChecked="{Binding CopyPasswordOnInsert}"/><TextBlock Classes="faint" TextWrapping="Wrap" Text="When off, generated passwords are inserted only at the caret."/></StackPanel></Border>
+                </StackPanel></ScrollViewer>
+            </TabItem>
 
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
-                <Slider Grid.Column="0" Minimum="0" Maximum="50"
-                        TickFrequency="1" IsSnapToTickEnabled="True"
-                        Value="{Binding BackupVersions, Mode=TwoWay}" />
-                <TextBlock Grid.Column="1" VerticalAlignment="Center" Width="34"
-                           Text="{Binding BackupVersionsAsInt}" />
-            </Grid>
-            <TextBlock Text="{Binding BackupVersionsDescription}" Classes="faint" />
+            <TabItem Header="Backups">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel Spacing="12" Margin="0,0,8,0">
+                    <StackPanel Spacing="3"><TextBlock Text="Backups" Classes="h2"/><TextBlock Text="Recover earlier work and keep a second copy." Classes="faint"/></StackPanel>
+                    <Border Classes="setting-card"><StackPanel Spacing="8">
+                        <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Previous versions"/><TextBlock Grid.Column="1" Text="{Binding BackupVersionsLabel}" Classes="muted"/></Grid>
+                        <Slider Minimum="0" Maximum="50" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding BackupVersions, Mode=TwoWay}"/><TextBlock Text="{Binding BackupVersionsDescription}" Classes="faint"/><TextBlock Text="{Binding BackupCaptureDescription}" Classes="faint" TextWrapping="Wrap"/><TextBlock Classes="faint" TextWrapping="Wrap" Text="Versions are kept beside your folders. They recover mistakes, but not a failed disk."/>
+                    </StackPanel></Border>
+                    <Border Classes="setting-card"><StackPanel Spacing="8">
+                        <TextBlock Text="Second copy"/><Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8"><TextBox Text="{Binding MirrorDirectory, Mode=TwoWay}" PlaceholderText="No second copy"/><Button Grid.Column="1" Content="Choose…" Command="{Binding ChooseMirrorCommand}"/><Button Grid.Column="2" Content="Clear" Classes="flat" IsVisible="{Binding HasMirror}" Command="{Binding ClearMirrorCommand}"/></Grid>
+                        <TextBlock Classes="faint" TextWrapping="Wrap" Text="Choose another drive when possible. The copy updates in the background and on exit."/>
+                        <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding Storage.CanBackUp}"><Button Content="Copy now" Command="{Binding Storage.CopyNowCommand}"/><Button Content="Save archive…" Command="{Binding Storage.ArchiveNowCommand}"/></StackPanel>
+                    </StackPanel></Border>
+                </StackPanel></ScrollViewer>
+            </TabItem>
 
-            <!-- Said plainly, because it is the thing people get wrong about
-                 backups that sit next to the data they are backing up. -->
-            <TextBlock Classes="faint" TextWrapping="Wrap"
-                       Text="Versions are kept beside your folders, so they survive a mistake but not a failed disk. A second copy on another drive covers that." />
+            <TabItem Header="Storage" IsVisible="{Binding HasStorage}">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel Spacing="10" Margin="0,0,8,0"><StackPanel Spacing="3"><TextBlock Text="Storage" Classes="h2"/><TextBlock Text="See or move the files SoWrite depends on." Classes="faint"/></StackPanel><ContentControl Content="{Binding Storage}"/></StackPanel></ScrollViewer>
+            </TabItem>
+        </TabControl>
 
-            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8" Margin="0,6,0,0">
-                <TextBox Grid.Column="0" Text="{Binding MirrorDirectory, Mode=TwoWay}"
-                         PlaceholderText="No second copy" />
-                <Button Grid.Column="1" Content="Choose…" Command="{Binding ChooseMirrorCommand}" />
-                <Button Grid.Column="2" Content="Clear" Classes="flat"
-                        IsVisible="{Binding HasMirror}"
-                        Command="{Binding ClearMirrorCommand}" />
-            </Grid>
-            <TextBlock Classes="faint" TextWrapping="Wrap"
-                       Text="Kept up to date in the background and on exit." />
-        </StackPanel>
-
-        <!-- Idle lock -->
-        <StackPanel Spacing="6">
-            <TextBlock Text="Idle lock" Classes="muted" />
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
-                <Slider Grid.Column="0" Minimum="0" Maximum="120"
-                        TickFrequency="1" IsSnapToTickEnabled="True"
-                        Value="{Binding IdleLockMinutes, Mode=TwoWay}" />
-                <TextBlock Grid.Column="1" VerticalAlignment="Center" Width="34"
-                           Text="{Binding IdleLockMinutesAsInt}" />
-            </Grid>
-            <TextBlock Text="{Binding IdleLockDescription}" Classes="faint" />
-        </StackPanel>
-
-        <!-- Password generator -->
-        <StackPanel Spacing="6">
-            <TextBlock Text="Password generator" Classes="muted" />
-            <CheckBox Content="Copy to clipboard as well as inserting"
-                      IsChecked="{Binding CopyPasswordOnInsert}" />
-            <TextBlock Classes="faint"
-                       Text="When off, the generator only inserts at the caret." />
-        </StackPanel>
-
-        <!-- Storage. Its own view so compiled bindings resolve against the
-             storage view model rather than this one. -->
-        <ContentControl Content="{Binding Storage}" IsVisible="{Binding HasStorage}" />
-
-        </StackPanel>
-        </ScrollViewer>
-
-        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right"
-                    Spacing="8" Margin="0,13,0,0">
-            <Button Content="Cancel" Command="{Binding CancelCommand}" />
-            <Button Content="Save" Classes="primary" IsDefault="True"
-                    Command="{Binding SaveCommand}" />
-        </StackPanel>
+        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0"><Button Content="Close" Classes="primary" IsDefault="True" Command="{Binding CloseCommand}"/></StackPanel>
     </Grid>
 </UserControl>

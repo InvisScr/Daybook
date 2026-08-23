@@ -138,6 +138,9 @@ public sealed class SettingsService
         if (string.IsNullOrWhiteSpace(Current.MirrorDirectory))
             Current.MirrorDirectory = null;
 
+        Current.LastMode = Math.Clamp(Current.LastMode, 0, 1);
+        if (Current.LastFolderIndex < -1) Current.LastFolderIndex = -1;
+
         Current.Window ??= new WindowPlacement();
 
         // A zero-sized window would be unrecoverable without editing the file.

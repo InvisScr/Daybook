@@ -28,6 +28,7 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     /// before the first one moved anything.
     /// </summary>
     private bool _relocating;
+    private bool _sessionRestored;
 
     /// <summary>Dialogs stack, so one dialog can open another without losing the first.</summary>
     private readonly Stack<DialogViewModelBase> _dialogs = new();
@@ -256,7 +257,28 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     /// </summary>
     public Task ShowNotesFromTrayAsync() => SwitchToAsync(AppMode.Notes);
 
-    /// <summary>Opens settings, then applies and persists the result.</summary>
+    /// <summary>
+    /// Reopens the last top-level item after the native window is ready. Only
+    /// numeric mode/folder positions come from settings; a vault's tab and
+    /// document, and the tracker's active item, come from their own persisted
+    /// opaque ids and therefore stay inside any encryption that protects them.
+    /// </summary>
+    public async Task RestoreSessionAsync()
+    {
+        if (_sessionRestored) return;
+        _sessionRestored = true;
+
+        if (_settings.Current.LastMode == (int)AppMode.Tracker)
+        {
+            await SwitchToAsync(AppMode.Tracker);
+            return;
+        }
+
+        if (Current is StartupViewModel startup)
+            await startup.OpenAtIndexAsync(_settings.Current.LastFolderIndex);
+    }
+
+    /// <summary>Opens settings. Each preference applies and persists as it changes.</summary>
     public async Task ShowSettingsAsync()
     {
         // The paths are read through a delegate rather than captured: relocating
@@ -264,21 +286,22 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         // one rather than keep reporting where the files used to be.
         var storage = new StorageSettingsViewModel(() => _paths, RelocateStorageAsync, BackUpNow);
 
-        var result = await ShowDialogAsync(new SettingsViewModel(_settings.Current, this, storage));
-        if (result is not AppSettings updated) return;
+        await ShowDialogAsync(new SettingsViewModel(_settings.Current, this, storage, ApplySettings));
+    }
 
+    private void ApplySettings(AppSettings updated)
+    {
         _settings.Current.Theme = updated.Theme;
         _settings.Current.IdleLockMinutes = updated.IdleLockMinutes;
         _settings.Current.CopyPasswordOnInsert = updated.CopyPasswordOnInsert;
         _settings.Current.EditorFontSize = updated.EditorFontSize;
 
-        // Themes before the save: Save registers the new set, which is what
-        // makes the theme key below resolvable when it names a new custom one.
+        // Themes before the save: normalization registers the new set, which is
+        // what makes a newly created custom theme key resolvable.
         _settings.Current.CustomThemes = updated.CustomThemes.ToList();
-        _settings.Save();
-
         _settings.Current.BackupVersions = updated.BackupVersions;
         _settings.Current.MirrorDirectory = updated.MirrorDirectory;
+        _settings.Save();
 
         ThemeManager.Apply(_settings.Current.Theme);
         TypographyManager.Apply(_settings.Current.EditorFontSize);
@@ -507,10 +530,28 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     /// <summary>Dismisses the top dialog. Wired to the Escape key and the overlay backdrop.</summary>
     public void CancelDialog() => Dialog?.Cancel();
 
-    /// <summary>Saves and locks on window close, so quitting behaves like closing the folder.</summary>
+    /// <summary>Saves session position, then saves and locks on window close.</summary>
     public void OnApplicationExit()
     {
-        OpenFolder?.CloseFolder();
+        var closingMode = Mode;
+        var folder = OpenFolder;
+
+        // Close first: it writes the active tab/document into the vault and
+        // updates the folder's modified position in the visible list. Only
+        // then is its numeric position stable enough to remember.
+        folder?.CloseFolder();
+
+        _settings.Current.LastMode = (int)closingMode;
+        _settings.Current.LastFolderIndex = folder is null
+            ? -1
+            : _store.ListFolders().FindIndex(e =>
+                string.Equals(e.FilePath, folder.FilePath, StringComparison.Ordinal));
+
+        // Tracker selections save when they change; disposal here stops its
+        // timers without firing CloseRequested and changing the mode being
+        // remembered while the window is already closing.
+        (Current as TrackerViewModel)?.Dispose();
+        _settings.Save();
 
         // After the close above, so the last edits are in the files being
         // copied. The throttle would otherwise leave a session's final changes

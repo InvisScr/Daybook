@@ -8,6 +8,35 @@
              mc:Ignorable="d" d:DesignWidth="1100" d:DesignHeight="700"
              x:Class="SoWrite.Views.TrackerView"
              x:DataType="vm:TrackerViewModel">
+    <UserControl.Styles>
+        <!-- Re-applied for every report, even when its text is unchanged. The
+             whole bar flashes first; the text settles more slowly. -->
+        <Style Selector="Border.status-attention.attention">
+            <Style.Animations>
+                <Animation Duration="0:0:1.8" Easing="CubicEaseOut" FillMode="Forward">
+                    <KeyFrame Cue="0%"><Setter Property="Background" Value="{DynamicResource AppAccentSolid}" /></KeyFrame>
+                    <KeyFrame Cue="22%"><Setter Property="Background" Value="{DynamicResource AppAccentSolid}" /></KeyFrame>
+                    <KeyFrame Cue="100%"><Setter Property="Background" Value="{DynamicResource AppSurface}" /></KeyFrame>
+                </Animation>
+            </Style.Animations>
+        </Style>
+        <Style Selector="TextBlock.status-attention.attention">
+            <Setter Property="FontWeight" Value="Bold" />
+            <Style.Animations>
+                <Animation Duration="0:0:1.8" Easing="CubicEaseOut" FillMode="Forward">
+                    <KeyFrame Cue="0%">
+                        <Setter Property="Foreground" Value="#FFFFFF" />
+                        <Setter Property="Opacity" Value="1" />
+                    </KeyFrame>
+                    <KeyFrame Cue="22%"><Setter Property="Foreground" Value="#FFFFFF" /><Setter Property="Opacity" Value="1" /></KeyFrame>
+                    <KeyFrame Cue="100%">
+                        <Setter Property="Foreground" Value="{DynamicResource AppTextMuted}" />
+                        <Setter Property="Opacity" Value="1" />
+                    </KeyFrame>
+                </Animation>
+            </Style.Animations>
+        </Style>
+    </UserControl.Styles>
 
     <UserControl.Resources>
         <!-- One definition shared by all three hour graphs. They differ only in
@@ -635,11 +664,13 @@
         </ScrollViewer>
 
         <!-- Status bar -->
-        <Border Grid.Row="2" Background="{DynamicResource AppSurface}"
+        <Border Grid.Row="2" Name="StatusBar" Classes="status-attention"
+                Background="{DynamicResource AppSurface}"
                 BorderBrush="{DynamicResource AppBorder}" BorderThickness="0,1,0,0"
                 Padding="32,8"
                 IsVisible="{Binding StatusMessage, Converter={x:Static ObjectConverters.IsNotNull}}">
-            <TextBlock Text="{Binding StatusMessage}" Classes="muted" />
+            <TextBlock Name="StatusText" Text="{Binding StatusMessage}"
+                       Classes="muted status-attention" />
         </Border>
     </Grid>
 </UserControl>

@@ -42,6 +42,10 @@ public partial class App : Application
 
             desktop.MainWindow = window;
 
+            // After the native window exists, so a protected folder or tracker
+            // can safely put its unlock dialog on screen during restoration.
+            window.Opened += async (_, _) => await viewModel.RestoreSessionAsync();
+
             // After MainWindow is set: the tray menu's actions reach into the
             // shell, and the file dialogs the shell opens hang off this window.
             //

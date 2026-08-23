@@ -188,7 +188,8 @@ public static class TrackerStats
     /// </summary>
     public static TimeSpan? SinceLast(IEnumerable<TrackerLog> logs, DateTimeOffset now)
     {
-        var last = LastEntry(logs);
+        var last = logs.Where(l => l.HasKnownTime)
+            .OrderByDescending(l => l.Timestamp).FirstOrDefault();
         return last is null ? null : now - last.Timestamp;
     }
 
@@ -228,7 +229,7 @@ public static class TrackerStats
         IEnumerable<TrackerLog> logs, StatWindow window, DateTimeOffset now)
     {
         var hours = new int[24];
-        foreach (var log in InWindow(logs, window, now))
+        foreach (var log in InWindow(logs, window, now).Where(l => l.HasKnownTime))
             hours[log.Timestamp.Hour]++;
         return hours;
     }
@@ -237,7 +238,7 @@ public static class TrackerStats
     public static int[] HourlyDistributionFor(IEnumerable<TrackerLog> logs, DayOfWeek weekday)
     {
         var hours = new int[24];
-        foreach (var log in logs.Where(l => l.Timestamp.DayOfWeek == weekday))
+        foreach (var log in logs.Where(l => l.HasKnownTime && l.Timestamp.DayOfWeek == weekday))
             hours[log.Timestamp.Hour]++;
         return hours;
     }
@@ -390,6 +391,12 @@ public static class TrackerStats
         TrackerLog? previous = null;
         foreach (var log in logs.OrderBy(l => l.Timestamp))
         {
+            if (!log.HasKnownTime)
+            {
+                yield return (log, null);
+                continue;
+            }
+
             yield return (log, previous is null ? null : log.Timestamp - previous.Timestamp);
             previous = log;
         }

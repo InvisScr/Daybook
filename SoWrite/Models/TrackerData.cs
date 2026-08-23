@@ -17,7 +17,7 @@ namespace SoWrite.Models;
 /// </summary>
 public sealed class TrackerData
 {
-    public const int CurrentVersion = 3;
+    public const int CurrentVersion = 4;
 
     /// <summary>
     /// Goal intervals beyond this are not a habit interval any more, they are a
@@ -195,6 +195,15 @@ public sealed class TrackerLog
     /// different days.
     /// </summary>
     [JsonPropertyName("at")] public DateTimeOffset Timestamp { get; set; }
+
+    /// <summary>
+    /// False when a correction knows the day but not an honest hour. Null is
+    /// the backwards-compatible "known" value for every entry written before
+    /// this field existed, and is omitted from ordinary new entries too.
+    /// </summary>
+    [JsonPropertyName("timeKnown")] public bool? TimeKnown { get; set; }
+
+    [JsonIgnore] public bool HasKnownTime => TimeKnown != false;
 
     [JsonPropertyName("remark")] public string? Remark { get; set; }
 }

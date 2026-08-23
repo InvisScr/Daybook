@@ -32,7 +32,9 @@ public static class TrackerCsv
             // Round-trippable and unambiguous, unlike a locale-dependent short
             // date: a file exported here may well be read somewhere else.
             var date = log.Timestamp.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            var time = log.Timestamp.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+            var time = log.HasKnownTime
+                ? log.Timestamp.ToString("HH:mm:ss", CultureInfo.InvariantCulture)
+                : "";
 
             var hours = gap is { } g
                 ? g.TotalHours.ToString("0.00", CultureInfo.InvariantCulture)
