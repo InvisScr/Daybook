@@ -65,8 +65,20 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
 
     public bool HasDialog => Dialog is not null;
 
-    /// <summary>The open folder, or null on the startup screen.</summary>
-    public FolderViewModel? OpenFolder => Current as FolderViewModel;
+    /// <summary>
+    /// The open folder, or null on the startup screen. Stays non-null while
+    /// another mode is on screen: the folder is still loaded, still holds its
+    /// key, and still writes to its file, so everything that asks "is a folder
+    /// open?" has to count one that is merely out of sight.
+    /// </summary>
+    public FolderViewModel? OpenFolder => _notesScreen as FolderViewModel;
+
+    /// <summary>
+    /// The folder the user is actually looking at, or null when the tracker is
+    /// showing. Keyboard shortcuts belong to the visible screen — Ctrl+W on the
+    /// tracker must not close a folder behind it.
+    /// </summary>
+    public FolderViewModel? ShowingFolder => Current as FolderViewModel;
 
     /// <summary>
     /// Builds the store for a set of paths, creating the directory only when it
@@ -76,6 +88,40 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     private static VaultStore OpenStore(AppPaths paths) =>
         new(paths.DataDirectory, createIfMissing: !paths.DataDirectoryIsConfigured);
 
+    /// <summary>
+    /// What each mode has on screen, kept while the other mode is showing.
+    ///
+    /// Switching modes used to close whatever was open, so stepping over to log
+    /// a tracker entry mid-sentence dropped you back on the folder list with the
+    /// note closed and re-locked. Each mode now keeps its screen — and an open
+    /// file keeps its key — until it is closed on purpose or its own idle timer
+    /// takes it.
+    /// </summary>
+    private ViewModelBase? _notesScreen;
+    private ViewModelBase? _trackerScreen;
+
+    /// <summary>
+    /// Puts a screen into a mode, showing it only if that mode is the one on
+    /// screen. A folder that locks itself, or a tracker that closes, has to be
+    /// able to change its own side of the app from the background without
+    /// yanking the user off the side they are looking at.
+    /// </summary>
+    private void ShowInNotes(ViewModelBase screen)
+    {
+        _notesScreen = screen;
+        OnPropertyChanged(nameof(OpenFolder));
+
+        if (Mode == AppMode.Notes) Current = screen;
+    }
+
+    private void ShowInTracker(ViewModelBase screen)
+    {
+        _trackerScreen = screen;
+        OnPropertyChanged(nameof(OpenTracker));
+
+        if (Mode == AppMode.Tracker) Current = screen;
+    }
+
     private void ShowStartup()
     {
         // A configured vault directory that is not there gets its own screen.
@@ -84,7 +130,7 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         // start again on top of an absent drive.
         if (!_store.RootExists)
         {
-            Current = new StorageUnavailableViewModel(
+            ShowInNotes(new StorageUnavailableViewModel(
                 _store.RootDirectory,
                 recheck: () =>
                 {
@@ -92,13 +138,13 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
                     _store = OpenStore(_paths);
                     if (_store.RootExists) ShowStartup();
                 },
-                openSettings: ShowSettingsAsync);
+                openSettings: ShowSettingsAsync));
             return;
         }
 
         var startup = new StartupViewModel(_store, this);
         startup.FolderOpened += OnFolderOpened;
-        Current = startup;
+        ShowInNotes(startup);
     }
 
     private void OnFolderOpened(FolderViewModel folder)
@@ -111,7 +157,7 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         folder.DocumentListWidth = _settings.Current.DocumentListWidth;
         folder.DocumentListWidthChanged += OnDocumentListWidthChanged;
 
-        Current = folder;
+        ShowInNotes(folder);
     }
 
     /// <summary>
@@ -148,38 +194,51 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     private Task ShowTracker() => SwitchToAsync(AppMode.Tracker);
 
     /// <summary>
-    /// Moves to another mode, leaving the current one cleanly first.
+    /// Moves to another mode, keeping your place in the one being left.
     ///
-    /// Each mode lands on its own list — folders or trackers — so switching
-    /// never has to open a file, and therefore never has to handle a cancelled
-    /// unlock prompt halfway through a mode change. Opening one of the listed
-    /// things is a separate step, taken on the screen that lists them.
+    /// A mode is only ever entered by showing what it already had — the screen
+    /// it was on when you last left it, or its own list the first time. Nothing
+    /// here opens a file, so a switch can never be interrupted by an unlock
+    /// prompt. Opening one of the listed things is a separate step, taken on
+    /// the screen that lists them.
     /// </summary>
-    private async Task SwitchToAsync(AppMode target)
+    private Task SwitchToAsync(AppMode target)
     {
-        if (Mode == target) return;
+        if (Mode == target) return Task.CompletedTask;
 
         LeaveCurrentMode();
 
-        if (target == AppMode.Tracker) ShowTrackerList();
-        if (target == AppMode.Notes) ShowStartup();
-
+        // Before the screen is chosen: the two helpers show what they are given
+        // only when its mode is the one on screen.
         Mode = target;
+
+        if (target == AppMode.Tracker)
+        {
+            if (_trackerScreen is null) ShowTrackerList();
+            else Current = _trackerScreen;
+        }
+        else
+        {
+            if (_notesScreen is null) ShowStartup();
+            else Current = _notesScreen;
+        }
+
+        return Task.CompletedTask;
     }
 
     /// <summary>
-    /// Shuts down whatever the current mode has open — saving, locking and
-    /// stopping timers — so nothing is left running behind the new screen.
+    /// Flushes to disk on the way out, without closing anything. What stays
+    /// open keeps its key and its idle countdown; the countdown gets no
+    /// activity from a screen nobody is looking at, so an unattended app still
+    /// re-locks on the timeout the user set, whichever mode it was left in.
+    ///
+    /// Only the notes side holds anything unwritten — the tracker saves on
+    /// every change, and its per-second elapsed timer is stopped by the view
+    /// detaching. Edits should not have to wait on the idle timer just because
+    /// attention moved to the other mode: the file is what survives a session
+    /// that ends by being killed.
     /// </summary>
-    private void LeaveCurrentMode()
-    {
-        // Saves, re-locks every protected item, and disposes the folder key.
-        OpenFolder?.CloseFolder();
-
-        // Saves and stops both of the tracker's timers. Without this the day
-        // timer would outlive the screen for the life of the process.
-        (Current as TrackerViewModel)?.Dispose();
-    }
+    private void LeaveCurrentMode() => OpenFolder?.SaveIfDirty();
 
     /// <summary>
     /// Shows the list of trackers, which is the tracker side's own launch
@@ -195,11 +254,19 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         var list = new TrackerListViewModel(OpenTrackerStore(_paths), this, _trackerClock);
         list.TrackerOpened += OnTrackerOpened;
         list.StatusMessage = status;
-        Current = list;
+        ShowInTracker(list);
     }
 
-    /// <summary>The open tracker, or null on the tracker list.</summary>
-    public TrackerViewModel? OpenTracker => Current as TrackerViewModel;
+    /// <summary>
+    /// The open tracker, or null on the tracker list. Non-null while the notes
+    /// side is showing, on the same terms as <see cref="OpenFolder"/> — and the
+    /// tray must route through it either way, or a quick log would write the
+    /// file underneath a live view model holding the same data.
+    /// </summary>
+    public TrackerViewModel? OpenTracker => _trackerScreen as TrackerViewModel;
+
+    /// <summary>The tracker the user is actually looking at. See <see cref="ShowingFolder"/>.</summary>
+    public TrackerViewModel? ShowingTracker => Current as TrackerViewModel;
 
     /// <summary>
     /// Injected clock, passed to every tracker opened from the list. Production
@@ -223,7 +290,7 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         // the user was away reads as the app having lost their place.
         tracker.Locked += message => ShowTrackerList(message);
 
-        Current = tracker;
+        ShowInTracker(tracker);
     }
 
     /// <summary>Mirrors <see cref="OpenStore"/> — see the note there about creation.</summary>
@@ -634,7 +701,7 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
 
     partial void OnCurrentChanged(ViewModelBase? value)
     {
-        OnPropertyChanged(nameof(OpenFolder));
-        OnPropertyChanged(nameof(OpenTracker));
+        OnPropertyChanged(nameof(ShowingFolder));
+        OnPropertyChanged(nameof(ShowingTracker));
     }
 }

@@ -205,8 +205,11 @@ public partial class FolderViewModel : ViewModelBase
     /// <summary>True when an unlocked document holds edits not yet on disk.</summary>
     public bool HasUnsavedEdits => Tabs.Any(t => t.Documents.Any(d => d.IsDirty));
 
-    /// <summary>Writes to disk only if something actually changed.</summary>
-    private void SaveIfDirty()
+    /// <summary>
+    /// Writes to disk only if something actually changed. Public so the shell
+    /// can flush a folder it is leaving on screen but keeping open.
+    /// </summary>
+    public void SaveIfDirty()
     {
         if (HasUnsavedEdits) SaveQuietly();
     }

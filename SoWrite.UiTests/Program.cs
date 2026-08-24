@@ -3810,14 +3810,17 @@ if (entry is not null)
     {
         Check("the tracker is what is showing", trackerVm.Mode == AppMode.Tracker);
 
+        var openBeforeTray = trackerVm.Current;
+
         Finish(trackerVm.ShowNotesFromTrayAsync(), "the tray opens the notes side");
         Check("the tray can reach the notes side",
             trackerVm.Mode == AppMode.Notes && trackerVm.Current is StartupViewModel,
             trackerVm.Current?.GetType().Name);
 
         Finish(trackerVm.ShowTrackerFromTrayAsync(), "the tray reopens the tracker side");
-        Check("and can reach the tracker side again",
-            trackerVm.Mode == AppMode.Tracker && trackerVm.Current is TrackerListViewModel,
+        Check("and comes back to the tracker that was open, not its list",
+            trackerVm.Mode == AppMode.Tracker
+                && ReferenceEquals(trackerVm.Current, openBeforeTray),
             trackerVm.Current?.GetType().Name);
 
         // Asking for the mode already showing must not rebuild it — that would
@@ -3827,10 +3830,6 @@ if (entry is not null)
         Check("asking for the mode already showing changes nothing",
             ReferenceEquals(trackerVm.Current, showing));
 
-        // Back into the tracker itself for what follows. It was rebuilt by the
-        // mode switch, so the old instance is stale from here on.
-        var backToList = (TrackerListViewModel)trackerVm.Current!;
-        Finish(backToList.OpenAtIndexAsync(0), "the tracker reopens from the list");
         tracker = (TrackerViewModel)trackerVm.Current!;
     }
 
@@ -4129,6 +4128,140 @@ if (entry is not null)
     Check("closing the tracker stops the tick", !tracker.IsTicking);
     Check("and stays on the tracker side rather than jumping to notes",
         trackerVm.Mode == AppMode.Tracker, trackerVm.Mode.ToString());
+
+    // ---- Switching modes keeps your place on both sides ----
+    //
+    // The reported problem: marking a tracker mid-sentence cost you the note.
+    // Every check here is against the *instance*, not the screen type — a
+    // rebuilt folder showing the same title would look identical and would
+    // still have thrown away the unlocked document and the caret.
+    {
+        // A folder with an unlocked, protected document on the notes side.
+        railNotes.Command!.Execute(null);
+        PumpUntil(() => trackerVm.Mode == AppMode.Notes, "the notes side comes back");
+
+        var notesList = (StartupViewModel)trackerVm.Current!;
+        new VaultStore(trackerVm.Paths.DataDirectory).CreateFolder("Half-written");
+        notesList.Refresh();
+        Finish(notesList.OpenAtIndexAsync(0), "the folder opens");
+
+        var keptFolder = trackerVm.Current as FolderViewModel;
+        Check("a folder is open on the notes side", keptFolder is not null,
+            trackerVm.Current?.GetType().Name);
+        if (keptFolder is null) throw new InvalidOperationException("no folder opened");
+
+        var draftTask = keptFolder.NewDocumentCommand.ExecuteAsync(null);
+        Pump();
+        if (trackerVm.Dialog is TextPromptViewModel draftPrompt)
+        {
+            draftPrompt.Value = "Mid-sentence";
+            draftPrompt.AcceptCommand.Execute(null);
+        }
+        Finish(draftTask, "the document is created");
+
+        var protectTask2 = keptFolder.ProtectDocumentCommand.ExecuteAsync(null);
+        Pump();
+        if (trackerVm.Dialog is SetPasswordViewModel draftPw)
+        {
+            draftPw.Password = "keep-me-open-please";
+            draftPw.Confirm = "keep-me-open-please";
+            draftPw.ApplyCommand.Execute(null);
+        }
+        Finish(protectTask2, "the document is protected");
+
+        var keptDoc = keptFolder.ActiveDocument!;
+        keptDoc.Content = "the sentence I was in the middle of";
+        Pump();
+        Check("the draft is unlocked before the switch", !keptDoc.IsLocked);
+
+        // Over to the tracker, open one, and log — the whole errand.
+        railTracker.Command!.Execute(null);
+        PumpUntil(() => trackerVm.Mode == AppMode.Tracker, "the tracker side comes up");
+
+        var errandList = trackerVm.Current as TrackerListViewModel;
+        Check("the tracker side comes back to its own list, not the notes list",
+            errandList is not null, trackerVm.Current?.GetType().Name);
+        Finish(errandList!.OpenAtIndexAsync(errandList.IndexOf(tracker.FilePath)),
+            "a tracker opens for the errand");
+
+        var keptTracker = trackerVm.Current as TrackerViewModel;
+        Check("a tracker is open", keptTracker is not null, trackerVm.Current?.GetType().Name);
+        if (keptTracker is null) throw new InvalidOperationException("no tracker opened");
+
+        // Counted off the file, as everywhere else here: what reached disk is
+        // the only thing that tells an entry in the right history from one in
+        // the wrong one.
+        var errandStore = new TrackerStore(trackerDir);
+        int LogsOnDisk() =>
+            errandStore.OpenUnprotected(errandStore.ReadFile(keptTracker.FilePath)).Logs.Count;
+
+        var countBefore = LogsOnDisk();
+        keptTracker.LogCommand.Execute(null);
+        Pump();
+
+        // Back to notes: the same folder, the same document, still unlocked and
+        // still holding the unsaved sentence.
+        railNotes.Command!.Execute(null);
+        PumpUntil(() => trackerVm.Mode == AppMode.Notes, "back to notes");
+
+        Check("the same folder is still open, not a rebuilt one",
+            ReferenceEquals(trackerVm.Current, keptFolder), trackerVm.Current?.GetType().Name);
+        Check("on the same document",
+            ReferenceEquals((trackerVm.Current as FolderViewModel)?.ActiveDocument, keptDoc));
+        Check("which is still unlocked", !keptDoc.IsLocked);
+        Check("with the text still in it",
+            keptDoc.Content == "the sentence I was in the middle of", keptDoc.Content);
+        Check("and the editor is what is showing", keptFolder.ShowEditor);
+
+        // Rendered, because "the view model kept the document" and "the editor
+        // on screen shows it" are two different claims — the view is rebuilt on
+        // the way back and has to re-bind to the text.
+        Capture(trackerWindow, "mode-switch-back-to-the-note");
+
+        // And the tracker survived the return trip just as the folder did.
+        railTracker.Command!.Execute(null);
+        PumpUntil(() => trackerVm.Mode == AppMode.Tracker, "the tracker side again");
+
+        Check("the same tracker is still open",
+            ReferenceEquals(trackerVm.Current, keptTracker), trackerVm.Current?.GetType().Name);
+        Check("with the entry logged during the errand",
+            LogsOnDisk() == countBefore + 1, $"{LogsOnDisk()} vs {countBefore + 1}");
+
+        Capture(trackerWindow, "mode-switch-keeps-place");
+
+        // The tray logs into the tracker that is open even while the notes side
+        // is showing. Routed through the live view model, or the entry would be
+        // appended to the file underneath it and lost on its next save.
+        railNotes.Command!.Execute(null);
+        PumpUntil(() => trackerVm.Mode == AppMode.Notes, "notes once more");
+
+        Check("the shell still reports the backgrounded tracker as open",
+            ReferenceEquals(trackerVm.OpenTracker, keptTracker));
+        Check("but nothing tracker-shaped is on screen", trackerVm.ShowingTracker is null);
+
+        var todayBefore = keptTracker.TodayLog.Count;
+        var trayResult = trackerVm.QuickLog();
+        Pump();
+        Check("the tray can log while the notes side is showing", trayResult.Logged);
+        Check("and it reached the file", LogsOnDisk() == countBefore + 2,
+            $"{LogsOnDisk()} vs {countBefore + 2}");
+
+        // Through the open view model, not around it: appending to the file
+        // behind a live tracker leaves the screen a save away from wiping the
+        // entry out again.
+        Check("and the open tracker took the entry itself",
+            keptTracker.TodayLog.Count == todayBefore + 1,
+            $"{keptTracker.TodayLog.Count} vs {todayBefore + 1}");
+
+        // Idle is measured per screen. The folder is what the user is looking
+        // at, so the tracker left behind must still re-lock on the timeout —
+        // that is the one thing a kept-open mode may not take away.
+        Check("the backgrounded tracker's idle timer is still armed",
+            keptTracker.IdleTimeout > TimeSpan.Zero, keptTracker.IdleTimeout.ToString());
+
+        keptFolder.CloseFolderCommand.Execute(null);
+        Pump();
+    }
 
     trackerWindow.Close();
 }
