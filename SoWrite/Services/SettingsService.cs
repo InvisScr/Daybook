@@ -140,6 +140,7 @@ public sealed class SettingsService
 
         Current.LastMode = Math.Clamp(Current.LastMode, 0, 1);
         if (Current.LastFolderIndex < -1) Current.LastFolderIndex = -1;
+        if (Current.LastTrackerIndex < -1) Current.LastTrackerIndex = -1;
 
         Current.Window ??= new WindowPlacement();
 

@@ -169,9 +169,13 @@ public sealed class TrayController
     /// Records an entry and reports the result in the icon's tooltip — the only
     /// surface available when there is no window on screen.
     /// </summary>
-    private void Log() => Dispatcher.UIThread.Post(() =>
+    /// <param name="filePath">
+    /// Which tracker to log into, or null for the single-tracker case where the
+    /// menu offers one unlabelled action.
+    /// </param>
+    private void Log(string? filePath = null) => Dispatcher.UIThread.Post(() =>
     {
-        var result = _model.QuickLog();
+        var result = _model.QuickLog(filePath);
 
         if (_icon is not null)
             _icon.ToolTipText = result.Logged
@@ -185,21 +189,79 @@ public sealed class TrayController
     /// Labels the log action with the item it will hit and how long is left on
     /// its goal — "Log Coffee — 44m left" — so the two things worth knowing are
     /// readable without opening the window at all.
+    ///
+    /// With more than one tracker the single action becomes a submenu, one entry
+    /// per tracker, each labelled the same way under its tracker's name. It is
+    /// rebuilt rather than updated in place: trackers can be created, renamed
+    /// and deleted while the icon sits there, and a menu of stale headers
+    /// pointing at files that have moved is worse than a menu that is rebuilt
+    /// once a minute.
+    ///
+    /// A single tracker keeps the flat item. A submenu holding exactly one
+    /// entry is a click for nothing, and the overwhelmingly common case is one
+    /// tracker.
     /// </summary>
     private void RefreshLogLabel()
     {
         if (_logItem is null) return;
 
+        var targets = _model.QuickLogTargets();
+
+        if (targets.Count > 1)
+        {
+            _logItem.Header = "Log entry";
+            _logItem.Menu = BuildLogSubmenu(targets);
+            return;
+        }
+
+        _logItem.Menu = null;
+
         var status = _model.QuickLogStatus();
+        _logItem.Header = Describe(
+            string.IsNullOrWhiteSpace(status.ItemName) ? null : $"Log {status.ItemName}",
+            status.GoalRemaining) ?? "Log entry";
+    }
 
-        var label = string.IsNullOrWhiteSpace(status.ItemName)
-            ? "Log entry"
-            : $"Log {status.ItemName}";
+    private NativeMenu BuildLogSubmenu(System.Collections.Generic.IEnumerable<TrackerQuickLog.Target> targets)
+    {
+        var menu = new NativeMenu();
 
-        if (DescribeRemaining(status.GoalRemaining) is { } remaining)
-            label += $" — {remaining}";
+        foreach (var target in targets)
+        {
+            // Named by tracker first: with several of them, which history the
+            // entry lands in is the thing being chosen, and the item name is
+            // detail underneath it.
+            var label = target.IsProtected
+                ? $"{target.Title} — locked"
+                : Describe(target.Title, target.GoalRemaining)
+                  + (target.ItemName is null ? "" : $" ({target.ItemName})");
 
-        _logItem.Header = label;
+            var entry = new NativeMenuItem(label);
+
+            // Left in the menu but inert: a protected tracker silently missing
+            // from the list reads as one that was deleted.
+            if (target.IsProtected)
+            {
+                entry.IsEnabled = false;
+            }
+            else
+            {
+                var path = target.FilePath;
+                entry.Click += (_, _) => Log(path);
+            }
+
+            menu.Items.Add(entry);
+        }
+
+        return menu;
+    }
+
+    /// <summary>Appends the goal countdown to a label, when there is one.</summary>
+    private static string? Describe(string? label, TimeSpan? remaining)
+    {
+        if (label is null) return null;
+
+        return DescribeRemaining(remaining) is { } left ? $"{label} — {left}" : label;
     }
 
     /// <summary>

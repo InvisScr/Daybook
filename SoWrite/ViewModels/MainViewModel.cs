@@ -105,6 +105,7 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     {
         folder.CloseRequested += ShowStartup;
         folder.IdleTimeout = _settings.IdleTimeout;
+
         Current = folder;
     }
 
@@ -131,10 +132,10 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     /// <summary>
     /// Moves to another mode, leaving the current one cleanly first.
     ///
-    /// <see cref="Mode"/> is only updated once the new mode is actually
-    /// showing: opening the tracker can be cancelled at its unlock prompt, and
-    /// a mode marked active while a different screen is displayed would leave
-    /// the switcher lying about where you are.
+    /// Each mode lands on its own list — folders or trackers — so switching
+    /// never has to open a file, and therefore never has to handle a cancelled
+    /// unlock prompt halfway through a mode change. Opening one of the listed
+    /// things is a separate step, taken on the screen that lists them.
     /// </summary>
     private async Task SwitchToAsync(AppMode target)
     {
@@ -142,14 +143,7 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
 
         LeaveCurrentMode();
 
-        if (target == AppMode.Tracker && !await OpenTrackerAsync())
-        {
-            // Cancelled or failed. LeaveCurrentMode has already returned the
-            // notes side to its folder list, which is where we stay.
-            Mode = AppMode.Notes;
-            return;
-        }
-
+        if (target == AppMode.Tracker) ShowTrackerList();
         if (target == AppMode.Notes) ShowStartup();
 
         Mode = target;
@@ -170,41 +164,48 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     }
 
     /// <summary>
-    /// Opens the tracker, reporting failure on the screen that is still
-    /// standing rather than swapping to a broken one.
+    /// Shows the list of trackers, which is the tracker side's own launch
+    /// screen — the counterpart of <see cref="ShowStartup"/>.
     ///
-    /// The tracker lives beside the vaults but deliberately not among them: it
-    /// is a different kind of thing from a folder of documents, and a card in
+    /// Trackers live beside the vaults but deliberately not among them: they
+    /// are a different kind of thing from folders of documents, and a card in
     /// the folder list that opened an entirely different screen would read as a
-    /// bug.
+    /// bug. Each side lists its own.
     /// </summary>
-    private async Task<bool> OpenTrackerAsync()
+    private void ShowTrackerList(string? status = null)
     {
-        try
-        {
-            var tracker = await TrackerViewModel.OpenAsync(OpenTrackerStore(_paths), this);
-            if (tracker is null) return false;
+        var list = new TrackerListViewModel(OpenTrackerStore(_paths), this, _trackerClock);
+        list.TrackerOpened += OnTrackerOpened;
+        list.StatusMessage = status;
+        Current = list;
+    }
 
-            // Its own Close button returns to the notes side, so the switcher
-            // and the screen agree about which mode is active.
-            tracker.CloseRequested += () =>
-            {
-                Mode = AppMode.Notes;
-                ShowStartup();
-            };
+    /// <summary>The open tracker, or null on the tracker list.</summary>
+    public TrackerViewModel? OpenTracker => Current as TrackerViewModel;
 
-            Current = tracker;
-            return true;
-        }
-        catch (Exception ex)
-        {
-            if (Current is StartupViewModel startup)
-                startup.StatusMessage = $"Could not open the tracker: {ex.Message}";
-            else
-                ShowStartup();
+    /// <summary>
+    /// Injected clock, passed to every tracker opened from the list. Production
+    /// leaves it null and gets the real one.
+    /// </summary>
+    private Func<DateTimeOffset>? _trackerClock;
 
-            return false;
-        }
+    /// <summary>Pins the clock for trackers opened from here. For the test harness.</summary>
+    internal void UseTrackerClock(Func<DateTimeOffset> clock) => _trackerClock = clock;
+
+    private void OnTrackerOpened(TrackerViewModel tracker)
+    {
+        tracker.IdleTimeout = _settings.IdleTimeout;
+
+        // Back to the list it came from, not to the notes side: the mode
+        // switcher and the screen have to agree about where you are.
+        tracker.CloseRequested += () => ShowTrackerList();
+
+        // A protected tracker that locked — on the button or on the idle timer —
+        // says so on the list. Without the message a screen that changed while
+        // the user was away reads as the app having lost their place.
+        tracker.Locked += message => ShowTrackerList(message);
+
+        Current = tracker;
     }
 
     /// <summary>Mirrors <see cref="OpenStore"/> — see the note there about creation.</summary>
@@ -212,36 +213,71 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         new(paths.DataDirectory, createIfMissing: !paths.DataDirectoryIsConfigured);
 
     /// <summary>
-    /// Records an entry from outside the UI — the tray menu.
+    /// Every tracker the tray can offer, with what each one's entry should say.
     ///
-    /// Routed through the open tracker when there is one, so what is on screen
-    /// and what is on disk cannot disagree. With no tracker open it goes
-    /// straight to the file, which is the case the tray exists for.
+    /// One menu item per tracker rather than a single "Log entry": with several
+    /// trackers there is no longer an obvious one to mean, and a tray action
+    /// that silently picked among them would put entries in the wrong history —
+    /// the one mistake this feature cannot help you undo without knowing it
+    /// happened.
+    ///
+    /// The open tracker is answered from memory rather than from disk, so the
+    /// tray can relabel itself once a minute without reopening files, and so
+    /// what is on screen and what the tray reports cannot disagree.
     /// </summary>
-    public TrackerQuickLog.Result QuickLog()
+    public List<TrackerQuickLog.Target> QuickLogTargets()
     {
-        if (Current is TrackerViewModel tracker)
+        var open = OpenTracker;
+        var store = OpenTrackerStore(_paths);
+
+        return store.List().Select(entry =>
+        {
+            if (open is not null && string.Equals(open.FilePath, entry.FilePath, StringComparison.Ordinal))
+                return new TrackerQuickLog.Target(
+                    entry.FilePath, open.Title, open.ActiveItem.Name, open.GoalRemaining, false);
+
+            var status = TrackerQuickLog.ReadAt(store, entry.FilePath, DateTimeOffset.Now);
+            return new TrackerQuickLog.Target(
+                entry.FilePath, entry.Title, status.ItemName, status.GoalRemaining, entry.IsProtected);
+        }).ToList();
+    }
+
+    /// <summary>
+    /// Records an entry against one tracker, named by its file path so the menu
+    /// cannot be raced into logging against a tracker that was renamed or
+    /// reordered since the label was built.
+    ///
+    /// Routed through the open tracker when it is the one being logged into, so
+    /// the screen updates with the entry instead of drifting out of date behind
+    /// a file that changed under it.
+    /// </summary>
+    public TrackerQuickLog.Result QuickLog(string? filePath = null)
+    {
+        var store = OpenTrackerStore(_paths);
+        var target = filePath ?? OpenTracker?.FilePath ?? store.List().FirstOrDefault()?.FilePath;
+
+        if (OpenTracker is { } tracker
+            && (target is null || string.Equals(tracker.FilePath, target, StringComparison.Ordinal)))
         {
             tracker.Log();
             var name = tracker.ActiveItem.Name;
             return new TrackerQuickLog.Result(true, $"Logged {name}.", name);
         }
 
-        return TrackerQuickLog.Append(OpenTrackerStore(_paths), DateTimeOffset.Now);
+        return target is null
+            ? TrackerQuickLog.Append(store, DateTimeOffset.Now)
+            : TrackerQuickLog.AppendAt(store, target, DateTimeOffset.Now);
     }
 
     /// <summary>The active item's name, for labelling the tray menu.</summary>
     public string? QuickLogItemName() => QuickLogStatus().ItemName;
 
     /// <summary>
-    /// What the tray menu's log entry should say: which item, and how long is
-    /// left on its goal.
-    ///
-    /// Answered from the open tracker when there is one, so the tray can label
-    /// itself once a minute without reopening the file each time.
+    /// What a single, unlabelled log action should say — the tray's tooltip and
+    /// the case where only one tracker exists.
     /// </summary>
     public TrackerQuickLog.Status QuickLogStatus() =>
-        Current is TrackerViewModel tracker
+        OpenTracker is { } tracker
             ? new TrackerQuickLog.Status(tracker.ActiveItem.Name, tracker.GoalRemaining)
             : TrackerQuickLog.Read(OpenTrackerStore(_paths), DateTimeOffset.Now);
 
@@ -271,6 +307,10 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         if (_settings.Current.LastMode == (int)AppMode.Tracker)
         {
             await SwitchToAsync(AppMode.Tracker);
+
+            if (Current is TrackerListViewModel trackers)
+                await trackers.OpenAtIndexAsync(_settings.Current.LastTrackerIndex);
+
             return;
         }
 
@@ -309,9 +349,12 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         // Retention and the second location may both have changed.
         ApplyBackupPolicy();
 
-        // An open folder is already running on the old timeout.
+        // An open folder or tracker is already running on the old timeout.
         if (OpenFolder is { } folder)
             folder.IdleTimeout = _settings.IdleTimeout;
+
+        if (OpenTracker is { } tracker)
+            tracker.IdleTimeout = _settings.IdleTimeout;
     }
 
     /// <summary>
@@ -535,6 +578,7 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     {
         var closingMode = Mode;
         var folder = OpenFolder;
+        var tracker = OpenTracker;
 
         // Close first: it writes the active tab/document into the vault and
         // updates the folder's modified position in the visible list. Only
@@ -547,10 +591,19 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
             : _store.ListFolders().FindIndex(e =>
                 string.Equals(e.FilePath, folder.FilePath, StringComparison.Ordinal));
 
+        // Which tracker was open, on the same terms as the folder above: a
+        // numeric position in the visible list, so no tracker name is written
+        // into the preferences file. Read before disposal, which is what stops
+        // the timers.
+        _settings.Current.LastTrackerIndex = tracker is null
+            ? -1
+            : OpenTrackerStore(_paths).List().FindIndex(e =>
+                string.Equals(e.FilePath, tracker.FilePath, StringComparison.Ordinal));
+
         // Tracker selections save when they change; disposal here stops its
         // timers without firing CloseRequested and changing the mode being
         // remembered while the window is already closing.
-        (Current as TrackerViewModel)?.Dispose();
+        tracker?.Dispose();
         _settings.Save();
 
         // After the close above, so the last edits are in the files being
@@ -561,5 +614,9 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
 
     partial void OnDialogChanged(DialogViewModelBase? value) => OnPropertyChanged(nameof(HasDialog));
 
-    partial void OnCurrentChanged(ViewModelBase? value) => OnPropertyChanged(nameof(OpenFolder));
+    partial void OnCurrentChanged(ViewModelBase? value)
+    {
+        OnPropertyChanged(nameof(OpenFolder));
+        OnPropertyChanged(nameof(OpenTracker));
+    }
 }

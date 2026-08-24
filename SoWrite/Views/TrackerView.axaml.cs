@@ -54,6 +54,10 @@ public partial class TrackerView : UserControl
     /// </summary>
     private void OnPressedAnywhere(object? sender, PointerPressedEventArgs e)
     {
+        // Any press on this page counts as being here, so a protected tracker
+        // does not re-lock under someone who is reading it rather than typing.
+        Model?.NoteActivity();
+
         // A press inside a text field is that field's own business.
         if (e.Source is Visual source && source.FindAncestorOfType<TextBox>(includeSelf: true) is not null)
             return;

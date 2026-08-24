@@ -23,10 +23,14 @@ public sealed class TrackerStore
     public const string Extension = VaultFileIo.TrackerExtension;
 
     /// <summary>
-    /// The file name a tracker gets by default. Fixed rather than derived from
-    /// the title, because a tracker holds many named items and its own title is
-    /// renameable — deriving the name would either strand the file under an old
-    /// title or require renaming it under an open handle.
+    /// The file name the first tracker gets. Kept as a constant because every
+    /// installation from before trackers could be listed has exactly this file,
+    /// and it has to keep opening as an ordinary tracker among the others.
+    ///
+    /// Later trackers are named from their title, the way folders are. The file
+    /// name is only ever chosen at creation: a tracker's title is renameable,
+    /// and renaming files under an open handle buys nothing when the title
+    /// inside the envelope is what gets displayed.
     /// </summary>
     public const string DefaultFileName = "tracker" + Extension;
 
@@ -158,6 +162,75 @@ public sealed class TrackerStore
 
         var existing = VaultFileIo.Read(path);
         return (path, existing, existing.Protection is null ? OpenUnprotected(existing) : null);
+    }
+
+    /// <summary>
+    /// Opens one tracker by path. <c>Data</c> is null when it is password
+    /// protected, on the same terms as <see cref="OpenOrCreateDefault"/>.
+    /// </summary>
+    public (VaultFile File, TrackerData? Data) Open(string path)
+    {
+        var file = VaultFileIo.Read(path);
+        return (file, file.Protection is null ? OpenUnprotected(file) : null);
+    }
+
+    /// <summary>Creates an empty unprotected tracker with one item and returns its path.</summary>
+    public string Create(string title)
+    {
+        var data = TrackerData.CreateDefault();
+        data.Title = string.IsNullOrWhiteSpace(title) ? TrackerData.DefaultTitle : title.Trim();
+
+        var file = new VaultFile { Title = data.Title };
+        ApplyData(file, data, null);
+
+        var path = UniquePath(data.Title);
+        Save(path, file);
+        return path;
+    }
+
+    /// <summary>
+    /// Retitles a tracker without opening it.
+    ///
+    /// Mirrors <see cref="VaultStore.RenameFolder"/> exactly, including its two
+    /// deliberate omissions: no key is derived, because the title lives in the
+    /// clear in the envelope and the ciphertext is written straight back
+    /// untouched; and <see cref="VaultFile.Modified"/> is left alone, because it
+    /// records when the tracked data last changed.
+    ///
+    /// The title inside the payload is left to the open tracker to update. It
+    /// cannot be reached here for a protected file, and a rename that worked on
+    /// unprotected trackers and silently half-worked on protected ones would be
+    /// worse than one that consistently sets the name everything reads from.
+    /// </summary>
+    public void Rename(string path, string title)
+    {
+        var file = ReadFile(path);
+        file.Title = title;
+        Save(path, file);
+    }
+
+    public void Delete(string path)
+    {
+        if (File.Exists(path)) File.Delete(path);
+    }
+
+    /// <summary>Turns a tracker title into a free, filesystem-safe path.</summary>
+    private string UniquePath(string title)
+    {
+        var slug = Sanitize(title);
+        var candidate = Path.Combine(RootDirectory, slug + Extension);
+        var n = 2;
+        while (File.Exists(candidate))
+            candidate = Path.Combine(RootDirectory, $"{slug}-{n++}{Extension}");
+        return candidate;
+    }
+
+    private static string Sanitize(string title)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        var cleaned = new string(title.Select(c => invalid.Contains(c) ? '_' : c).ToArray()).Trim();
+        if (cleaned.Length == 0) cleaned = "tracker";
+        return cleaned.Length > 60 ? cleaned[..60] : cleaned;
     }
 
     private static TrackerData Deserialize(string json) =>

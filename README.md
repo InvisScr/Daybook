@@ -60,8 +60,16 @@ and an optional remark. Seven stat cards, today's log, hour-of-day and
 weekday distributions, and a month grid whose days open a detail view. Exports
 CSV; imports from Tracker Bro.
 
-Tracker data lives beside the vaults in a `.swt` file using the same envelope —
-same atomic saves, same `0600`, same optional Argon2 protection.
+The Tracker rail button opens a list of trackers, the way Notes opens a list of
+folders: one tracker per thing you are keeping count of, each with its own
+items, history and — like a folder — its own optional password. Trackers are
+created, renamed and deleted from that list; the password is set from inside the
+tracker it protects. A protected tracker re-locks after the same idle period as
+the notes side and returns to the list.
+
+Each tracker is a `.swt` file beside the vaults, using the same envelope — same
+atomic saves, same `0600`, same optional Argon2 protection. The title stays
+readable outside the encryption so the list can name a locked tracker.
 
 ## Shortcuts
 
@@ -90,7 +98,7 @@ saves as soon as you change it.
 
 | What | Default location |
 |---|---|
-| Folders (`.swv`) and tracker (`.swt`) | `~/.local/share/SoWrite/Folders/` |
+| Folders (`.swv`) and trackers (`.swt`) | `~/.local/share/SoWrite/Folders/` |
 | Preferences and custom themes | `~/.config/SoWrite/settings.json` |
 
 Both honour the XDG variables, and both directories are created owner-only —
@@ -105,7 +113,11 @@ titles are readable by other processes.
 ## Tray
 
 Minimise sends the window to the tray; close quits. The tray menu carries the
-tracker's log action, so you can record without opening the window.
+log action, so you can record without opening the window. With more than one
+tracker it becomes a submenu — one entry per tracker, labelled with its item and
+goal countdown — so an entry always lands in the history you meant. A protected
+tracker is listed but inert: logging into it needs its password, and that needs
+a window.
 
 ## Tests
 

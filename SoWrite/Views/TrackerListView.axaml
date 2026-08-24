@@ -1,0 +1,98 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:SoWrite.ViewModels"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d" d:DesignWidth="1100" d:DesignHeight="700"
+             x:Class="SoWrite.Views.TrackerListView"
+             x:DataType="vm:TrackerListViewModel">
+
+    <!-- Deliberately the plain page background rather than the startup screen's
+         gradient or image: that background marks the one screen the application
+         opens on, and repeating it here would make the tracker list look like a
+         second front door. -->
+    <Grid RowDefinitions="Auto,*,Auto" Background="{DynamicResource AppBackground}">
+
+        <!-- Header -->
+        <StackPanel Grid.Row="0" Margin="40,36,40,20" Spacing="18">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+                <TextBlock Text="Trackers" Classes="h1" VerticalAlignment="Center" />
+            </StackPanel>
+
+            <StackPanel Orientation="Horizontal" Spacing="10">
+                <Button Content="New tracker" Classes="primary" Command="{Binding NewTrackerCommand}" />
+                <Button Content="Refresh" Classes="flat" Command="{Binding RefreshCommand}" />
+                <Button Content="Settings" Classes="flat" Command="{Binding OpenSettingsCommand}" />
+            </StackPanel>
+        </StackPanel>
+
+        <!-- Tracker list -->
+        <ScrollViewer Grid.Row="1" Padding="40,0,40,20">
+            <StackPanel Spacing="10">
+                <!-- Empty state -->
+                <Border Classes="card" IsVisible="{Binding !HasTrackers}" Padding="26">
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="No trackers yet" Classes="h2" />
+                        <TextBlock Classes="muted" TextWrapping="Wrap"
+                                   Text="Create a tracker to get started. Each one is a single file with its own items, history, and optional password — one per thing you want to keep count of." />
+                    </StackPanel>
+                </Border>
+
+                <ItemsControl ItemsSource="{Binding Trackers}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Spacing="8" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:TrackerCardViewModel">
+                            <!-- The same card as a folder's, down to the right
+                                 margin on the open button: the hover fill covers
+                                 the button exactly, so without it the highlight
+                                 ends hard against the modified time. -->
+                            <Border Classes="card" Padding="0">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <Button Grid.Column="0" Classes="flat"
+                                            HorizontalAlignment="Stretch"
+                                            HorizontalContentAlignment="Left"
+                                            Padding="18,14"
+                                            Margin="0,0,12,0"
+                                            Command="{Binding $parent[ItemsControl].((vm:TrackerListViewModel)DataContext).OpenCommand}"
+                                            CommandParameter="{Binding}">
+                                        <StackPanel Orientation="Horizontal" Spacing="10">
+                                            <TextBlock Text="🔒" FontSize="13" VerticalAlignment="Center"
+                                                       IsVisible="{Binding IsProtected}"
+                                                       ToolTip.Tip="Password protected" />
+                                            <TextBlock Text="{Binding Title}" FontSize="15"
+                                                       VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </Button>
+
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6"
+                                                Margin="0,0,14,0" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding ModifiedText}" Classes="faint"
+                                                   VerticalAlignment="Center" />
+                                        <Button Classes="flat" Content="Rename"
+                                                ToolTip.Tip="Rename this tracker without opening it"
+                                                Command="{Binding $parent[ItemsControl].((vm:TrackerListViewModel)DataContext).RenameCommand}"
+                                                CommandParameter="{Binding}" />
+                                        <Button Classes="flat" Content="Delete"
+                                                Command="{Binding $parent[ItemsControl].((vm:TrackerListViewModel)DataContext).DeleteCommand}"
+                                                CommandParameter="{Binding}" />
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Status bar -->
+        <Border Grid.Row="2" Background="{DynamicResource AppSurface}"
+                BorderBrush="{DynamicResource AppBorder}" BorderThickness="0,1,0,0"
+                Padding="40,8" IsVisible="{Binding StatusMessage, Converter={x:Static ObjectConverters.IsNotNull}}">
+            <TextBlock Text="{Binding StatusMessage}" Classes="muted" />
+        </Border>
+    </Grid>
+</UserControl>

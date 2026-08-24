@@ -76,10 +76,25 @@ public partial class TrackerViewModel : ViewModelBase
     private readonly TrackerData _data;
 
     /// <summary>Non-null when the tracker is password protected; cached so saves stay fast.</summary>
-    private readonly SecretKey? _key;
+    private SecretKey? _key;
+
+    /// <summary>Hint for the tracker password, applied on the next save.</summary>
+    private string? _hint;
 
     private readonly DispatcherTimer _liveTimer;
     private readonly DispatcherTimer _dayTimer;
+
+    /// <summary>
+    /// Polls for inactivity, so a protected tracker does not stay readable on
+    /// an unattended screen. Matches the folder side, including being driven at
+    /// two-second granularity against a timestamp rather than counting ticks.
+    /// </summary>
+    private readonly DispatcherTimer _idleTimer;
+
+    private DateTime _lastActivity = DateTime.UtcNow;
+
+    /// <summary>Stops the idle handler firing again on every tick of the same idle stretch.</summary>
+    private bool _idleHandled;
 
     /// <summary>The day the view was last built for, so a rollover is detectable.</summary>
     private DateTime _shownDay;
@@ -167,9 +182,18 @@ public partial class TrackerViewModel : ViewModelBase
         _file = file;
         _data = data;
         _key = key;
+        _hint = file.Protection?.Hint;
 
         // Assigned before anything reads the clock, which the constructor does.
         if (clock is not null) Clock = clock;
+
+        // The envelope's title wins when the two disagree. Renaming from the
+        // list can only reach the envelope — the payload may be encrypted — so
+        // the payload still holds the old name here, and every save copies the
+        // payload's title back out. Without this the rename survived until the
+        // tracker was next opened and then silently undid itself.
+        if (!string.Equals(file.Title, data.Title, StringComparison.Ordinal))
+            data.Title = file.Title;
 
         _title = data.Title;
         _activeItem = data.ActiveItem;
@@ -198,6 +222,10 @@ public partial class TrackerViewModel : ViewModelBase
         _dayTimer.Tick += (_, _) => RollOverDay();
         _dayTimer.Start();
 
+        _idleTimer = new DispatcherTimer(TimeSpan.FromSeconds(2), DispatcherPriority.Background,
+            (_, _) => CheckIdle());
+        _idleTimer.Start();
+
         RebuildAll();
     }
 
@@ -216,11 +244,28 @@ public partial class TrackerViewModel : ViewModelBase
     /// Injected so tests can pin "now" to a fixed instant. Production passes
     /// nothing and gets the real clock.
     /// </param>
-    public static async Task<TrackerViewModel?> OpenAsync(
+    public static Task<TrackerViewModel?> OpenAsync(
         TrackerStore store, IDialogHost host, Func<DateTimeOffset>? clock = null)
     {
         var (path, file, data) = store.OpenOrCreateDefault();
+        return OpenAsync(store, host, path, file, data, clock);
+    }
 
+    /// <summary>
+    /// Opens one tracker from the list, prompting for a password when it has
+    /// one. Returns null when the prompt is cancelled — the caller stays on the
+    /// list rather than showing an empty tracker.
+    /// </summary>
+    public static Task<TrackerViewModel?> OpenAsync(
+        TrackerStore store, IDialogHost host, TrackerEntry entry, Func<DateTimeOffset>? clock = null)
+    {
+        var (file, data) = store.Open(entry.FilePath);
+        return OpenAsync(store, host, entry.FilePath, file, data, clock);
+    }
+
+    private static async Task<TrackerViewModel?> OpenAsync(TrackerStore store, IDialogHost host,
+        string path, VaultFile file, TrackerData? data, Func<DateTimeOffset>? clock)
+    {
         if (data is not null)
             return new TrackerViewModel(store, host, path, file, data, null, clock);
 
@@ -237,6 +282,139 @@ public partial class TrackerViewModel : ViewModelBase
         if (result is null || unlocked is null) return null;
 
         return new TrackerViewModel(store, host, path, file, unlocked, key, clock);
+    }
+
+    /// <summary>Where this tracker lives, so the shell can remember which one was open.</summary>
+    public string FilePath => _path;
+
+    public bool IsProtected => _file.Protection is not null;
+
+    /// <summary>
+    /// How long the tracker must sit idle before it saves and, if protected,
+    /// re-locks. Zero or negative disables both. Set by the shell from the same
+    /// preference the folder side uses.
+    /// </summary>
+    [ObservableProperty] private TimeSpan _idleTimeout = TimeSpan.FromMinutes(10);
+
+    /// <summary>Any command or keystroke resets the idle countdown.</summary>
+    public void NoteActivity()
+    {
+        _lastActivity = DateTime.UtcNow;
+        _idleHandled = false;
+    }
+
+    /// <summary>
+    /// Once the tracker has been idle long enough, flush it to disk and, when it
+    /// is protected, leave the screen entirely.
+    ///
+    /// Locking in place is what the folder side does, because a folder holds a
+    /// mix of protected and unprotected items and there is still something to
+    /// show once the protected ones are hidden. A tracker is protected as a
+    /// whole: every number on the screen came out of the encrypted payload, so
+    /// the only honest way to re-lock it is to stop showing it.
+    ///
+    /// Public so both the idle timer and the test harness can drive it — a
+    /// DispatcherTimer does not fire under the headless test platform.
+    /// </summary>
+    public void CheckIdle()
+    {
+        if (IdleTimeout <= TimeSpan.Zero) return;
+
+        if (DateTime.UtcNow - _lastActivity < IdleTimeout)
+        {
+            _idleHandled = false;
+            return;
+        }
+
+        if (_idleHandled) return;
+        _idleHandled = true;
+
+        Save();
+
+        if (!IsProtected) return;
+
+        Dispose();
+        Locked?.Invoke($"“{Title}” locked after inactivity.");
+    }
+
+    /// <summary>
+    /// Raised when a protected tracker locks, carrying what the list should say
+    /// about it. Separate from <see cref="CloseRequested"/> so the shell can
+    /// explain a screen that changed under someone who was not there to see it
+    /// happen — and so a lock the user asked for does not claim to be one the
+    /// timer did.
+    /// </summary>
+    public event Action<string>? Locked;
+
+    /// <summary>
+    /// Sets, changes or removes this tracker's password.
+    ///
+    /// Whole-file protection, like a folder's: the tracker's own title stays
+    /// readable in the envelope so the list can name it while locked, and
+    /// everything else — items, logs, goals — is inside the ciphertext.
+    /// </summary>
+    [RelayCommand]
+    private async Task ProtectTracker()
+    {
+        NoteActivity();
+
+        var result = await _host.ShowDialogAsync(
+            new SetPasswordViewModel("this tracker", IsProtected, _file.Protection?.Hint));
+
+        if (result is not SetPasswordResult r) return;
+
+        _key?.Dispose();
+        if (r.Remove)
+        {
+            _key = null;
+            _hint = null;
+            _file.Protection = null;
+            Report("Tracker password removed.");
+        }
+        else
+        {
+            _key = SecretKey.Create(r.Password!);
+            _hint = r.Hint;
+            Report("Tracker password set.");
+        }
+
+        Save();
+        OnPropertyChanged(nameof(IsProtected));
+    }
+
+    /// <summary>
+    /// Locks this tracker now, without waiting for the idle timer — the
+    /// counterpart of the folder toolbar's Lock all, and the same thing the
+    /// idle timeout eventually does. Named for one tracker rather than "all"
+    /// because a tracker is protected as a whole: there is never a subset of it
+    /// left unlocked for a second button to catch.
+    ///
+    /// An unprotected tracker says so rather than doing nothing visible: with
+    /// no password there is nothing to lock, and a button that silently did
+    /// nothing would read as broken.
+    /// </summary>
+    [RelayCommand]
+    private void LockTracker()
+    {
+        NoteActivity();
+        Save();
+
+        if (!IsProtected)
+        {
+            Report("This tracker has no password, so there is nothing to lock.");
+            return;
+        }
+
+        Dispose();
+        Locked?.Invoke($"“{Title}” locked.");
+    }
+
+    /// <summary>Opens settings, so the tracker toolbar can reach them like the folder one.</summary>
+    [RelayCommand]
+    private async Task OpenSettings()
+    {
+        NoteActivity();
+        await _host.ShowSettingsAsync();
     }
 
     // ---- Lifetime -------------------------------------------------------
@@ -263,6 +441,7 @@ public partial class TrackerViewModel : ViewModelBase
     {
         _liveTimer.Stop();
         _dayTimer.Stop();
+        _idleTimer.Stop();
     }
 
     /// <summary>
@@ -303,6 +482,8 @@ public partial class TrackerViewModel : ViewModelBase
     [RelayCommand]
     public void Log()
     {
+        NoteActivity();
+
         _data.Logs.Add(new TrackerLog { ItemId = ActiveItem.Id, Timestamp = Now });
         Save();
         RebuildAll();
@@ -992,7 +1173,7 @@ public partial class TrackerViewModel : ViewModelBase
     {
         try
         {
-            _store.ApplyData(_file, _data, _key);
+            _store.ApplyData(_file, _data, _key, _hint);
             _store.Save(_path, _file);
         }
         catch (Exception ex)

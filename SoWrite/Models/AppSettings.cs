@@ -91,5 +91,12 @@ public sealed class AppSettings
     /// </summary>
     [JsonPropertyName("lastFolderIndex")] public int LastFolderIndex { get; set; } = -1;
 
+    /// <summary>
+    /// The same, for the tracker side: position in the visible tracker list to
+    /// reopen, or -1 for the list itself. Numeric for the same reason — a
+    /// tracker's title is the user's, and the preferences file is not encrypted.
+    /// </summary>
+    [JsonPropertyName("lastTrackerIndex")] public int LastTrackerIndex { get; set; } = -1;
+
     [JsonPropertyName("window")] public WindowPlacement Window { get; set; } = new();
 }

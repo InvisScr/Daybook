@@ -23,24 +23,26 @@ public static class TrackerQuickLog
     /// <param name="ItemName">The item the entry went against, when one was written.</param>
     public sealed record Result(bool Logged, string Message, string? ItemName);
 
-    /// <summary>Records an entry against the tracker's active item.</summary>
+    /// <summary>
+    /// One tracker as the tray offers it: which file, what to call it, and what
+    /// its log entry would hit.
+    /// </summary>
+    /// <param name="ItemName">Null when the tracker is protected or unreadable.</param>
+    /// <param name="IsProtected">
+    /// True when logging into it needs a password. The tray still lists it, so a
+    /// protected tracker does not simply vanish from the menu with no
+    /// explanation — the entry says why it cannot be used.
+    /// </param>
+    public sealed record Target(string FilePath, string Title, string? ItemName,
+        TimeSpan? GoalRemaining, bool IsProtected);
+
+    /// <summary>Records an entry against the first tracker's active item.</summary>
     public static Result Append(TrackerStore store, DateTimeOffset now)
     {
         try
         {
             var (path, file, data) = store.OpenOrCreateDefault();
-
-            if (data is null)
-                return new Result(false,
-                    "That tracker is password protected — open it to log an entry.", null);
-
-            var item = data.ActiveItem;
-            data.Logs.Add(new TrackerLog { ItemId = item.Id, Timestamp = now });
-
-            store.ApplyData(file, data, null);
-            store.Save(path, file);
-
-            return new Result(true, $"Logged {item.Name}.", item.Name);
+            return Append(store, path, file, data, now);
         }
         catch (Exception ex)
         {
@@ -49,6 +51,36 @@ public static class TrackerQuickLog
             // never finds out why their icon vanished.
             return new Result(false, $"Could not log: {ex.Message}", null);
         }
+    }
+
+    /// <summary>Records an entry against one named tracker's active item.</summary>
+    public static Result AppendAt(TrackerStore store, string path, DateTimeOffset now)
+    {
+        try
+        {
+            var (file, data) = store.Open(path);
+            return Append(store, path, file, data, now);
+        }
+        catch (Exception ex)
+        {
+            return new Result(false, $"Could not log: {ex.Message}", null);
+        }
+    }
+
+    private static Result Append(TrackerStore store, string path, VaultFile file,
+        TrackerData? data, DateTimeOffset now)
+    {
+        if (data is null)
+            return new Result(false,
+                "That tracker is password protected — open it to log an entry.", null);
+
+        var item = data.ActiveItem;
+        data.Logs.Add(new TrackerLog { ItemId = item.Id, Timestamp = now });
+
+        store.ApplyData(file, data, null);
+        store.Save(path, file);
+
+        return new Result(true, $"Logged {item.Name}.", item.Name);
     }
 
     /// <summary>What the tray menu needs to label its log entry.</summary>
@@ -68,17 +100,36 @@ public static class TrackerQuickLog
         try
         {
             var (_, _, data) = store.OpenOrCreateDefault();
-            if (data is null) return new Status(null, null);
-
-            var item = data.ActiveItem;
-            return new Status(
-                item.Name,
-                TrackerStats.GoalRemaining(data.LogsFor(item.Id), item.GoalMinutes, now));
+            return Describe(data, now);
         }
         catch (Exception)
         {
             return new Status(null, null);
         }
+    }
+
+    /// <summary>The same, for one named tracker rather than the first one.</summary>
+    public static Status ReadAt(TrackerStore store, string path, DateTimeOffset now)
+    {
+        try
+        {
+            var (_, data) = store.Open(path);
+            return Describe(data, now);
+        }
+        catch (Exception)
+        {
+            return new Status(null, null);
+        }
+    }
+
+    private static Status Describe(TrackerData? data, DateTimeOffset now)
+    {
+        if (data is null) return new Status(null, null);
+
+        var item = data.ActiveItem;
+        return new Status(
+            item.Name,
+            TrackerStats.GoalRemaining(data.LogsFor(item.Id), item.GoalMinutes, now));
     }
 
     /// <summary>

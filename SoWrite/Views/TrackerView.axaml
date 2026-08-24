@@ -245,6 +245,35 @@
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
         </Style>
+
+        <!-- The tracker's name in the toolbar, which is also the field that
+             renames it. Deliberately identical to the open document's title on
+             the notes side, down to the border staying 1px thick in every state
+             and only changing colour: a thickness that appeared on hover would
+             shift the text by a pixel as the pointer crossed it.
+
+             Not the "inline" class above, which drops the border entirely and so
+             cannot hint that it is editable at all. -->
+        <Style Selector="TextBox.tracker-title">
+            <Setter Property="FontSize" Value="18" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="Foreground" Value="{DynamicResource AppText}" />
+            <Setter Property="Padding" Value="6,2" />
+            <Setter Property="Cursor" Value="Ibeam" />
+        </Style>
+        <Style Selector="TextBox.tracker-title /template/ Border">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+        <Style Selector="TextBox.tracker-title:pointerover /template/ Border">
+            <Setter Property="Background" Value="{DynamicResource AppSurfaceHover}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AppBorder}" />
+        </Style>
+        <Style Selector="TextBox.tracker-title:focus /template/ Border">
+            <Setter Property="Background" Value="{DynamicResource AppSurfaceRaised}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}" />
+        </Style>
     </UserControl.Styles>
 
     <!-- Focusable so a click on the page itself can take focus off an in-place
@@ -253,17 +282,65 @@
     <Grid Name="Surface" Focusable="True"
           RowDefinitions="Auto,*,Auto" Background="{DynamicResource AppBackground}">
 
-        <!-- Header: title, item, and the actions that belong to them -->
-        <StackPanel Grid.Row="0" Margin="32,28,32,16" Spacing="14">
-            <!-- Edited in place rather than through a rename dialog. -->
-            <TextBox Name="TitleBox" Text="{Binding Title, Mode=TwoWay}"
-                     Classes="inline" FontSize="24" FontWeight="Bold"
-                     Padding="4,2"
-                     GotFocus="OnFieldGotFocus"
-                     LostFocus="OnTitleLostFocus"
-                     KeyDown="OnFieldKeyDown"
-                     ToolTip.Tip="Rename this tracker" />
+        <StackPanel Grid.Row="0">
 
+            <!-- Toolbar. Deliberately the same shape as the open folder's: the
+                 way back on the left, then the accent rule and the kind-of-thing
+                 label over the name, with what is done *to* the whole tracker on
+                 the right. The one difference is that this title is the field
+                 that renames it, so it is a TextBox rather than a TextBlock —
+                 the same way the document title works above the editor. -->
+            <Border Background="{DynamicResource AppSurface}"
+                    BorderBrush="{DynamicResource AppBorder}" BorderThickness="0,0,0,1"
+                    Padding="14,10">
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10">
+                        <Button Content="← Trackers" Classes="flat"
+                                ToolTip.Tip="Save and go back to the tracker list"
+                                Command="{Binding CloseCommand}" />
+                        <Border Width="1" Background="{DynamicResource AppBorder}" Margin="2,4" />
+                        <Border Width="3" CornerRadius="2" MinHeight="26" Margin="2,0,3,0"
+                                Background="{DynamicResource AppAccent}" />
+                        <StackPanel Spacing="1" VerticalAlignment="Center">
+                            <!-- Indented to line up with the field's text, which
+                                 sits inside its own padding and border. -->
+                            <TextBlock Text="TRACKER" Classes="faint"
+                                       FontSize="10" FontWeight="SemiBold"
+                                       LetterSpacing="1.4" Margin="7,0,0,0" />
+                            <StackPanel Orientation="Horizontal" Spacing="7">
+                                <TextBlock Text="🔒" VerticalAlignment="Center" FontSize="12"
+                                           IsVisible="{Binding IsProtected}"
+                                           ToolTip.Tip="This tracker is password protected" />
+                                <TextBox Name="TitleBox" Classes="tracker-title"
+                                         Text="{Binding Title, Mode=TwoWay}"
+                                         GotFocus="OnFieldGotFocus"
+                                         LostFocus="OnTitleLostFocus"
+                                         KeyDown="OnFieldKeyDown"
+                                         ToolTip.Tip="Click to rename" />
+                            </StackPanel>
+                        </StackPanel>
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4">
+                        <!-- Protecting the tracker is done from inside it, where
+                             you can see what you are locking — the same place
+                             "Folder password" sits on the notes side. -->
+                        <Button Content="Tracker password" Classes="flat"
+                                ToolTip.Tip="Protect this tracker with its own password"
+                                Command="{Binding ProtectTrackerCommand}" />
+                        <!-- "Lock tracker", not the notes side's "Lock all": a
+                             tracker is protected as one whole thing, so there is
+                             never a set of items to lock some of. -->
+                        <Button Content="Lock tracker" Classes="flat"
+                                ToolTip.Tip="Lock this tracker now"
+                                Command="{Binding LockTrackerCommand}" />
+                        <Button Content="Settings" Classes="flat"
+                                Command="{Binding OpenSettingsCommand}" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+        <StackPanel Margin="32,20,32,16" Spacing="14">
             <!-- What you came here to do. -->
             <StackPanel Orientation="Horizontal" Spacing="10">
                 <ComboBox ItemsSource="{Binding Items}"
@@ -304,14 +381,8 @@
                 <Button Content="Import" Classes="flat"
                         Command="{Binding ImportCommand}"
                         ToolTip.Tip="Replace this tracker with a Tracker Bro export" />
-                <!-- "Main menu" rather than "Close": this leaves the tracker for
-                     the folder list, it does not close the application, and a
-                     button labelled Close beside a window whose close button
-                     really does quit was reading as the same thing. -->
-                <Button Content="Main menu" Classes="flat"
-                        Command="{Binding CloseCommand}"
-                        ToolTip.Tip="Back to the folder list" />
             </WrapPanel>
+        </StackPanel>
         </StackPanel>
 
         <!-- The bottom inset is a margin on the content, not padding on the

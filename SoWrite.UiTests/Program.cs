@@ -2834,23 +2834,49 @@ if (entry is not null)
 
     // Switched through the rail's own command, not by calling the shell.
     railTracker.Command!.Execute(null);
-    PumpUntil(() => trackerVm.Current is TrackerViewModel, "the tracker opens");
+    PumpUntil(() => trackerVm.Current is TrackerListViewModel, "the tracker list opens");
 
     Check("switching moves the mode", trackerVm.Mode == AppMode.Tracker);
     Check("and the switcher follows", railTracker.Classes.Contains("active")
         && !railNotes.Classes.Contains("active"));
 
-    var tracker = trackerVm.Current as TrackerViewModel;
-    Check("the tracker is showing", tracker is not null);
-    if (tracker is null) throw new InvalidOperationException("tracker never opened");
+    // The rail lands on the list of trackers, not inside one — the same shape
+    // as the notes side, where the rail lands on the folder list.
+    var trackerList = trackerVm.Current as TrackerListViewModel;
+    Check("the tracker list is showing", trackerList is not null);
+    if (trackerList is null) throw new InvalidOperationException("tracker list never opened");
+
+    Check("a fresh install lists no trackers", !trackerList.HasTrackers);
 
     // Asked of the paths actually in use rather than of a path rebuilt here:
     // the vault directory comes from XDG_DATA_HOME, which the harness redirects
     // globally, so a locally reassembled path would be checking the wrong tree.
     var trackerDir = trackerVm.Paths.DataDirectory;
-    Check("a first run creates a tracker file",
-        File.Exists(Path.Combine(trackerDir, TrackerStore.DefaultFileName)),
-        trackerDir);
+    Check("and creates no tracker file until one is asked for",
+        !Directory.EnumerateFiles(trackerDir, "*" + TrackerStore.Extension).Any(), trackerDir);
+
+    Capture(trackerWindow, "tracker-list-empty");
+
+    // ---- Create the first tracker, through the real dialog flow ----
+    var newTrackerTask = trackerList.NewTrackerCommand.ExecuteAsync(null);
+    Pump();
+    Check("new-tracker prompt appeared", trackerVm.Dialog is TextPromptViewModel);
+    if (trackerVm.Dialog is TextPromptViewModel trackerPrompt)
+    {
+        trackerPrompt.Value = TrackerData.DefaultTitle;
+        trackerPrompt.AcceptCommand.Execute(null);
+    }
+    PumpUntilComplete(newTrackerTask, "the new tracker is created and opened");
+
+    Check("creating a tracker opens it", trackerVm.Current is TrackerViewModel,
+        trackerVm.Current?.GetType().Name);
+
+    var tracker = trackerVm.Current as TrackerViewModel;
+    Check("the tracker is showing", tracker is not null);
+    if (tracker is null) throw new InvalidOperationException("tracker never opened");
+
+    Check("the tracker got its own file",
+        Directory.EnumerateFiles(trackerDir, "*" + TrackerStore.Extension).Any(), trackerDir);
 
     Capture(trackerWindow, "tracker-empty");
 
@@ -2913,8 +2939,11 @@ if (entry is not null)
         Check("a multi-line remark is kept whole",
             firstRow.Log.Remark == "line one\nline two", firstRow.Log.Remark);
 
+        // Read back through the open tracker's own path rather than the store's
+        // default one: a tracker created from the list is named after its title,
+        // and only the first-ever tracker is called "tracker".
         var multiStore = new TrackerStore(trackerVm.Paths.DataDirectory);
-        var multiline = multiStore.OpenUnprotected(multiStore.ReadFile(multiStore.DefaultPath));
+        var multiline = multiStore.OpenUnprotected(multiStore.ReadFile(tracker.FilePath));
         Check("and reaches disk with its line break intact",
             multiline.Logs.Any(l => l.Remark == "line one\nline two"));
 
@@ -2966,8 +2995,10 @@ if (entry is not null)
         tracker.TodayLog.Count == 1 && tracker.TodayLog[0].Log.Remark == "first one");
 
     // ---- Everything so far survives a reload from disk ----
+    // Addressed by the open tracker's path throughout: with several trackers
+    // possible, "the tracker file" is no longer a fixed name.
     var reloadStore = new TrackerStore(trackerDir);
-    var reloaded = reloadStore.OpenUnprotected(reloadStore.ReadFile(reloadStore.DefaultPath));
+    var reloaded = reloadStore.OpenUnprotected(reloadStore.ReadFile(tracker.FilePath));
     Check("the entry reached disk", reloaded.Logs.Count == 1);
     Check("with its remark", reloaded.Logs[0].Remark == "first one");
 
@@ -3035,7 +3066,7 @@ if (entry is not null)
         tracker.StatusMessage);
 
     // The whole point of the migration: it has to be on disk, not just on screen.
-    var afterImport = reloadStore.OpenUnprotected(reloadStore.ReadFile(reloadStore.DefaultPath));
+    var afterImport = reloadStore.OpenUnprotected(reloadStore.ReadFile(tracker.FilePath));
     Check("the import reached disk", afterImport.Logs.Count == 2, afterImport.Logs.Count.ToString());
     Check("and the replaced entry is gone from disk",
         afterImport.Logs.All(l => l.Timestamp.Date != DateTimeOffset.Now.Date));
@@ -3089,7 +3120,7 @@ if (entry is not null)
     Pump();
     Check("toggling collapses the distribution", tracker.IsDistributionCollapsed != wasCollapsed);
 
-    var uiSaved = reloadStore.OpenUnprotected(reloadStore.ReadFile(reloadStore.DefaultPath));
+    var uiSaved = reloadStore.OpenUnprotected(reloadStore.ReadFile(tracker.FilePath));
     Check("and the collapse state reached disk",
         uiSaved.Ui.DistributionCollapsed == tracker.IsDistributionCollapsed);
 
@@ -3478,7 +3509,7 @@ if (entry is not null)
         Check("and the drop-down shows it",
             tracker.Items.Any(i => i.Name == "Espresso"));
 
-        var renamedOnDisk = reloadStore.OpenUnprotected(reloadStore.ReadFile(reloadStore.DefaultPath));
+        var renamedOnDisk = reloadStore.OpenUnprotected(reloadStore.ReadFile(tracker.FilePath));
         Check("the rename reached disk", renamedOnDisk.Items.Any(i => i.Name == "Espresso"));
 
         // Deleting takes the item's entries with it, so the count has to be
@@ -3510,7 +3541,7 @@ if (entry is not null)
         Check("and the selection moved to one that still exists",
             tracker.ActiveItem.Name == "Tea");
 
-        var afterDelete = reloadStore.OpenUnprotected(reloadStore.ReadFile(reloadStore.DefaultPath));
+        var afterDelete = reloadStore.OpenUnprotected(reloadStore.ReadFile(tracker.FilePath));
         Check("the delete reached disk", afterDelete.Items.Count == 1);
         Check("and took its entries with it",
             afterDelete.Logs.All(l => l.ItemId == afterDelete.Items[0].Id));
@@ -3685,9 +3716,9 @@ if (entry is not null)
             trackerVm.Mode == AppMode.Notes && trackerVm.Current is StartupViewModel,
             trackerVm.Current?.GetType().Name);
 
-        Finish(trackerVm.ShowTrackerFromTrayAsync(), "the tray reopens the tracker");
-        Check("and can reach the tracker again",
-            trackerVm.Mode == AppMode.Tracker && trackerVm.Current is TrackerViewModel,
+        Finish(trackerVm.ShowTrackerFromTrayAsync(), "the tray reopens the tracker side");
+        Check("and can reach the tracker side again",
+            trackerVm.Mode == AppMode.Tracker && trackerVm.Current is TrackerListViewModel,
             trackerVm.Current?.GetType().Name);
 
         // Asking for the mode already showing must not rebuild it — that would
@@ -3697,14 +3728,308 @@ if (entry is not null)
         Check("asking for the mode already showing changes nothing",
             ReferenceEquals(trackerVm.Current, showing));
 
-        // The tracker was rebuilt, so pick up the new instance for what follows.
+        // Back into the tracker itself for what follows. It was rebuilt by the
+        // mode switch, so the old instance is stale from here on.
+        var backToList = (TrackerListViewModel)trackerVm.Current!;
+        Finish(backToList.OpenAtIndexAsync(0), "the tracker reopens from the list");
+        tracker = (TrackerViewModel)trackerVm.Current!;
+    }
+
+    // ---- Several trackers, each with its own history ----
+    //
+    // The whole point of listing trackers: two things being tracked separately
+    // must not end up in one history. Every check here is against what reached
+    // disk, since the failure this guards against is an entry landing in the
+    // wrong file while the screen looks right.
+    {
+        var firstPath = tracker.FilePath;
+
+        // Back to the list, then make a second tracker through the real dialog.
+        tracker.CloseCommand.Execute(null);
+        PumpUntil(() => trackerVm.Current is TrackerListViewModel, "back to the tracker list");
+
+        // Counted off the file rather than from CountValue, which is a windowed
+        // statistic and not the number of entries in the history.
+        var firstStore = new TrackerStore(trackerDir);
+        var firstLogsBefore = firstStore.OpenUnprotected(firstStore.ReadFile(firstPath)).Logs.Count;
+
+        var list = (TrackerListViewModel)trackerVm.Current!;
+        Check("the first tracker is listed", list.Trackers.Count == 1, $"{list.Trackers.Count}");
+
+        var secondTask = list.NewTrackerCommand.ExecuteAsync(null);
+        Pump();
+        if (trackerVm.Dialog is TextPromptViewModel secondPrompt)
+        {
+            secondPrompt.Value = "Water";
+            secondPrompt.AcceptCommand.Execute(null);
+        }
+        PumpUntilComplete(secondTask, "the second tracker is created");
+
+        var second = trackerVm.Current as TrackerViewModel;
+        Check("the second tracker opens on creation", second is not null,
+            trackerVm.Current?.GetType().Name);
+        Check("and is a different file from the first",
+            second!.FilePath != firstPath, second.FilePath);
+        Check("and is named by the title it was given", second.Title == "Water", second.Title);
+        Check("and starts with a history of its own", second.CountValue == 0,
+            $"{second.CountValue}");
+
+        second.LogCommand.Execute(null);
+        Pump();
+        Check("logging into the second tracker records there", second.CountValue == 1);
+
+        // The first tracker's file must be untouched by that.
+        var check = new TrackerStore(trackerDir);
+        var firstOnDisk = check.OpenUnprotected(check.ReadFile(firstPath));
+        Check("and leaves the first tracker's history alone",
+            firstOnDisk.Logs.Count == firstLogsBefore,
+            $"{firstOnDisk.Logs.Count} vs {firstLogsBefore}");
+
+        second.CloseCommand.Execute(null);
+        PumpUntil(() => trackerVm.Current is TrackerListViewModel, "back to the list again");
+
+        list = (TrackerListViewModel)trackerVm.Current!;
+        Check("both trackers are listed now", list.Trackers.Count == 2, $"{list.Trackers.Count}");
+        Check("and each is named by its own title",
+            list.Trackers.Any(t => t.Title == "Water"),
+            string.Join(" | ", list.Trackers.Select(t => t.Title)));
+
+        Capture(trackerWindow, "tracker-list");
+
+        // ---- Renaming from the list, without opening it ----
+        var renameTask = list.RenameCommand.ExecuteAsync(
+            list.Trackers.First(t => t.Title == "Water"));
+        Pump();
+        if (trackerVm.Dialog is TextPromptViewModel renamePrompt)
+        {
+            renamePrompt.Value = "Hydration";
+            renamePrompt.AcceptCommand.Execute(null);
+        }
+        PumpUntilComplete(renameTask, "the rename completes");
+
+        Check("renaming from the list retitles the card",
+            list.Trackers.Any(t => t.Title == "Hydration"),
+            string.Join(" | ", list.Trackers.Select(t => t.Title)));
+
+        var renamedPath = list.Trackers.First(t => t.Title == "Hydration").Entry.FilePath;
+        Check("and the new title is what is on disk",
+            new TrackerStore(trackerDir).ReadFile(renamedPath).Title == "Hydration");
+
+        // ---- A password on one tracker only ----
+        Finish(list.OpenAtIndexAsync(list.IndexOf(renamedPath)), "the renamed tracker opens");
+        var protectMe = (TrackerViewModel)trackerVm.Current!;
+        Check("the tracker starts unprotected", !protectMe.IsProtected);
+
+        // The rename reached the envelope only; the payload still holds the old
+        // name. Opening it has to adopt the envelope's title, or the next save
+        // copies the stale one back out and the rename undoes itself.
+        Check("the opened tracker carries the name it was renamed to",
+            protectMe.Title == "Hydration", protectMe.Title);
+
+        var protectTrackerTask = protectMe.ProtectTrackerCommand.ExecuteAsync(null);
+        Pump();
+        Check("the tracker password dialog appeared", trackerVm.Dialog is SetPasswordViewModel);
+        if (trackerVm.Dialog is SetPasswordViewModel trackerPw)
+        {
+            trackerPw.Password = "tracker-pass-123";
+            trackerPw.Confirm = "tracker-pass-123";
+            trackerPw.Hint = "the tracker one";
+            trackerPw.ApplyCommand.Execute(null);
+        }
+        PumpUntilComplete(protectTrackerTask, "the tracker password is applied");
+
+        Check("the tracker reports itself protected", protectMe.IsProtected);
+
+        // Encrypted on disk, not merely flagged: the item names have to be gone
+        // from the file, or "protected" means nothing.
+        var raw = File.ReadAllText(renamedPath);
+        Check("its contents are ciphertext on disk",
+            !raw.Contains("Hydration item", StringComparison.Ordinal)
+            && !raw.Contains("\"logs\"", StringComparison.Ordinal));
+        Check("while its title stays readable for the list",
+            raw.Contains("Hydration", StringComparison.Ordinal));
+
+        protectMe.CloseCommand.Execute(null);
+        PumpUntil(() => trackerVm.Current is TrackerListViewModel, "back to the list once protected");
+        list = (TrackerListViewModel)trackerVm.Current!;
+
+        Check("the protected tracker is marked on its card",
+            list.Trackers.First(t => t.Title == "Hydration").IsProtected);
+        Check("and the other one is not",
+            !list.Trackers.First(t => t.Title != "Hydration").IsProtected);
+
+        // ---- Reopening it asks for the password ----
+        var reopenTask = list.OpenAtIndexAsync(list.IndexOf(renamedPath));
+        Pump();
+        Check("opening a protected tracker prompts", trackerVm.Dialog is UnlockViewModel);
+
+        if (trackerVm.Dialog is UnlockViewModel trackerUnlock)
+        {
+            Check("the hint is shown", trackerUnlock.Hint == "the tracker one", trackerUnlock.Hint);
+            Capture(trackerWindow, "tracker-unlock");
+
+            trackerUnlock.Password = "wrong";
+            trackerUnlock.UnlockCommand.Execute(null);
+            for (var i = 0; i < 200 && trackerUnlock.Error is null; i++) { Pump(); Thread.Sleep(10); }
+            Check("a wrong password is refused",
+                trackerUnlock.Error == "Incorrect password.", trackerUnlock.Error);
+            Check("and the tracker stays shut",
+                trackerVm.Current is TrackerListViewModel, trackerVm.Current?.GetType().Name);
+
+            trackerUnlock.Password = "tracker-pass-123";
+            trackerUnlock.UnlockCommand.Execute(null);
+        }
+        PumpUntilComplete(reopenTask, "the protected tracker opens");
+
+        var unlocked = trackerVm.Current as TrackerViewModel;
+        Check("the right password opens it", unlocked is not null,
+            trackerVm.Current?.GetType().Name);
+        Check("and its history came back with it", unlocked!.CountValue == 1,
+            $"{unlocked.CountValue}");
+
+        // ---- The tracker toolbar, which mirrors the folder toolbar ----
+        {
+            var toolbar = trackerWindow.GetVisualDescendants().OfType<Button>()
+                .Select(b => b.Content as string).Where(c => c is not null).ToList();
+
+            Check("the way back is in the toolbar", toolbar.Contains("← Trackers"),
+                string.Join(" | ", toolbar));
+            Check("with the tracker's own actions beside it",
+                toolbar.Contains("Tracker password") && toolbar.Contains("Lock tracker")
+                && toolbar.Contains("Settings"));
+
+            // The title in the toolbar is the field that renames it, not a
+            // label with a Rename button — the same as the notes side.
+            var titleBox = trackerWindow.GetVisualDescendants().OfType<TextBox>()
+                .FirstOrDefault(t => t.Name == "TitleBox");
+            Check("the toolbar title is the rename field", titleBox is not null);
+            Check("and it holds the tracker's name", titleBox!.Text == "Hydration", titleBox.Text);
+            Check("labelled as a tracker",
+                trackerWindow.GetVisualDescendants().OfType<TextBlock>()
+                    .Any(t => t.Text == "TRACKER"));
+
+            // Lock tracker on a protected one: the same outcome as idling, but
+            // asked for. Driven through the real button.
+            var lockButton = trackerWindow.GetVisualDescendants().OfType<Button>()
+                .First(b => b.Content as string == "Lock tracker");
+            lockButton.Command!.Execute(lockButton.CommandParameter);
+            Pump();
+
+            Check("Lock tracker leaves a protected tracker",
+                trackerVm.Current is TrackerListViewModel, trackerVm.Current?.GetType().Name);
+            Check("and does not claim the idle timer did it",
+                (trackerVm.Current as TrackerListViewModel)?.StatusMessage is { } m
+                && m.Contains("locked") && !m.Contains("inactivity"),
+                (trackerVm.Current as TrackerListViewModel)?.StatusMessage);
+
+            // Reopen it for the idle checks below.
+            var relock = ((TrackerListViewModel)trackerVm.Current!)
+                .OpenAtIndexAsync(((TrackerListViewModel)trackerVm.Current!).IndexOf(renamedPath));
+            Pump();
+            if (trackerVm.Dialog is UnlockViewModel again)
+            {
+                again.Password = "tracker-pass-123";
+                again.UnlockCommand.Execute(null);
+            }
+            PumpUntilComplete(relock, "the tracker unlocks again");
+            unlocked = (TrackerViewModel)trackerVm.Current!;
+        }
+
+        // ---- Idle re-locks a protected tracker ----
+        //
+        // Driven through CheckIdle rather than by waiting: a DispatcherTimer
+        // does not fire under the headless platform.
+        unlocked.IdleTimeout = TimeSpan.FromMilliseconds(1);
+        Thread.Sleep(5);
+        unlocked.CheckIdle();
+        Pump();
+
+        Check("a protected tracker re-locks itself when left alone",
+            trackerVm.Current is TrackerListViewModel, trackerVm.Current?.GetType().Name);
+        Check("and says why the screen changed",
+            (trackerVm.Current as TrackerListViewModel)?.StatusMessage?.Contains("inactivity") == true,
+            (trackerVm.Current as TrackerListViewModel)?.StatusMessage);
+        Check("and stops ticking on the way out", !unlocked.IsTicking);
+
+        list = (TrackerListViewModel)trackerVm.Current!;
+
+        // An unprotected tracker has nothing to hide, so idling must not throw
+        // the user off a screen they were only reading.
+        Finish(list.OpenAtIndexAsync(list.IndexOf(firstPath)), "the unprotected tracker opens");
+        var stays = (TrackerViewModel)trackerVm.Current!;
+        stays.IdleTimeout = TimeSpan.FromMilliseconds(1);
+        Thread.Sleep(5);
+        stays.CheckIdle();
+        Pump();
+        Check("an unprotected tracker is left on screen when idle",
+            ReferenceEquals(trackerVm.Current, stays), trackerVm.Current?.GetType().Name);
+
+        // Nor does Lock tracker throw you off one with no password: there
+        // is nothing to lock, and a button that silently did nothing would read
+        // as broken.
+        stays.LockTrackerCommand.Execute(null);
+        Pump();
+        Check("Lock tracker keeps an unprotected tracker on screen",
+            ReferenceEquals(trackerVm.Current, stays), trackerVm.Current?.GetType().Name);
+        Check("and says why nothing happened",
+            stays.StatusMessage?.Contains("no password") == true, stays.StatusMessage);
+
+        // ---- What the tray can offer ----
+        var targets = trackerVm.QuickLogTargets();
+        Check("the tray offers one entry per tracker", targets.Count == 2, $"{targets.Count}");
+        Check("the protected one is offered but marked",
+            targets.Single(t => t.Title == "Hydration").IsProtected);
+        Check("and names no item it cannot read",
+            targets.Single(t => t.Title == "Hydration").ItemName is null);
+        Check("the open one is named from the screen, not re-read",
+            targets.Single(t => t.FilePath == firstPath).ItemName == stays.ActiveItem.Name);
+
+        // Logging into a tracker that is NOT the open one has to reach that
+        // file and leave the open one alone — the mistake worth guarding
+        // against is one tray click writing into whichever tracker happens to
+        // be on screen.
+        var otherPath = targets.Single(t => t.Title == "Hydration").FilePath;
+        var refused = trackerVm.QuickLog(otherPath);
+        Check("the tray refuses to log into a protected tracker", !refused.Logged);
+        Check("and explains why", refused.Message.Contains("password"), refused.Message);
+
+        var openBefore = stays.CountValue;
+        var logged = trackerVm.QuickLog(firstPath);
+        Pump();
+        Check("logging into the open tracker goes through the screen", logged.Logged);
+        Check("and the screen shows it immediately", stays.CountValue == openBefore + 1,
+            $"{stays.CountValue} vs {openBefore}");
+
+        stays.CloseCommand.Execute(null);
+        PumpUntil(() => trackerVm.Current is TrackerListViewModel, "back to the list before deleting");
+        list = (TrackerListViewModel)trackerVm.Current!;
+
+        // ---- Deleting one from the list ----
+        var deleteTask = list.DeleteCommand.ExecuteAsync(
+            list.Trackers.First(t => t.Title == "Hydration"));
+        Pump();
+        Check("deleting asks first", trackerVm.Dialog is ConfirmViewModel);
+        if (trackerVm.Dialog is ConfirmViewModel deleteConfirm)
+            deleteConfirm.ConfirmCommand.Execute(null);
+        PumpUntilComplete(deleteTask, "the delete completes");
+
+        Check("the deleted tracker leaves the list",
+            list.Trackers.All(t => t.Title != "Hydration"),
+            string.Join(" | ", list.Trackers.Select(t => t.Title)));
+        Check("and its file is gone", !File.Exists(renamedPath));
+        Check("while the other tracker survives", File.Exists(firstPath));
+
+        // Reopen the first one so what follows has a tracker on screen.
+        Finish(list.OpenAtIndexAsync(list.IndexOf(firstPath)), "the surviving tracker reopens");
         tracker = (TrackerViewModel)trackerVm.Current!;
     }
 
     // ---- Leaving the tracker stops the per-second tick ----
     tracker.CloseCommand.Execute(null);
-    PumpUntil(() => trackerVm.Current is StartupViewModel, "closing returns to the folder list");
+    PumpUntil(() => trackerVm.Current is TrackerListViewModel, "closing returns to the tracker list");
     Check("closing the tracker stops the tick", !tracker.IsTicking);
+    Check("and stays on the tracker side rather than jumping to notes",
+        trackerVm.Mode == AppMode.Tracker, trackerVm.Mode.ToString());
 
     trackerWindow.Close();
 }
@@ -3955,14 +4280,41 @@ if (entry is not null)
     trackerStore.ApplyData(trackerFile, trackerData, null);
     trackerStore.Save(trackerPath, trackerFile);
 
+    // Renamed so the settings check below is not asking whether a file called
+    // "tracker" leaked — every installation has one of those.
+    trackerStore.Rename(trackerPath, "Private tracker name");
+
     sessionSettings.Current.LastMode = (int)AppMode.Tracker;
+    sessionSettings.Current.LastTrackerIndex = 0;
     sessionSettings.Save();
     var restoredTracker = new MainViewModel(sessionSettings, paths);
     Finish(restoredTracker.RestoreSessionAsync(), "the tracker session restores");
-    Check("the last tracker screen reopens", restoredTracker.Current is TrackerViewModel);
+    Check("the last tracker reopens by numeric position",
+        restoredTracker.Current is TrackerViewModel, restoredTracker.Current?.GetType().Name);
     Check("the tracker restores its own active item",
         (restoredTracker.Current as TrackerViewModel)?.ActiveItem.Id == rememberedItem.Id);
+
+    // Exiting from inside a tracker has to record which one, or the next launch
+    // lands on the list having forgotten where it was.
     restoredTracker.OnApplicationExit();
+    Check("closing from inside a tracker remembers which one",
+        sessionSettings.Current.LastTrackerIndex == 0,
+        $"{sessionSettings.Current.LastTrackerIndex}");
+    Check("session settings do not reveal the tracker's name",
+        !File.ReadAllText(paths.SettingsFile).Contains("Private tracker name"));
+
+    // No remembered position — the tracker side opens on its list, exactly as
+    // the notes side opens on the folder list.
+    sessionSettings.Current.LastTrackerIndex = -1;
+    sessionSettings.Save();
+    var restoredList = new MainViewModel(sessionSettings, paths);
+    Finish(restoredList.RestoreSessionAsync(), "the tracker list restores");
+    Check("with no remembered tracker the list is what opens",
+        restoredList.Current is TrackerListViewModel, restoredList.Current?.GetType().Name);
+    restoredList.OnApplicationExit();
+    Check("and closing on the list remembers no tracker",
+        sessionSettings.Current.LastTrackerIndex == -1,
+        $"{sessionSettings.Current.LastTrackerIndex}");
 }
 
 Directory.Delete(dataHome, true);

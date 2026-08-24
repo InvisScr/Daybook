@@ -28,6 +28,11 @@ public partial class MainWindow : Window
             return;
         }
 
+        // Typing anywhere on the tracker keeps it awake too — its idle timer
+        // re-locks a protected tracker, and only the folder side was reporting
+        // keystrokes.
+        if (!vm.HasDialog) vm.OpenTracker?.NoteActivity();
+
         // While a dialog is up it owns the keyboard; folder shortcuts stay dormant.
         if (vm.HasDialog || vm.OpenFolder is not { } folder) return;
 
