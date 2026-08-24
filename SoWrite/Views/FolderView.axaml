@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:SoWrite.ViewModels"
+             xmlns:models="using:SoWrite.Models"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              mc:Ignorable="d" d:DesignWidth="1100" d:DesignHeight="700"
@@ -175,7 +176,16 @@
         </Border>
 
         <!-- Body: document listing + editor -->
-        <Grid Grid.Row="2" ColumnDefinitions="270,Auto,*">
+        <Grid Grid.Row="2" Name="BodyGrid">
+            <Grid.ColumnDefinitions>
+                <!-- Width is restored from settings in code-behind; the limits
+                     live on the model so the drag and the stored value agree. -->
+                <ColumnDefinition Width="270"
+                                  MinWidth="{x:Static models:AppSettings.MinDocumentListWidth}"
+                                  MaxWidth="{x:Static models:AppSettings.MaxDocumentListWidth}" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
 
             <!-- Document listing -->
             <Border Grid.Column="0" Background="{DynamicResource AppSurface}"
@@ -214,7 +224,17 @@
                 </Grid>
             </Border>
 
+            <!-- The rule between the listing and the editor, and the handle that
+                 drags it. The splitter is transparent and wider than the rule,
+                 with negative margins so it claims no layout width of its own:
+                 what the eye gets is the same 1px line, what the pointer gets
+                 is a 9px target that is realistic to hit. -->
             <Border Grid.Column="1" Width="1" Background="{DynamicResource AppBorder}" />
+            <GridSplitter Grid.Column="1" Name="DocumentsSplitter"
+                          Width="9" Margin="-4,0"
+                          Background="Transparent" ResizeDirection="Columns"
+                          ToolTip.Tip="Drag to resize the document list"
+                          DragCompleted="OnDocumentsSplitterDragCompleted" />
 
             <!-- Editor area: exactly one panel is visible at a time -->
             <Panel Grid.Column="2">
@@ -305,7 +325,6 @@
                              Text="{Binding ActiveDocument.Content, Mode=TwoWay}"
                              AcceptsReturn="True" AcceptsTab="True"
                              TextWrapping="Wrap"
-                             Padding="18,14"
                              FontSize="{DynamicResource AppEditorFontSize}"
                              VerticalContentAlignment="Top"
                              ScrollViewer.VerticalScrollBarVisibility="Auto">

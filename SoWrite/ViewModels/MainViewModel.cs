@@ -106,7 +106,25 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         folder.CloseRequested += ShowStartup;
         folder.IdleTimeout = _settings.IdleTimeout;
 
+        // Assigned before subscribing: the assignment raises the change event,
+        // and reacting to it would save the file on every folder open.
+        folder.DocumentListWidth = _settings.Current.DocumentListWidth;
+        folder.DocumentListWidthChanged += OnDocumentListWidthChanged;
+
         Current = folder;
+    }
+
+    /// <summary>
+    /// Stores a dragged listing width. Saved as it happens rather than at exit
+    /// so the layout survives a session that ends by being killed, and so the
+    /// next folder opened in this session starts at the same width.
+    /// </summary>
+    private void OnDocumentListWidthChanged(double width)
+    {
+        if (_settings.Current.DocumentListWidth == width) return;
+
+        _settings.Current.DocumentListWidth = width;
+        _settings.Save();
     }
 
     // ---- Modes ----------------------------------------------------------

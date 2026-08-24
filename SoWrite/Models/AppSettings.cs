@@ -98,5 +98,24 @@ public sealed class AppSettings
     /// </summary>
     [JsonPropertyName("lastTrackerIndex")] public int LastTrackerIndex { get; set; } = -1;
 
+    /// <summary>
+    /// Width of the document listing beside the editor, in pixels. The right
+    /// width depends on the window: the same listing that crowds a small window
+    /// leaves the editor short of its line length on a large one, so it is
+    /// dragged rather than fixed, and remembered across launches.
+    /// </summary>
+    [JsonPropertyName("documentListWidth")]
+    public double DocumentListWidth { get; set; } = DefaultDocumentListWidth;
+
+    /// <summary>
+    /// Limits on <see cref="DocumentListWidth"/>. Shared with the view so the
+    /// drag and the stored value cannot disagree about what is allowed: below
+    /// the minimum the document titles are unreadable, and past the maximum the
+    /// listing starts taking the window from the editor it exists to serve.
+    /// </summary>
+    public const double DefaultDocumentListWidth = 270;
+    public const double MinDocumentListWidth = 150;
+    public const double MaxDocumentListWidth = 600;
+
     [JsonPropertyName("window")] public WindowPlacement Window { get; set; } = new();
 }

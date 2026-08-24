@@ -567,6 +567,105 @@ Capture(main, "editor-after-insert");
     }
 }
 
+// ---- Drag the document listing wider, and make the width stick ----
+{
+    var splitter = main.GetVisualDescendants().OfType<GridSplitter>()
+        .FirstOrDefault(g => g.Name == "DocumentsSplitter");
+    var body = main.GetVisualDescendants().OfType<Grid>()
+        .FirstOrDefault(g => g.Name == "BodyGrid");
+
+    Check("listing splitter found", splitter is not null);
+    Check("listing column found", body is not null);
+
+    if (splitter is not null && body is not null)
+    {
+        var column = body.ColumnDefinitions[0];
+
+        // Drags the splitter through the headless input stack rather than
+        // setting the column width directly: a splitter that is never hit —
+        // because it sits under the border, or claims no width — would pass
+        // every check made against the column alone.
+        double Drag(double byX)
+        {
+            var origin = splitter.TranslatePoint(default, main) ?? default;
+            var from = origin + new Point(splitter.Bounds.Width / 2, splitter.Bounds.Height / 2);
+
+            main.MouseDown(from, MouseButton.Left);
+            main.MouseMove(from + new Point(byX, 0));
+            main.MouseUp(from + new Point(byX, 0), MouseButton.Left);
+            Pump();
+
+            return column.ActualWidth;
+        }
+
+        var before = column.ActualWidth;
+
+        var widened = Drag(90);
+        Check("dragging the splitter widens the listing",
+            Math.Abs(widened - (before + 90)) < 2, $"{before} -> {widened}");
+
+        // The editor has to start where the listing now ends. Measured on the
+        // editor rather than the column because the column is what was dragged:
+        // a listing that grew while the editor stayed put would mean the two are
+        // overlapping, and the column's own width cannot show that.
+        var editorBox = main.GetVisualDescendants().OfType<TextBox>()
+            .First(t => t.Name == "Editor");
+        // Relative to the body grid, not the window: the shell's mode rail sits
+        // to the left of this whole screen and would be counted in otherwise.
+        var editorLeft = (editorBox.TranslatePoint(default, body) ?? default).X;
+        Check("the editor starts where the widened listing ends",
+            Math.Abs(editorLeft - (widened + 1)) < 2, $"editor at {editorLeft}, listing {widened}");
+
+        Check("the dragged width is stored as it happens",
+            Math.Abs(settingsService.Current.DocumentListWidth - widened) < 2,
+            $"{settingsService.Current.DocumentListWidth}");
+
+        // Read back off disk: the value reaching the in-memory settings object
+        // says nothing about whether the file was written.
+        var reloaded = new SettingsService(settingsPath);
+        reloaded.Load();
+        Check("and survives a reload of the settings file",
+            Math.Abs(reloaded.Current.DocumentListWidth - widened) < 2,
+            $"{reloaded.Current.DocumentListWidth}");
+
+        // Dragged past its limit the listing stops rather than collapsing to
+        // nothing — a zero-width listing has no edge left to drag back.
+        var collapsed = Drag(-2000);
+        Check("the listing cannot be dragged below its minimum",
+            Math.Abs(collapsed - AppSettings.MinDocumentListWidth) < 2, $"{collapsed}");
+        Check("and the minimum is what gets stored",
+            settingsService.Current.DocumentListWidth >= AppSettings.MinDocumentListWidth,
+            $"{settingsService.Current.DocumentListWidth}");
+
+        Capture(main, "document-list-resized");
+
+        // 130 rather than a round 120: that would land back on the 270 the XAML
+        // starts at, and a restore that never ran would look identical.
+        var dragged = Drag(130);
+
+        // A view arriving at a folder has to pick the width up again. Checked by
+        // pushing the column somewhere else and re-attaching the view model,
+        // which is the path a freshly shown FolderView takes.
+        //
+        // Deliberately not checked against the width the view happens to start
+        // at: for most of a run the stored width IS the XAML default, so that
+        // assertion passes with the restore deleted. It was written that way
+        // first, and the mutant survived.
+        var view = main.GetVisualDescendants().OfType<SoWrite.Views.FolderView>().First();
+        column.Width = new GridLength(AppSettings.MinDocumentListWidth);
+        Pump();
+
+        view.DataContext = null;
+        Pump();
+        view.DataContext = folder;
+        Pump();
+
+        Check("a view arriving at the folder restores the stored width",
+            Math.Abs(column.ActualWidth - dragged) < 2,
+            $"{column.ActualWidth} vs {dragged}");
+    }
+}
+
 // ---- Rename the document in place, by actually clicking its title ----
 {
     // The title is a TextBox at all times now, styled to look like a heading

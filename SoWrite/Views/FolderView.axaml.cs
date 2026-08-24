@@ -96,7 +96,24 @@ public partial class FolderView : UserControl, ITextEditorAccess
 
         _boundVm.AttachEditor(this);
         _boundVm.PropertyChanged += OnVmPropertyChanged;
+        BodyGrid.ColumnDefinitions[0].Width = new GridLength(_boundVm.DocumentListWidth);
         RestoreCaretForActiveDocument();
+    }
+
+    /// <summary>
+    /// Reports the dragged listing width back to the view model, which stores
+    /// it. Only when the drag ends: writing on every DragDelta would save the
+    /// settings file dozens of times per drag for the same final answer.
+    ///
+    /// The width is read off the column rather than taken from the drag: the
+    /// column's own minimum and maximum have already been applied there, so
+    /// this is what the listing actually ended up at.
+    /// </summary>
+    private void OnDocumentsSplitterDragCompleted(object? sender, VectorEventArgs e)
+    {
+        if (Vm is null) return;
+
+        Vm.DocumentListWidth = BodyGrid.ColumnDefinitions[0].ActualWidth;
     }
 
     private void OnVmPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)

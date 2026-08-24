@@ -57,6 +57,38 @@ public partial class FolderViewModel : ViewModelBase
     /// </summary>
     [ObservableProperty] private TimeSpan _idleTimeout = TimeSpan.FromMinutes(10);
 
+    /// <summary>
+    /// Width of the document listing beside the editor, in pixels. Set from the
+    /// stored preference when the folder opens, and written back by the view
+    /// when the user drops the splitter.
+    /// </summary>
+    [ObservableProperty] private double _documentListWidth = AppSettings.DefaultDocumentListWidth;
+
+    /// <summary>
+    /// Raised when the width changes, so the shell can store it. The shell sets
+    /// the opening width before subscribing: otherwise merely opening a folder
+    /// would rewrite the settings file with the value it just read out of it.
+    /// </summary>
+    public event Action<double>? DocumentListWidthChanged;
+
+    partial void OnDocumentListWidthChanged(double value)
+    {
+        // A drag cannot produce these — the column's own limits see to that —
+        // but a width is easy to compute from a control that has not been laid
+        // out yet, and NaN would be stored and reloaded as an invisible listing.
+        var usable = double.IsFinite(value)
+            ? Math.Clamp(value, AppSettings.MinDocumentListWidth, AppSettings.MaxDocumentListWidth)
+            : AppSettings.DefaultDocumentListWidth;
+
+        if (usable != value)
+        {
+            DocumentListWidth = usable; // Re-enters once, then reports the usable width.
+            return;
+        }
+
+        DocumentListWidthChanged?.Invoke(value);
+    }
+
     public ObservableCollection<TabViewModel> Tabs { get; } = new();
 
     public FindReplaceViewModel FindReplace { get; }

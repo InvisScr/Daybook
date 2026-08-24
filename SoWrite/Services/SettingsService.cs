@@ -138,6 +138,13 @@ public sealed class SettingsService
         if (string.IsNullOrWhiteSpace(Current.MirrorDirectory))
             Current.MirrorDirectory = null;
 
+        // A hand-edited file could otherwise ask for a listing wider than the
+        // window, or one collapsed to nothing with no way to drag it back.
+        Current.DocumentListWidth = double.IsFinite(Current.DocumentListWidth)
+            ? Math.Clamp(Current.DocumentListWidth,
+                AppSettings.MinDocumentListWidth, AppSettings.MaxDocumentListWidth)
+            : AppSettings.DefaultDocumentListWidth;
+
         Current.LastMode = Math.Clamp(Current.LastMode, 0, 1);
         if (Current.LastFolderIndex < -1) Current.LastFolderIndex = -1;
         if (Current.LastTrackerIndex < -1) Current.LastTrackerIndex = -1;
