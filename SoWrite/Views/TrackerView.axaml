@@ -452,21 +452,25 @@
                     <Border Classes="card stat">
                         <StackPanel Spacing="4">
                             <TextBlock Classes="statLabel" Text="Goal interval" />
-                            <!-- Sized to fit the card rather than to the boxes'
-                                 natural width: two 52px spinners plus their
-                                 units came to more than the card's content
-                                 width, and the trailing "m" hung outside the
-                                 border. MinWidth has to be cleared as well as
-                                 Width set: the theme gives the spinner's inner
-                                 text box a minimum of its own, and it wins.
+                            <!-- Three columns, each a box with its unit centred
+                                 underneath. The units sat inline before, which
+                                 pushed the boxes out of line with each other and
+                                 spent card width on three letters.
 
-                                 The days box is the widest of the three because
-                                 it is the only one that reaches four digits —
-                                 the other two are bounded at 23 and 59, so days
-                                 carries everything longer and a year is 365 d
-                                 rather than 8760 h. Tighter padding and spacing
-                                 than the two-box version had: three boxes and
-                                 three units have to share the same card.
+                                 All three boxes are the same width even though
+                                 only days reaches four digits: unequal boxes
+                                 under centred captions read as misaligned, and
+                                 the column is what the eye follows here. The
+                                 width is set on the boxes rather than left to
+                                 their content so the columns cannot shift when
+                                 a number gains a digit. MinWidth has to be
+                                 cleared as well as Width set: the theme gives
+                                 the spinner's inner text box a minimum of its
+                                 own, and it wins.
+
+                                 Days carries everything past 24 hours — the
+                                 other two are bounded at 23 and 59 — so a year
+                                 is 365 d rather than 8760 h.
 
                                  Whole numbers only, all three parts needed:
                                  FormatString stops it rendering "2" as "2.0",
@@ -474,33 +478,39 @@
                                  in, and Increment keeps the mouse wheel — the
                                  only visible affordance, since the spinner
                                  arrows are hidden — stepping by one. -->
-                            <StackPanel Orientation="Horizontal" Spacing="2"
+                            <StackPanel Orientation="Horizontal" Spacing="4"
                                         HorizontalAlignment="Center">
-                                <NumericUpDown Value="{Binding GoalDays, Mode=TwoWay}"
-                                               Minimum="0"
-                                               Maximum="{Binding GoalDaysMaximum}"
-                                               ShowButtonSpinner="False"
-                                               LostFocus="OnGoalLostFocus"
-                                               FormatString="0" Increment="1"
-                                               ParsingNumberStyle="Integer"
-                                               Padding="4,4" Width="48" MinWidth="0" />
-                                <TextBlock Text="d" VerticalAlignment="Center" />
-                                <NumericUpDown Value="{Binding GoalHours, Mode=TwoWay}"
-                                               Minimum="0" Maximum="23"
-                                               ShowButtonSpinner="False"
-                                               LostFocus="OnGoalLostFocus"
-                                               FormatString="0" Increment="1"
-                                               ParsingNumberStyle="Integer"
-                                               Padding="4,4" Width="38" MinWidth="0" />
-                                <TextBlock Text="h" VerticalAlignment="Center" />
-                                <NumericUpDown Value="{Binding GoalMinutes, Mode=TwoWay}"
-                                               Minimum="0" Maximum="59"
-                                               ShowButtonSpinner="False"
-                                               LostFocus="OnGoalLostFocus"
-                                               FormatString="0" Increment="1"
-                                               ParsingNumberStyle="Integer"
-                                               Padding="4,4" Width="38" MinWidth="0" />
-                                <TextBlock Text="m" VerticalAlignment="Center" />
+                                <StackPanel Spacing="1">
+                                    <NumericUpDown Value="{Binding GoalDays, Mode=TwoWay}"
+                                                   Minimum="0"
+                                                   Maximum="{Binding GoalDaysMaximum}"
+                                                   ShowButtonSpinner="False"
+                                                   LostFocus="OnGoalLostFocus"
+                                                   FormatString="0" Increment="1"
+                                                   ParsingNumberStyle="Integer"
+                                                   Padding="4,4" Width="50" MinWidth="0" />
+                                    <TextBlock Classes="statLabel" Text="d" />
+                                </StackPanel>
+                                <StackPanel Spacing="1">
+                                    <NumericUpDown Value="{Binding GoalHours, Mode=TwoWay}"
+                                                   Minimum="0" Maximum="23"
+                                                   ShowButtonSpinner="False"
+                                                   LostFocus="OnGoalLostFocus"
+                                                   FormatString="0" Increment="1"
+                                                   ParsingNumberStyle="Integer"
+                                                   Padding="4,4" Width="50" MinWidth="0" />
+                                    <TextBlock Classes="statLabel" Text="h" />
+                                </StackPanel>
+                                <StackPanel Spacing="1">
+                                    <NumericUpDown Value="{Binding GoalMinutes, Mode=TwoWay}"
+                                                   Minimum="0" Maximum="59"
+                                                   ShowButtonSpinner="False"
+                                                   LostFocus="OnGoalLostFocus"
+                                                   FormatString="0" Increment="1"
+                                                   ParsingNumberStyle="Integer"
+                                                   Padding="4,4" Width="50" MinWidth="0" />
+                                    <TextBlock Classes="statLabel" Text="m" />
+                                </StackPanel>
                             </StackPanel>
                         </StackPanel>
                     </Border>

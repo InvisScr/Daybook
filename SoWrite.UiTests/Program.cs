@@ -3937,16 +3937,80 @@ if (entry is not null)
             .FirstOrDefault(t => t.Text == "m");
         var goalCard = goalUnit?.GetVisualAncestors().OfType<Border>()
             .FirstOrDefault(b => b.Classes.Contains("stat"));
+        var goalSpinners = goalCard?.GetVisualDescendants().OfType<NumericUpDown>().ToList()
+            ?? new List<NumericUpDown>();
 
         Check("the goal card and its minutes unit are found",
             goalUnit is not null && goalCard is not null);
+        Check("and all three spinners are inside it", goalSpinners.Count == 3,
+            $"{goalSpinners.Count}");
 
-        if (goalUnit is not null && goalCard is not null)
+        if (goalUnit is not null && goalCard is not null && goalSpinners.Count == 3)
         {
-            var unitRight = goalUnit.TranslatePoint(new Point(goalUnit.Bounds.Width, 0), goalCard);
-            Check("the minutes unit sits inside the goal card",
-                unitRight is { } p && p.X <= goalCard.Bounds.Width,
-                $"unit ends at {unitRight?.X:0} of {goalCard.Bounds.Width:0}");
+            // The BOX, not the unit. With the units centred under their own
+            // columns the "m" is nowhere near the card's edge, so measuring it
+            // would report a comfortable fit even while the boxes themselves
+            // hung over the side. The rightmost box is what runs out of room.
+            var lastBox = goalSpinners[2];
+            var boxRight = lastBox.TranslatePoint(new Point(lastBox.Bounds.Width, 0), goalCard);
+            Check("the last goal box sits inside the goal card",
+                boxRight is { } p && p.X <= goalCard.Bounds.Width,
+                $"box ends at {boxRight?.X:0} of {goalCard.Bounds.Width:0}");
+
+            // Vertical too, which did not matter while the units were inline:
+            // moving them under the boxes added a whole row to a card whose
+            // height is fixed by the WrapPanel.
+            var unitBottom = goalUnit.TranslatePoint(new Point(0, goalUnit.Bounds.Height), goalCard);
+            Check("and the unit below it is not cut off by the card's height",
+                unitBottom is { } q && q.Y <= goalCard.Bounds.Height,
+                $"unit bottom at {unitBottom?.Y:0} of {goalCard.Bounds.Height:0}");
+
+            // The point of the rearrangement: each unit centred under its own
+            // box, and the boxes level with one another.
+            var centres = goalSpinners.Select(b =>
+                b.TranslatePoint(new Point(b.Bounds.Width / 2, 0), goalCard)?.X ?? -1).ToList();
+            var unitTexts = new[] { "d", "h", "m" };
+            for (var i = 0; i < 3; i++)
+            {
+                var unit = goalCard.GetVisualDescendants().OfType<TextBlock>()
+                    .FirstOrDefault(t => t.Text == unitTexts[i]);
+                var unitCentre = unit?.TranslatePoint(
+                    new Point(unit.Bounds.Width / 2, 0), goalCard)?.X ?? -1;
+                Check($"the \"{unitTexts[i]}\" is centred under its own box",
+                    unit is not null && Math.Abs(unitCentre - centres[i]) < 1.5,
+                    $"unit at {unitCentre:0.0}, box at {centres[i]:0.0}");
+            }
+
+            var tops = goalSpinners.Select(b =>
+                b.TranslatePoint(new Point(0, 0), goalCard)?.Y ?? -1).ToList();
+            Check("the three boxes sit on one line",
+                tops.Max() - tops.Min() < 0.5, string.Join(", ", tops.Select(t => $"{t:0.0}")));
+
+            // The number inside the box, not the box itself. A box wide enough
+            // to sit inside the card can still be too narrow for what it holds:
+            // at 44px the day count rendered "3650" as "365(" — the box passed
+            // every bound above while the digit that made it a ten-year goal
+            // was cut off. Only days can reach four digits, so it is the one
+            // that runs out of room first.
+            //
+            // The margin is the point. At 44px the text measured 34.9 into
+            // 35.0 and "fits" arithmetically, yet renders clipped — a layout
+            // that lands within a fraction of a pixel loses the last glyph to
+            // rounding. Demanding real room is what tells the two apart.
+            const double glyphRoom = 2.0;
+
+            foreach (var (box, unit) in goalSpinners.Zip(unitTexts))
+            {
+                var presenter = box.GetVisualDescendants()
+                    .OfType<Avalonia.Controls.Presenters.TextPresenter>().FirstOrDefault();
+
+                Check($"the {unit} box's number is not clipped",
+                    presenter is not null
+                        && presenter.TextLayout.Width + glyphRoom <= presenter.Bounds.Width,
+                    presenter is null
+                        ? "no text presenter"
+                        : $"text {presenter.TextLayout.Width:0.0} in {presenter.Bounds.Width:0.0}");
+            }
 
             goalCard.BringIntoView();
             Pump();
