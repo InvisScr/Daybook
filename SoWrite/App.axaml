@@ -187,16 +187,27 @@
         <!-- The editor's text inset, which FluentTheme applies as a margin on
              the panel holding the scroll viewer, would push the scrollbar in
              from the right edge of the window along with the text. So the inset
-             is taken off the right of that margin and put back inside the
-             scroll viewer instead: the text keeps the same 18px gutter, but the
-             scrollbar now sits flush against the window edge where it belongs.
-             This is the editor's padding — the TextBox's own Padding is left
-             unset so there is one place to change it. -->
+             is taken off the right of that margin and put back further in: the
+             text keeps the same 18px gutter, but the scrollbar sits flush
+             against the window edge where it belongs. This is the editor's
+             padding — the TextBox's own Padding is left unset so there is one
+             place to change it.
+
+             The right-hand inset must be a MARGIN ON THE TEXT PRESENTER, never
+             Padding on the scroll viewer. Padding there shrinks the width the
+             text is *arranged* at without shrinking the width it is *measured*
+             at, so the extent is computed for the wider, unpadded width. With
+             TextWrapping on, the narrower arrange wraps into more lines than the
+             extent accounts for, and the difference is text the scrollbar
+             cannot reach — the scroller sits at the bottom with lines still
+             below it. It is invisible without wrapping, because line count does
+             not depend on width. A margin is part of measure, so the extent
+             includes it and the two agree. -->
         <Style Selector="TextBox.editor /template/ DockPanel#PART_InnerDockPanel">
             <Setter Property="Margin" Value="18,14,0,14" />
         </Style>
-        <Style Selector="TextBox.editor /template/ ScrollViewer#PART_ScrollViewer">
-            <Setter Property="Padding" Value="0,0,18,0" />
+        <Style Selector="TextBox.editor /template/ TextPresenter#PART_TextPresenter">
+            <Setter Property="Margin" Value="0,0,18,0" />
         </Style>
 
         <Style Selector="CheckBox">

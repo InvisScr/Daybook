@@ -1273,6 +1273,94 @@ double scrollToSurviveDisk;
     Pump();
 }
 
+// ---- Wrapped text must be reachable to its last line ----
+//
+// The editor's right-hand gutter keeps the text off the scrollbar while the
+// scrollbar itself stays flush with the window edge. Expressed as Padding on
+// the template's ScrollViewer that silently loses text: padding shrinks the
+// width the text is *arranged* at but not the width the extent is *measured*
+// at, so with wrapping on, the arrange produces more lines than the extent
+// accounts for and the surplus cannot be scrolled to — the scrollbar sits at
+// the bottom with lines still below it.
+//
+// The document has to WRAP for this to bite. With hard-wrapped short lines the
+// line count does not depend on width, the two widths agree by accident, and
+// the same broken style passes. Asserting on the extent rather than on a
+// screenshot because the lost text is off-screen by definition.
+{
+    // Bank, not Main: Main is password-locked by the tests above, and a locked
+    // tab refuses to make a document at all.
+    var wrapTab = folder.Tabs.First(t => t.Title == "Bank");
+    folder.ActiveTab = wrapTab;
+    Pump();
+
+    var wrapDocTask = folder.NewDocumentCommand.ExecuteAsync(null);
+    Pump();
+    if (vm.Dialog is TextPromptViewModel wrapPrompt)
+    {
+        wrapPrompt.Value = "Wrapped";
+        wrapPrompt.AcceptCommand.Execute(null);
+    }
+    PumpUntilComplete(wrapDocTask, "the wrapped document was created");
+
+    var editorBox = main.GetVisualDescendants().OfType<TextBox>().First(t => t.Name == "Editor");
+    var wrapScroll = editorBox.GetVisualDescendants().OfType<ScrollViewer>().First();
+    var presenter = editorBox.GetVisualDescendants()
+        .OfType<Avalonia.Controls.Presenters.TextPresenter>().First();
+
+    // Paragraphs far wider than the editor, so every one of them wraps.
+    var run = string.Join(" ", Enumerable.Repeat("wrapping", 40));
+    folder.ActiveDocument!.Content =
+        string.Join("\n", Enumerable.Range(1, 60).Select(i => $"PARA {i:D3} {run} END{i:D3}"));
+    Pump();
+
+    var textHeight = presenter.TextLayout.Height;
+    var wrapped = presenter.TextLayout.TextLines.Count;
+
+    Check("the test document really does wrap", wrapped > 60 * 2,
+        $"{wrapped} visual lines from 60 paragraphs");
+    Check("and it is long enough to scroll",
+        textHeight > wrapScroll.Viewport.Height * 2,
+        $"text {textHeight:F0} vs viewport {wrapScroll.Viewport.Height:F0}");
+
+    // The whole bug in one line: the scroller's extent must cover the text.
+    Check("the scroll extent covers every wrapped line",
+        wrapScroll.Extent.Height >= textHeight - 1,
+        $"extent {wrapScroll.Extent.Height:F1} vs text {textHeight:F1} "
+        + $"({(textHeight - wrapScroll.Extent.Height) / (textHeight / wrapped):F1} lines lost)");
+
+    // And the same thing from the user's side: scrolled fully down, the bottom
+    // of the text is on screen.
+    wrapScroll.Offset = wrapScroll.Offset.WithY(wrapScroll.ScrollBarMaximum.Y);
+    Pump();
+    var reachable = wrapScroll.Offset.Y + wrapScroll.Viewport.Height;
+    Check("scrolling to the bottom reaches the end of the text",
+        reachable >= textHeight - 1,
+        $"reaches {reachable:F1} of {textHeight:F1}");
+
+    // The gutter is the point of the style being tested — if it is gone the
+    // assertions above pass for the wrong reason.
+    Check("the text still keeps its gutter off the scrollbar",
+        presenter.Bounds.Width < wrapScroll.Viewport.Width - 8,
+        $"presenter {presenter.Bounds.Width:F1} vs viewport {wrapScroll.Viewport.Width:F1}");
+
+    Capture(main, "editor-wrapped-bottom");
+
+    var wrapDeleteTask = folder.DeleteDocumentCommand.ExecuteAsync(null);
+    Pump();
+    if (vm.Dialog is ConfirmViewModel wrapConfirm) wrapConfirm.ConfirmCommand.Execute(null);
+    PumpUntilComplete(wrapDeleteTask, "the wrapped document was removed");
+
+    // Hand Bank back exactly as the block above left it: the disk round-trip
+    // checks further down expect this document, caret and saved state.
+    wrapTab.ActiveDocument = wrapTab.Documents.First(d => d.Title == "Scratch 2");
+    Pump();
+    editorBox.CaretIndex = 150;
+    Pump();
+    folder.SaveCommand.Execute(null);
+    Pump();
+}
+
 // ---- Switching lands the keyboard in the editor, so the caret is visible ----
 //
 // A TextBox paints no caret while unfocused, so a perfectly restored position
