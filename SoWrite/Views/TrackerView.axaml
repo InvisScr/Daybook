@@ -393,7 +393,7 @@
             <StackPanel Spacing="16" Margin="32,0,32,24">
 
                 <!-- Stat cards -->
-                <WrapPanel ItemWidth="170" ItemHeight="94">
+                <WrapPanel ItemWidth="192" ItemHeight="94">
                     <Border Classes="card stat">
                         <StackPanel Spacing="4">
                             <ComboBox ItemsSource="{Binding CountWindows}"
@@ -460,21 +460,38 @@
                                  Width set: the theme gives the spinner's inner
                                  text box a minimum of its own, and it wins.
 
+                                 The days box is the widest of the three because
+                                 it is the only one that reaches four digits —
+                                 the other two are bounded at 23 and 59, so days
+                                 carries everything longer and a year is 365 d
+                                 rather than 8760 h. Tighter padding and spacing
+                                 than the two-box version had: three boxes and
+                                 three units have to share the same card.
+
                                  Whole numbers only, all three parts needed:
                                  FormatString stops it rendering "2" as "2.0",
                                  ParsingNumberStyle stops a fraction being typed
                                  in, and Increment keeps the mouse wheel — the
                                  only visible affordance, since the spinner
                                  arrows are hidden — stepping by one. -->
-                            <StackPanel Orientation="Horizontal" Spacing="3"
+                            <StackPanel Orientation="Horizontal" Spacing="2"
                                         HorizontalAlignment="Center">
-                                <NumericUpDown Value="{Binding GoalHours, Mode=TwoWay}"
-                                               Minimum="0" Maximum="168"
+                                <NumericUpDown Value="{Binding GoalDays, Mode=TwoWay}"
+                                               Minimum="0"
+                                               Maximum="{Binding GoalDaysMaximum}"
                                                ShowButtonSpinner="False"
                                                LostFocus="OnGoalLostFocus"
                                                FormatString="0" Increment="1"
                                                ParsingNumberStyle="Integer"
-                                               Padding="6,4" Width="46" MinWidth="0" />
+                                               Padding="4,4" Width="48" MinWidth="0" />
+                                <TextBlock Text="d" VerticalAlignment="Center" />
+                                <NumericUpDown Value="{Binding GoalHours, Mode=TwoWay}"
+                                               Minimum="0" Maximum="23"
+                                               ShowButtonSpinner="False"
+                                               LostFocus="OnGoalLostFocus"
+                                               FormatString="0" Increment="1"
+                                               ParsingNumberStyle="Integer"
+                                               Padding="4,4" Width="38" MinWidth="0" />
                                 <TextBlock Text="h" VerticalAlignment="Center" />
                                 <NumericUpDown Value="{Binding GoalMinutes, Mode=TwoWay}"
                                                Minimum="0" Maximum="59"
@@ -482,7 +499,7 @@
                                                LostFocus="OnGoalLostFocus"
                                                FormatString="0" Increment="1"
                                                ParsingNumberStyle="Integer"
-                                               Padding="6,4" Width="46" MinWidth="0" />
+                                               Padding="4,4" Width="38" MinWidth="0" />
                                 <TextBlock Text="m" VerticalAlignment="Center" />
                             </StackPanel>
                         </StackPanel>

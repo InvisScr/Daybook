@@ -146,9 +146,22 @@ public partial class TrackerViewModel : ViewModelBase
     /// A blank box is left blank while it is being edited rather than snapping
     /// back to zero under the cursor; <see cref="CommitGoal"/> settles it when
     /// the field is left.
+    ///
+    /// Days carries everything past 24 hours, so hours stays 0–23 and minutes
+    /// 0–59. A goal of a year is 365 d, not 8760 h.
     /// </summary>
+    [ObservableProperty] private decimal? _goalDays;
     [ObservableProperty] private decimal? _goalHours;
     [ObservableProperty] private decimal? _goalMinutes;
+
+    /// <summary>
+    /// The days spinner's ceiling, as the decimal <c>NumericUpDown.Maximum</c>
+    /// wants. Read from the model rather than written into the XAML so the
+    /// spinner and the clamp in <see cref="SaveGoal"/> cannot disagree about
+    /// what is allowed — an <c>x:Static</c> gives an int, which the property
+    /// refuses.
+    /// </summary>
+    public decimal GoalDaysMaximum => TrackerData.MaxGoalDays;
 
     public ObservableCollection<TrackerItem> Items { get; } = new();
     public ObservableCollection<TrackerEntryViewModel> TodayLog { get; } = new();
@@ -780,7 +793,8 @@ public partial class TrackerViewModel : ViewModelBase
     private void LoadGoalFrom(TrackerItem item)
     {
         _loadingItem = true;
-        GoalHours = item.GoalMinutes / 60;
+        GoalDays = item.GoalMinutes / (24 * 60);
+        GoalHours = item.GoalMinutes / 60 % 24;
         GoalMinutes = item.GoalMinutes % 60;
         _loadingItem = false;
     }
@@ -791,11 +805,17 @@ public partial class TrackerViewModel : ViewModelBase
 
         // A blank box counts as zero for the stored value, without the box
         // itself being rewritten — see the note on the properties.
+        var days = (int)Math.Max(0, GoalDays ?? 0);
         var hours = (int)Math.Max(0, GoalHours ?? 0);
         var minutes = (int)Math.Max(0, GoalMinutes ?? 0);
 
-        ActiveItem.GoalMinutes = Math.Clamp(
-            hours * 60 + minutes, 0, TrackerData.MaxGoalMinutes);
+        // In long arithmetic before the clamp. Days is bounded by the spinner,
+        // but a hand-edited file or a pasted number is not, and at ten years the
+        // product of three unbounded ints is close enough to int.MaxValue that
+        // overflowing it would wrap a huge goal round to a negative one.
+        ActiveItem.GoalMinutes = (int)Math.Clamp(
+            (long)days * 24 * 60 + (long)hours * 60 + minutes,
+            0, TrackerData.MaxGoalMinutes);
 
         Save();
         RefreshElapsed();
@@ -807,6 +827,7 @@ public partial class TrackerViewModel : ViewModelBase
     /// </summary>
     public void CommitGoal()
     {
+        GoalDays ??= 0;
         GoalHours ??= 0;
         GoalMinutes ??= 0;
     }
@@ -821,6 +842,17 @@ public partial class TrackerViewModel : ViewModelBase
     /// </summary>
     private static decimal? Whole(decimal? value) =>
         value is null ? null : decimal.Truncate(value.Value);
+
+    partial void OnGoalDaysChanged(decimal? value)
+    {
+        if (Whole(value) is var whole && whole != value)
+        {
+            GoalDays = whole;
+            return;
+        }
+
+        SaveGoal();
+    }
 
     partial void OnGoalHoursChanged(decimal? value)
     {

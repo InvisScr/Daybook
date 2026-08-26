@@ -20,11 +20,22 @@ public sealed class TrackerData
     public const int CurrentVersion = 4;
 
     /// <summary>
-    /// Goal intervals beyond this are not a habit interval any more, they are a
-    /// hand-edited file or an import gone wrong. Clamped rather than rejected so
-    /// a bad value costs a preference, not the log history stored beside it.
+    /// The longest goal interval the tracker will hold, in days.
+    ///
+    /// Ten years, not the week this used to allow: plenty of things worth
+    /// tracking come round on a scale of months or years — a service interval,
+    /// a renewal, a checkup — and a week-long ceiling made those impossible to
+    /// express. Past a decade it is a hand-edited file or an import gone wrong
+    /// rather than an interval anyone meant.
     /// </summary>
-    public const int MaxGoalMinutes = 7 * 24 * 60;
+    public const int MaxGoalDays = 3650;
+
+    /// <summary>
+    /// The same ceiling in minutes, which is how a goal is stored. Clamped
+    /// rather than rejected so a bad value costs a preference, not the log
+    /// history stored beside it. Comfortably inside int: about 5.3 million.
+    /// </summary>
+    public const int MaxGoalMinutes = MaxGoalDays * 24 * 60;
 
     [JsonPropertyName("v")] public int Version { get; set; } = CurrentVersion;
 

@@ -1215,7 +1215,11 @@ if (!OperatingSystem.IsWindows())
         Items =
         {
             new TrackerItem { Id = "a", Name = "Coffee", GoalMinutes = 90 },
-            new TrackerItem { Id = "a", Name = "Tea", GoalMinutes = 999_999 },
+            // int.MaxValue rather than a big literal: this fixture once held
+            // 999,999 minutes, which was absurd against the week-long cap and
+            // then quietly fell *under* the ceiling when goals grew to years,
+            // leaving the clamp untested. Nothing can outgrow this one.
+            new TrackerItem { Id = "a", Name = "Tea", GoalMinutes = int.MaxValue },
             new TrackerItem { Id = "  ", Name = "   " },
         },
         Logs =

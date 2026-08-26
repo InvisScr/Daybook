@@ -3522,7 +3522,7 @@ if (entry is not null)
     // ---- Clearing a goal box, which is how you start retyping one ----
     {
         var goalBoxes = trackerWindow.GetVisualDescendants().OfType<NumericUpDown>().ToList();
-        Check("both goal fields are present", goalBoxes.Count == 2);
+        Check("all three goal fields are present", goalBoxes.Count == 3, $"{goalBoxes.Count}");
 
         tracker.GoalHours = 2;
         tracker.GoalMinutes = 15;
@@ -3534,8 +3534,9 @@ if (entry is not null)
         // NumericUpDown.Value to null, and the failure is in *converting* that
         // null across the binding — assigning the view-model property directly
         // never touches the binding and so cannot reproduce it at all.
-        var hoursBox = goalBoxes[0];
-        var minutesBox = goalBoxes[1];
+        var daysBox = goalBoxes[0];
+        var hoursBox = goalBoxes[1];
+        var minutesBox = goalBoxes[2];
 
         hoursBox.Value = null;
         Pump();
@@ -3560,10 +3561,10 @@ if (entry is not null)
         tracker.CommitGoal();
         Pump();
         Check("leaving an empty field settles it to zero",
-            tracker.GoalHours == 0 && tracker.GoalMinutes == 0,
-            $"{tracker.GoalHours} / {tracker.GoalMinutes}");
+            tracker.GoalDays == 0 && tracker.GoalHours == 0 && tracker.GoalMinutes == 0,
+            $"{tracker.GoalDays} / {tracker.GoalHours} / {tracker.GoalMinutes}");
         Check("and the boxes show the zero too",
-            hoursBox.Value == 0 && minutesBox.Value == 0);
+            daysBox.Value == 0 && hoursBox.Value == 0 && minutesBox.Value == 0);
 
         // Whole numbers only. A fractional hour was accepted, displayed, and
         // then quietly used as its truncated self — 2.5 meant two hours, which
@@ -3590,6 +3591,84 @@ if (entry is not null)
         Pump();
         Check("and the goal can be set again afterwards",
             tracker.ActiveItem.GoalMinutes == 90);
+
+        // ---- Goals measured in months and years ----
+        //
+        // The interval used to be capped at a week, which made a service
+        // interval, a renewal or a yearly checkup impossible to express. Days
+        // carries everything past 24 hours now, so hours stays 0-23 and a year
+        // is 365 d rather than 8760 h.
+        Check("hours cannot swallow whole days any more", hoursBox.Maximum == 23,
+            hoursBox.Maximum.ToString());
+        // Both halves matter. The first says the spinner is wired to the model's
+        // ceiling rather than carrying a second copy of the number that could
+        // drift from it; the second says that ceiling is still measured in
+        // years. Without it this check passes against any cap at all, including
+        // the week-long one it exists to rule out.
+        Check("the days ceiling comes from the model",
+            daysBox.Maximum == TrackerData.MaxGoalDays, daysBox.Maximum.ToString());
+        Check("and it is still measured in years",
+            TrackerData.MaxGoalDays >= 365 * 5, $"{TrackerData.MaxGoalDays} days");
+
+        daysBox.Value = 365;
+        hoursBox.Value = 0;
+        minutesBox.Value = 0;
+        Pump();
+        Check("a one-year goal is stored intact",
+            tracker.ActiveItem.GoalMinutes == 365 * 24 * 60,
+            tracker.ActiveItem.GoalMinutes.ToString());
+
+        // The split has to survive reopening the item, or a long goal reads
+        // back as a different one next time. Driven by switching items and
+        // returning — the way the reload actually happens — since assigning the
+        // same item back raises no change and would test nothing.
+        Check("there is a second item to switch through", tracker.Items.Count >= 2,
+            $"{tracker.Items.Count} items");
+
+        var goalItem = tracker.ActiveItem;
+        var otherItem = tracker.Items.First(i => i.Id != goalItem.Id);
+
+        daysBox.Value = 90;
+        hoursBox.Value = 3;
+        minutesBox.Value = 25;
+        Pump();
+        Check("a 90d 3h 25m goal is stored as one number",
+            goalItem.GoalMinutes == 90 * 24 * 60 + 3 * 60 + 25,
+            goalItem.GoalMinutes.ToString());
+
+        tracker.ActiveItem = otherItem;
+        Pump();
+        tracker.ActiveItem = goalItem;
+        Pump();
+        Check("and splits back across the three fields when the item reopens",
+            tracker.GoalDays == 90 && tracker.GoalHours == 3 && tracker.GoalMinutes == 25,
+            $"{tracker.GoalDays}d {tracker.GoalHours}h {tracker.GoalMinutes}m");
+
+        // Past the ceiling the value is clamped, not wrapped. Assigning the
+        // view-model property directly rather than the box, because the box
+        // enforces its own Maximum and so cannot deliver an over-large value —
+        // a hand-edited file can.
+        tracker.GoalDays = TrackerData.MaxGoalDays + 500;
+        Pump();
+        Check("a goal past the ceiling is clamped rather than wrapped",
+            tracker.ActiveItem.GoalMinutes == TrackerData.MaxGoalMinutes,
+            tracker.ActiveItem.GoalMinutes.ToString());
+        Check("and the clamp never produces a negative interval",
+            tracker.ActiveItem.GoalMinutes > 0);
+
+        // "Time since last" and "Goal remaining" share one formatter, which has
+        // no ceiling of its own — the point of the question that started this.
+        Check("a multi-year span still describes itself in days",
+            TrackerViewModel.Describe(TimeSpan.FromDays(847.2)) == "847d 4h",
+            TrackerViewModel.Describe(TimeSpan.FromDays(847.2)));
+
+        daysBox.Value = 0;
+        hoursBox.Value = 1;
+        minutesBox.Value = 30;
+        Pump();
+        Check("and a short goal still works after all that",
+            tracker.ActiveItem.GoalMinutes == 90,
+            tracker.ActiveItem.GoalMinutes.ToString());
     }
 
     // ---- The goal-reached pulse ----
@@ -3839,9 +3918,21 @@ if (entry is not null)
         Pump();
         Capture(trackerWindow, "tracker-expanded");
 
-        // The goal card holds two spinners and their units, and is the one card
-        // whose content has to fit a fixed width rather than being a single
-        // number. Its trailing "m" hung outside the border once.
+        // The goal card holds three spinners and their units, and is the one
+        // card whose content has to fit a fixed width rather than being a
+        // single number. Its trailing "m" hung outside the border once, and
+        // adding the days box spent most of the width that was left — this is
+        // what catches the next thing that widens it.
+        //
+        // Measured at the WIDEST the card can ever be asked to hold: the day
+        // box is the only one that reaches four digits, and a card checked
+        // while it reads "0 d" proves nothing about the day someone sets a
+        // ten-year goal.
+        tracker.GoalDays = TrackerData.MaxGoalDays;
+        tracker.GoalHours = 23;
+        tracker.GoalMinutes = 59;
+        Pump();
+
         var goalUnit = trackerWindow.GetVisualDescendants().OfType<TextBlock>()
             .FirstOrDefault(t => t.Text == "m");
         var goalCard = goalUnit?.GetVisualAncestors().OfType<Border>()
@@ -3856,6 +3947,10 @@ if (entry is not null)
             Check("the minutes unit sits inside the goal card",
                 unitRight is { } p && p.X <= goalCard.Bounds.Width,
                 $"unit ends at {unitRight?.X:0} of {goalCard.Bounds.Width:0}");
+
+            goalCard.BringIntoView();
+            Pump();
+            Capture(trackerWindow, "tracker-goal-widest");
         }
 
         weekdayCard.BringIntoView();
