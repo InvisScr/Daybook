@@ -17,6 +17,28 @@ public sealed class WrongPasswordException : Exception
 }
 
 /// <summary>
+/// Raised when a <see cref="ProtectedBox"/> is not merely unopenable but
+/// structurally broken — base64 that is not base64, a nonce of the wrong
+/// length, a blob too short to hold a tag.
+///
+/// Deliberately separate from <see cref="WrongPasswordException"/>. Those two
+/// are different events and want different words: one means try again, the
+/// other means this file is damaged and no password will help. Telling a
+/// truncated file "incorrect password" sends someone hunting for a typo in a
+/// password that was never the problem.
+///
+/// A failed tag check stays a <see cref="WrongPasswordException"/> even though
+/// tampering could equally have caused it. That one genuinely cannot be told
+/// apart, and guessing would leak which files an attacker had touched.
+/// </summary>
+public sealed class CorruptVaultException : Exception
+{
+    public CorruptVaultException(string what)
+        : base($"This data is damaged and cannot be read ({what}). "
+             + "No password will open it; restore it from a backup.") { }
+}
+
+/// <summary>
 /// A derived key held in memory for as long as an item stays unlocked.
 ///
 /// Caching this matters: Argon2id is intentionally slow, and auto-save would
@@ -53,8 +75,16 @@ public sealed class SecretKey : IDisposable
     /// <summary>Derives a key using the salt and cost already recorded in <paramref name="box"/>.</summary>
     public static SecretKey ForBox(string password, ProtectedBox box)
     {
-        var salt = Convert.FromBase64String(box.Salt);
+        var salt = VaultCrypto.DecodeOrThrow(box.Salt, "salt");
         var kdf = box.Kdf.Clone();
+
+        // Argon2 rejects these itself, with an exception that says nothing about
+        // which file caused it. A hand-edited or truncated envelope is the way
+        // they get here, so they are read as damage rather than as an argument
+        // bug — and never as a wrong password, which no amount of retyping fixes.
+        if (kdf.MemoryKib < 8 || kdf.Iterations < 1 || kdf.Parallelism < 1)
+            throw new CorruptVaultException("unusable key-derivation settings");
+
         return new SecretKey(VaultCrypto.DeriveKey(password, salt, kdf), salt, kdf);
     }
 
@@ -179,9 +209,17 @@ public static class VaultCrypto
     /// </summary>
     public static string Decrypt(SecretKey secret, ProtectedBox box, string context)
     {
-        var nonce = Convert.FromBase64String(box.Nonce);
-        var combined = Convert.FromBase64String(box.Data);
-        if (combined.Length < TagBytes) throw new WrongPasswordException();
+        var nonce = DecodeOrThrow(box.Nonce, "nonce");
+        var combined = DecodeOrThrow(box.Data, "ciphertext");
+
+        // Structure first, and reported as damage. A blob too short to contain a
+        // tag, or a nonce of the wrong size, is not a password that happens to
+        // be wrong — AesGcm would throw ArgumentException for the nonce, which
+        // used to escape the unlock dialog entirely.
+        if (nonce.Length != NonceBytes)
+            throw new CorruptVaultException($"nonce is {nonce.Length} bytes, expected {NonceBytes}");
+        if (combined.Length < TagBytes)
+            throw new CorruptVaultException("ciphertext is too short to hold its tag");
 
         var cipherLen = combined.Length - TagBytes;
         var plain = new byte[cipherLen];
@@ -216,9 +254,29 @@ public static class VaultCrypto
     }
 
     /// <summary>
+    /// Base64 that is expected to be base64. Anything else means the envelope
+    /// was damaged or hand-edited, not that the password is wrong.
+    /// </summary>
+    internal static byte[] DecodeOrThrow(string value, string field)
+    {
+        try
+        {
+            return Convert.FromBase64String(value);
+        }
+        catch (FormatException)
+        {
+            throw new CorruptVaultException($"{field} is not readable");
+        }
+    }
+
+    /// <summary>
     /// Derives a key from <paramref name="password"/> and decrypts in one step.
     /// Returns false on a wrong password so callers can prompt again; the key is
     /// handed back on success so it can be cached for saving.
+    ///
+    /// A <see cref="CorruptVaultException"/> is deliberately *not* caught here.
+    /// Reporting damage as a wrong password would send the user round the prompt
+    /// forever on a file no password can open, so it travels up to the caller.
     /// </summary>
     public static bool TryOpen(
         ProtectedBox box, string password, string context,

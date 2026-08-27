@@ -89,7 +89,7 @@ public static class VaultFileIo
 
         CreateRestrictedDirectory(Path.GetDirectoryName(path)!);
         var tmp = path + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(file, Json), Utf8NoBom);
+        WriteRestricted(tmp, JsonSerializer.Serialize(file, Json));
 
         if (File.Exists(path))
             File.Replace(tmp, path, null);
@@ -99,6 +99,62 @@ public static class VaultFileIo
         TryRestrictPermissions(path);
 
         Saved?.Invoke(path);
+    }
+
+    /// <summary>
+    /// Writes a file that is owner-only from the moment it exists.
+    ///
+    /// The temp file used to be created by <c>File.WriteAllText</c>, which
+    /// applies the umask — typically 0644 — and was only tightened after the
+    /// rename, leaving the contents of an unprotected folder readable by anyone
+    /// on the machine for the length of the write. The vault directory is 0700
+    /// and normally closes that, but not always: TryRestrictDirectory
+    /// deliberately leaves a directory alone once it holds anything that is not
+    /// ours, which is exactly the case when storage has been pointed at a
+    /// directory of the user's own.
+    ///
+    /// UnixCreateMode applies at creation, so there is no window at all. On
+    /// Windows, and on filesystems with no Unix modes, this is an ordinary
+    /// write — the same position as before.
+    /// </summary>
+    internal static void WriteRestricted(string path, string contents)
+    {
+        var bytes = Utf8NoBom.GetBytes(contents);
+
+        if (OperatingSystem.IsWindows())
+        {
+            File.WriteAllBytes(path, bytes);
+            return;
+        }
+
+        try
+        {
+            // Removed first, because UnixCreateMode applies only when the file
+            // is *created*. Opening an existing one truncates it and leaves its
+            // mode alone — so a temp file left behind by an interrupted save,
+            // or written by a build from before this, would be reused and keep
+            // whatever permissions it already had. Deleting makes every write a
+            // creation, which is the only way the mode is guaranteed.
+            File.Delete(path);
+
+            using var stream = new FileStream(
+                path, new FileStreamOptions
+                {
+                    Mode = FileMode.CreateNew,
+                    Access = FileAccess.Write,
+                    Share = FileShare.None,
+                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                });
+            stream.Write(bytes);
+        }
+        catch (Exception) when (!File.Exists(path))
+        {
+            // A filesystem that will not take a mode at creation (FAT on a USB
+            // stick). Falling back is right: refusing to save at all would cost
+            // the user their work over a permission bit that filesystem does not
+            // have in the first place.
+            File.WriteAllBytes(path, bytes);
+        }
     }
 
     /// <summary>True for a file name this application created and manages.</summary>

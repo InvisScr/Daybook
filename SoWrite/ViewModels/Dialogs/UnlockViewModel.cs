@@ -46,7 +46,23 @@ public partial class UnlockViewModel : DialogViewModelBase
         UnlockCommand.NotifyCanExecuteChanged();
 
         var candidate = Password;
-        var ok = await System.Threading.Tasks.Task.Run(() => _tryUnlock(candidate));
+
+        bool ok;
+        try
+        {
+            ok = await System.Threading.Tasks.Task.Run(() => _tryUnlock(candidate));
+        }
+        catch (SoWrite.Security.CorruptVaultException damaged)
+        {
+            // A damaged file is not a wrong password, and saying so matters: no
+            // amount of retyping opens it, and the password the user is about to
+            // doubt is very likely correct. The typed password is left in place
+            // rather than cleared — there is nothing to try again.
+            IsBusy = false;
+            UnlockCommand.NotifyCanExecuteChanged();
+            Error = damaged.Message;
+            return;
+        }
 
         IsBusy = false;
         UnlockCommand.NotifyCanExecuteChanged();

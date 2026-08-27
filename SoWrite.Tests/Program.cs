@@ -177,6 +177,69 @@ var fast = new KdfParams { MemoryKib = 8192, Iterations = 1, Parallelism = 1 };
         && back == "secrets from before");
 }
 
+// ---- 1d. Damage is reported as damage, not as a wrong password ----
+//
+// These used to escape the unlock dialog as raw FormatException and
+// ArgumentException, which surfaced as a crash. Reporting them as "incorrect
+// password" would be no better: no password opens a truncated file, and the one
+// the user is about to doubt is very likely correct.
+{
+    var key = SecretKey.Create("a password", fast);
+    var ctx = BoxContext.Document("doc-x");
+    var good = VaultCrypto.Encrypt(key, "contents", ctx);
+
+    ProtectedBox Broken(Action<ProtectedBox> break_)
+    {
+        var box = new ProtectedBox
+        {
+            Version = good.Version, Kdf = good.Kdf.Clone(), Salt = good.Salt,
+            Nonce = good.Nonce, Data = good.Data, Hint = good.Hint,
+        };
+        break_(box);
+        return box;
+    }
+
+    bool Damaged(ProtectedBox box)
+    {
+        try
+        {
+            VaultCrypto.TryOpen(box, "a password", ctx, out _, out _);
+            return false;
+        }
+        catch (CorruptVaultException)
+        {
+            return true;
+        }
+    }
+
+    Check("ciphertext that is not base64 reads as damage",
+        Damaged(Broken(b => b.Data = "not base64 !!")));
+    Check("a nonce that is not base64 reads as damage",
+        Damaged(Broken(b => b.Nonce = "@@@@")));
+    Check("a salt that is not base64 reads as damage",
+        Damaged(Broken(b => b.Salt = "%%%%")));
+    Check("a nonce of the wrong length reads as damage",
+        Damaged(Broken(b => b.Nonce = Convert.ToBase64String(new byte[7]))));
+    Check("a blob too short to hold a tag reads as damage",
+        Damaged(Broken(b => b.Data = Convert.ToBase64String(new byte[4]))));
+    Check("unusable KDF settings read as damage",
+        Damaged(Broken(b => b.Kdf = new KdfParams { MemoryKib = 0, Iterations = 0, Parallelism = 0 })));
+
+    // The line that must not move: a failed tag check stays a wrong password,
+    // because tampering and a typo genuinely cannot be told apart and guessing
+    // would leak which files an attacker had touched.
+    var flipped = Convert.FromBase64String(good.Data);
+    flipped[0] ^= 0xFF;
+    var tamperedBox = Broken(b => b.Data = Convert.ToBase64String(flipped));
+    Check("a failed tag check is still reported as a wrong password",
+        !Damaged(tamperedBox)
+        && !VaultCrypto.TryOpen(tamperedBox, "a password", ctx, out _, out _));
+    Check("and an actually wrong password is not reported as damage",
+        !Damaged(good) && !VaultCrypto.TryOpen(good, "wrong", ctx, out _, out _));
+    Check("while the intact box still opens",
+        VaultCrypto.TryOpen(good, "a password", ctx, out _, out var fine) && fine == "contents");
+}
+
 // ---- 2. Password generator ----
 {
     var recipe = new PasswordRecipe { Length = 24, Symbols = true, AvoidAmbiguous = true };
@@ -1345,6 +1408,56 @@ if (!OperatingSystem.IsWindows())
     Check("the vault file is still 0600",
         File.GetUnixFileMode(made) == (UnixFileMode.UserRead | UnixFileMode.UserWrite),
         File.GetUnixFileMode(made).ToString());
+
+    // The temp file the save goes through, which is where the contents of an
+    // unprotected folder briefly lived under the umask — 0644 on most systems —
+    // until it was tightened after the rename. The directory being 0700 usually
+    // hid that, but not when storage points at a directory of the user's own:
+    // TryRestrictDirectory leaves such a directory alone by design.
+    //
+    // Written directly rather than raced against a real save, because the window
+    // being closed is exactly the thing that makes it unobservable from outside.
+    {
+        var tmpProbe = Path.Combine(Path.GetDirectoryName(made)!, "probe.swv.tmp");
+        VaultFileIo.WriteRestricted(tmpProbe, "{\"secret\":\"in the clear\"}");
+
+        // Pre-created world-readable, which is the case that actually bites:
+        // UnixCreateMode applies only on creation, so truncating an existing
+        // file would keep whatever mode it already had. It also makes this
+        // check independent of the machine's umask — on a 0077 umask an
+        // ordinary write happens to produce 0600 and proves nothing.
+        var leftover = Path.Combine(Path.GetDirectoryName(made)!, "leftover.swv.tmp");
+        File.WriteAllText(leftover, "old");
+        File.SetUnixFileMode(leftover,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite
+            | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+        Check("the leftover starts out readable by everyone",
+            (File.GetUnixFileMode(leftover) & UnixFileMode.OtherRead) != 0);
+
+        VaultFileIo.WriteRestricted(leftover, "{\"secret\":\"rewritten\"}");
+        Check("rewriting a leftover temp file makes it owner-only",
+            File.GetUnixFileMode(leftover) == (UnixFileMode.UserRead | UnixFileMode.UserWrite),
+            File.GetUnixFileMode(leftover).ToString());
+        Check("and it holds the new contents",
+            File.ReadAllText(leftover).Contains("rewritten"));
+        File.Delete(leftover);
+
+        Check("the temp file is owner-only from the moment it exists",
+            File.GetUnixFileMode(tmpProbe) == (UnixFileMode.UserRead | UnixFileMode.UserWrite),
+            File.GetUnixFileMode(tmpProbe).ToString());
+        Check("and nobody else can read it",
+            (File.GetUnixFileMode(tmpProbe)
+             & (UnixFileMode.GroupRead | UnixFileMode.OtherRead)) == 0);
+        Check("while still writing what it was given",
+            File.ReadAllText(tmpProbe).Contains("in the clear"));
+
+        // A leftover .tmp from an interrupted save is recognised as ours, so it
+        // does not stop the directory being hardened.
+        Check("a leftover temp file is still a managed name",
+            VaultFileIo.IsManagedFileName(Path.GetFileName(tmpProbe)));
+
+        File.Delete(tmpProbe);
+    }
 
     // The title really is the filename, which is why the above matters.
     Check("the folder title is the file name", Path.GetFileName(made) == "Barclays.swv",
