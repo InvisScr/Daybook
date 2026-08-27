@@ -48,7 +48,14 @@
                     BorderBrush="{DynamicResource AppBorder}"
                     BorderThickness="0,0,1,0"
                     Padding="8,14">
-                <StackPanel Spacing="6" Width="64">
+                <!-- The rail is the one piece of chrome on screen in every
+                     mode, which is why the clock lives at the foot of it: it
+                     stays put while the mode, the folder and the dialogs
+                     change. LastChildFill is off so the buttons keep their own
+                     height at the top and the clock sits against the bottom
+                     rather than the two sharing the space. -->
+                <DockPanel Width="64" LastChildFill="False">
+                <StackPanel DockPanel.Dock="Top" Spacing="6">
                     <Button Classes="mode" Name="NotesMode"
                             Classes.active="{Binding IsNotesMode}"
                             Command="{Binding ShowNotesCommand}"
@@ -71,6 +78,23 @@
                         </StackPanel>
                     </Button>
                 </StackPanel>
+
+                    <!-- Two lines, because "12:34 AM" on one does not fit 64px
+                         at a size worth reading. The meridiem is the quieter of
+                         the two but is never dropped: without it the reading is
+                         ambiguous by twelve hours. -->
+                    <StackPanel DockPanel.Dock="Bottom" Spacing="0" Name="Clock"
+                                ToolTip.Tip="Current time">
+                        <TextBlock Name="ClockTime" Text="{Binding ClockTime}"
+                                   FontSize="15" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource AppText}"
+                                   HorizontalAlignment="Center" />
+                        <TextBlock Name="ClockMeridiem" Text="{Binding ClockMeridiem}"
+                                   FontSize="10" LetterSpacing="1"
+                                   Foreground="{DynamicResource AppTextMuted}"
+                                   HorizontalAlignment="Center" />
+                    </StackPanel>
+                </DockPanel>
             </Border>
 
             <!-- The active mode's screen, resolved through ViewLocator. -->

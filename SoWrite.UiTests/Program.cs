@@ -195,6 +195,70 @@ Pump();
 
 Check("startup screen is showing", vm.Current is StartupViewModel);
 
+// ---- The clock on the mode rail ----
+//
+// On the rail rather than in a status bar because it has to be readable in
+// every mode and on the startup screen, and each screen has a status bar of its
+// own. Driven through a pinned Clock: a DispatcherTimer never fires under the
+// headless platform, so the tick is called directly.
+{
+    var clockTime = main.GetVisualDescendants().OfType<TextBlock>()
+        .FirstOrDefault(t => t.Name == "ClockTime");
+    var clockMeridiem = main.GetVisualDescendants().OfType<TextBlock>()
+        .FirstOrDefault(t => t.Name == "ClockMeridiem");
+
+    Check("the clock is on screen at startup",
+        clockTime is not null && clockMeridiem is not null);
+
+    // Morning, and a single-digit hour: no leading zero, and the minutes keep
+    // theirs. "9:05" not "09:05" and not "9:5".
+    vm.Clock = () => new DateTimeOffset(2026, 8, 27, 9, 5, 0, TimeSpan.Zero);
+    vm.UpdateClock();
+    Pump();
+    Check("a morning time reads as hours and minutes",
+        clockTime?.Text == "9:05", clockTime?.Text);
+    Check("and says which half of the day it is",
+        clockMeridiem?.Text == "AM", clockMeridiem?.Text);
+
+    // Afternoon is where a 24-hour format would give itself away.
+    vm.Clock = () => new DateTimeOffset(2026, 8, 27, 15, 42, 0, TimeSpan.Zero);
+    vm.UpdateClock();
+    Pump();
+    Check("an afternoon time is on the twelve-hour clock",
+        clockTime?.Text == "3:42", clockTime?.Text);
+    Check("and is marked PM", clockMeridiem?.Text == "PM", clockMeridiem?.Text);
+
+    // The two ends of the day, which are where 12-hour formatting goes wrong:
+    // midnight as "0:00" and noon as "12:00 AM" are both classic.
+    vm.Clock = () => new DateTimeOffset(2026, 8, 27, 0, 0, 0, TimeSpan.Zero);
+    vm.UpdateClock();
+    Pump();
+    Check("midnight is twelve, not zero", clockTime?.Text == "12:00", clockTime?.Text);
+    Check("and midnight is AM", clockMeridiem?.Text == "AM", clockMeridiem?.Text);
+
+    vm.Clock = () => new DateTimeOffset(2026, 8, 27, 12, 0, 0, TimeSpan.Zero);
+    vm.UpdateClock();
+    Pump();
+    Check("noon is twelve too", clockTime?.Text == "12:00", clockTime?.Text);
+    Check("but noon is PM", clockMeridiem?.Text == "PM", clockMeridiem?.Text);
+
+    // The rail is 64px wide and the clock has to fit it without clipping —
+    // the widest reading is a two-digit hour.
+    vm.Clock = () => new DateTimeOffset(2026, 8, 27, 22, 48, 0, TimeSpan.Zero);
+    vm.UpdateClock();
+    Pump();
+
+    var railWidth = clockTime?.GetVisualAncestors().OfType<StackPanel>()
+        .FirstOrDefault(p => p.Name == "Clock")?.Bounds.Width ?? 0;
+    Check("the widest reading fits the rail",
+        clockTime is not null && clockTime.Bounds.Width <= railWidth,
+        $"{clockTime?.Bounds.Width:0.0} in {railWidth:0.0}");
+
+    vm.Clock = () => DateTimeOffset.Now;
+    vm.UpdateClock();
+    Pump();
+}
+
 // ---- Startup header: icon plus wordmark, and nothing else ----
 {
     var wordmark = main.GetVisualDescendants().OfType<TextBlock>()
@@ -1177,7 +1241,7 @@ Check("document inside is still individually protected",
 //
 // The anchor here is the offset itself rather than the caret, because the caret
 // was already correct in both cases — asserting on it cannot see this bug.
-double scrollToSurviveDisk;
+int anchorToSurviveDisk;
 {
     var bank = folder.Tabs.First(t => t.Title == "Bank");
     folder.ActiveTab = bank;
@@ -1205,8 +1269,17 @@ double scrollToSurviveDisk;
     var parked = Scroller()?.Offset.Y ?? -1;
     Check("the editor actually scrolls in this test", viewport > 0 && parked > viewport,
         $"offset {parked:F0}, viewport {viewport:F0}");
-    Check("scroll offset mirrored into the document", Math.Abs(a.ScrollOffset - parked) < 1,
-        $"{a.ScrollOffset:F1} vs {parked:F1}");
+    // The document stores the character at the top of the viewport, not the
+    // pixel offset — the offset only means anything against the layout that
+    // produced it. Non-null is the assertion that matters here; that it points
+    // at the right place is what the restore checks below prove.
+    Check("a scroll anchor is mirrored into the document", a.ScrollAnchor is not null,
+        $"{a.ScrollAnchor}");
+    Check("and it is a position inside the document",
+        a.ScrollAnchor is { } anchored && anchored > 0 && anchored <= a.Content.Length,
+        $"{a.ScrollAnchor} of {a.Content.Length}");
+
+    var parkedAnchor = a.ScrollAnchor;
 
     // Return to A from B scrolled *above* A's position, then from *below* it.
     // These are the two cases that used to disagree by nearly a full screen.
@@ -1224,10 +1297,27 @@ double scrollToSurviveDisk;
     var fromAbove = ReturnToA(0);
     var fromBelow = ReturnToA(b.Content.Length);
 
+    // Within a LINE, not within a pixel. What is stored is the character at the
+    // top of the viewport, so a restore puts that line flush at the top and
+    // drops however much of it had been scrolled past — a document left halfway
+    // through a line comes back with the whole line showing. That is the
+    // behaviour, not a rounding error, and it is what makes the position
+    // survive a font-size change at all.
+    //
+    // Still a real assertion: the bug this block exists for was the two
+    // directions landing a whole viewport apart, and the tolerance is one line
+    // against a viewport of many.
+    var editorLines = editorBox.GetVisualDescendants()
+        .OfType<Avalonia.Controls.Presenters.TextPresenter>().First().TextLayout;
+    var lineHeight = editorLines.Height / Math.Max(1, editorLines.TextLines.Count);
+
+    Check("a line height is available to judge the restore by",
+        lineHeight > 1 && lineHeight < viewport, $"{lineHeight:F1}");
+
     Check("returning from a document scrolled above lands where we left off",
-        Math.Abs(fromAbove - parked) < 2, $"{fromAbove:F1} vs {parked:F1}");
+        Math.Abs(fromAbove - parked) <= lineHeight, $"{fromAbove:F1} vs {parked:F1}");
     Check("returning from a document scrolled below lands in the same place",
-        Math.Abs(fromBelow - parked) < 2, $"{fromBelow:F1} vs {parked:F1}");
+        Math.Abs(fromBelow - parked) <= lineHeight, $"{fromBelow:F1} vs {parked:F1}");
     Check("the direction you arrive from no longer moves the view",
         Math.Abs(fromAbove - fromBelow) < 2,
         $"{Math.Abs(fromAbove - fromBelow):F1}px apart, viewport {viewport:F0}");
@@ -1235,8 +1325,8 @@ double scrollToSurviveDisk;
     // The restore must not leave a corrupted offset behind for the next switch:
     // the caret's own scrolling is mirrored into the document before we correct
     // it, so a stale value here would resurface one switch later.
-    Check("the restored offset is what gets stored, not the caret's guess",
-        Math.Abs(a.ScrollOffset - parked) < 2, $"{a.ScrollOffset:F1} vs {parked:F1}");
+    Check("the restored position is what gets stored, not the caret's guess",
+        a.ScrollAnchor == parkedAnchor, $"{a.ScrollAnchor} vs {parkedAnchor}");
 
     // Scrolling away from the caret and switching must come back to where the
     // scrollbar was, not to the caret. This is the case that decides *when* the
@@ -1254,7 +1344,72 @@ double scrollToSurviveDisk;
 
     var backAfterScroll = ReturnToA(0);
     Check("a scroll away from the caret is what gets restored",
-        Math.Abs(backAfterScroll - away) < 2, $"{backAfterScroll:F1} vs {away:F1}");
+        Math.Abs(backAfterScroll - away) <= lineHeight, $"{backAfterScroll:F1} vs {away:F1}");
+
+    // ---- A font-size change must not move your place ----
+    //
+    // The reason the position is a character and not a pixel offset. The same
+    // document is taller at a larger size, so a stored offset points somewhere
+    // else entirely in it — measured at 35 lines out for 14pt to 17pt, which is
+    // most of a screen. Restoring a character cannot drift, because the
+    // character is still the same character.
+    //
+    // The whole point is what happens on the NEXT restore, so the size is
+    // changed and then the document switched away from and back — changing the
+    // size alone re-lays out the text under a scroller nobody has asked to move.
+    {
+        // Which character is at the top of the viewport right now, read out of
+        // the live layout rather than from the stored value, so this measures
+        // what is on screen rather than what we hoped was.
+        int TopCharacter()
+        {
+            var layout = editorBox.GetVisualDescendants()
+                .OfType<Avalonia.Controls.Presenters.TextPresenter>().First().TextLayout;
+            var offset = Scroller()?.Offset.Y ?? 0;
+            var y = 0.0;
+
+            foreach (var line in layout.TextLines)
+            {
+                if (offset < y + line.Height) return line.FirstTextSourceIndex;
+                y += line.Height;
+            }
+
+            return layout.TextLines.Count > 0 ? layout.TextLines[^1].FirstTextSourceIndex : 0;
+        }
+
+        bank.ActiveDocument = a;
+        Pump();
+        Scroller()!.Offset = Scroller()!.Offset.WithY(parked);
+        Pump();
+
+        var topBefore = TopCharacter();
+        var heightBefore = Scroller()!.Extent.Height;
+        Check("a character is at the top before the size changes", topBefore > 0,
+            $"{topBefore}");
+
+        TypographyManager.Apply(24, Application.Current);
+        Pump();
+
+        // Without this the test could pass on a layout that never changed.
+        Check("the document really is taller at the larger size",
+            Scroller()!.Extent.Height > heightBefore * 1.2,
+            $"{Scroller()!.Extent.Height:F0} vs {heightBefore:F0}");
+
+        var _ = ReturnToA(0);
+        var topAfter = TopCharacter();
+
+        Check("the same character is at the top after a font-size change",
+            topAfter == topBefore, $"{topAfter} vs {topBefore}");
+
+        // And in the terms the bug was reported in: how far off would it be?
+        var linesOut = Math.Abs(topAfter - topBefore) / 14.0;
+        Check("so the view has not drifted by lines of text", linesOut < 1, $"{linesOut:F1}");
+
+        TypographyManager.Apply(TypographyManager.DefaultSize, Application.Current);
+        Pump();
+        bank.ActiveDocument = a;
+        Pump();
+    }
 
     // Put it back on the caret for the disk round trip below.
     Scroller()!.Offset = Scroller()!.Offset.WithY(parked);
@@ -1262,7 +1417,7 @@ double scrollToSurviveDisk;
 
     // Handed to the reopen-from-disk block further down, which is where the
     // round trip through the vault file is checked.
-    scrollToSurviveDisk = parked;
+    anchorToSurviveDisk = a.ScrollAnchor ?? -1;
 
     // Leave Bank on the document the later disk checks expect.
     bank.ActiveDocument = b;
@@ -2657,12 +2812,12 @@ if (entry is not null)
                 bank.ActiveDocument == bank.Documents[1], bank.ActiveDocument?.Title);
             Check("caret position restored from disk",
                 bank.ActiveDocument!.CaretIndex == 150, $"{bank.ActiveDocument!.CaretIndex}");
-            // The scroll offset is stored beside the caret and has to make the
+            // The scroll anchor is stored beside the caret and has to make the
             // same trip, or reopening the folder lands on the right line with
             // the view a screen away from where it was left.
-            Check("scroll offset restored from disk",
-                Math.Abs(bank.Documents[0].ScrollOffset - scrollToSurviveDisk) < 1,
-                $"{bank.Documents[0].ScrollOffset:F1} vs {scrollToSurviveDisk:F1}");
+            Check("scroll anchor restored from disk",
+                bank.Documents[0].ScrollAnchor == anchorToSurviveDisk,
+                $"{bank.Documents[0].ScrollAnchor} vs {anchorToSurviveDisk}");
         }
 
         // The folder-level active tab is restored too.

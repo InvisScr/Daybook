@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using SoWrite.Models;
@@ -36,6 +38,24 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     [ObservableProperty] private ViewModelBase? _current;
     [ObservableProperty] private DialogViewModelBase? _dialog;
 
+    /// <summary>
+    /// The wall clock, shown at the foot of the mode rail so it is on screen in
+    /// every mode and behind every dialog. Split into the time and the meridiem
+    /// so the rail can set them at different sizes; the rail is 64px wide and
+    /// "12:34 AM" on one line does not fit at a readable size.
+    /// </summary>
+    [ObservableProperty] private string _clockTime = "";
+    [ObservableProperty] private string _clockMeridiem = "";
+
+    /// <summary>
+    /// Where the clock reads the time from. Swappable so tests can pin it —
+    /// a DispatcherTimer never fires under the headless platform, so there the
+    /// tick is driven directly. Mirrors <c>TrackerViewModel.Clock</c>.
+    /// </summary>
+    internal Func<DateTimeOffset> Clock { get; set; } = () => DateTimeOffset.Now;
+
+    private readonly DispatcherTimer _clockTimer;
+
     /// <param name="settings">
     /// Injected so the test harness can point preferences at a temp directory
     /// instead of the real config file.
@@ -56,6 +76,17 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
 
         _store = OpenStore(_paths);
         ShowStartup();
+
+        // Every second rather than every minute. A minute-long interval started
+        // at an arbitrary moment shows a stale minute for up to fifty-nine
+        // seconds, which on a clock is the one thing that cannot be wrong.
+        // Ticking every second costs nothing here: the properties are set to a
+        // formatted string, and [ObservableProperty] suppresses an identical
+        // value, so this raises one change a minute and none in between.
+        _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _clockTimer.Tick += (_, _) => UpdateClock();
+        _clockTimer.Start();
+        UpdateClock();
     }
 
     /// <summary>Where the vaults and preferences currently live.</summary>
@@ -412,6 +443,22 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         var storage = new StorageSettingsViewModel(() => _paths, RelocateStorageAsync, BackUpNow);
 
         await ShowDialogAsync(new SettingsViewModel(_settings.Current, this, storage, ApplySettings));
+    }
+
+    /// <summary>
+    /// Refreshes the displayed time. Internal so the headless tests can tick it
+    /// themselves against a pinned <see cref="Clock"/>.
+    ///
+    /// Formatted with the invariant culture deliberately. The meridiem is the
+    /// point of the format — a culture that renders it empty, or as something
+    /// other than AM/PM, would quietly drop the half of the reading that says
+    /// which twelve hours this is.
+    /// </summary>
+    internal void UpdateClock()
+    {
+        var now = Clock();
+        ClockTime = now.ToString("h:mm", CultureInfo.InvariantCulture);
+        ClockMeridiem = now.ToString("tt", CultureInfo.InvariantCulture);
     }
 
     private void ApplySettings(AppSettings updated)

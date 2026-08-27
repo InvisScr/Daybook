@@ -110,15 +110,39 @@ public sealed class DocumentData
     [JsonPropertyName("caret")] public int Caret { get; set; }
 
     /// <summary>
-    /// Vertical scroll offset when the document was last left, in device pixels.
+    /// Superseded by <see cref="ScrollAnchor"/>; read only when that is absent,
+    /// and no longer written.
     ///
-    /// The caret alone does not pin the view: restoring it only guarantees the
-    /// editor scrolls until the caret is *somewhere* on screen, which lands it
-    /// at the top or the bottom edge depending on which way the previous
-    /// document had left the scroll offset. That is a whole viewport of
-    /// difference for the same caret. Leaks no more than <see cref="Caret"/>.
+    /// The vertical scroll offset in pixels, which is the wrong thing to store.
+    /// Pixels only mean anything against the layout that produced them: change
+    /// the editor's font size, or the window width with wrapping on, and the
+    /// same number points somewhere else in the document. A goal of returning
+    /// to where you stopped reading became "somewhere in the right half of it"
+    /// — measured at 35 lines out after a 14pt to 17pt change.
     /// </summary>
     [JsonPropertyName("scroll")] public double Scroll { get; set; }
+
+    /// <summary>
+    /// The character at the top of the viewport when the document was last
+    /// left, so reopening it lands where you stopped reading.
+    ///
+    /// A position in the text rather than a distance down the page, because the
+    /// text is the thing that does not change when the font size, the window
+    /// width or the wrapping does. Restoring it puts that same character back at
+    /// the top whatever the layout now looks like.
+    ///
+    /// Kept alongside <see cref="Caret"/> rather than derived from it: the caret
+    /// only fixes which line must be visible, not where on screen it sits, and
+    /// restoring it alone lands at the top or bottom edge depending on which way
+    /// the previous document left the scroller — a whole viewport of difference
+    /// for the same caret.
+    ///
+    /// Null in files written before this existed, which fall back to
+    /// <see cref="Scroll"/> once and are stored as an anchor from then on.
+    /// Bounded by the length, which the ciphertext already reveals, so it leaks
+    /// no more than <see cref="Caret"/>.
+    /// </summary>
+    [JsonPropertyName("scrollAnchor")] public int? ScrollAnchor { get; set; }
 }
 
 /// <summary>What the startup screen needs to know about a folder without opening it.</summary>

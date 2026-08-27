@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
 using Avalonia.Interactivity;
 using Avalonia.Input;
 using Avalonia.Threading;
@@ -79,8 +80,73 @@ public partial class FolderView : UserControl, ITextEditorAccess
     private void OnEditorScrollChanged(object? sender, ScrollChangedEventArgs e)
     {
         if (_caretOwner is null) return;
+        if (EditorScroll is not { } sv) return;
 
-        _caretOwner.ScrollOffset = EditorScroll?.Offset.Y ?? 0;
+        // Only when the view actually moved. This fires for a change of extent
+        // too — the text re-laid out under a scroller nobody touched, which is
+        // what a font-size change does — and at that moment the offset points at
+        // a different character than it did a moment ago. Recording it would
+        // overwrite a good anchor with the drift the anchor exists to prevent,
+        // and the stored position would follow the font size after all.
+        //
+        // A clamp counts as a layout move as well: a document that shrank drags
+        // the offset up on its own, and that is not the user choosing a place.
+        if (e.ExtentDelta.Y != 0) return;
+
+        _caretOwner.ScrollAnchor = AnchorAtOffset(sv.Offset.Y);
+    }
+
+    /// <summary>
+    /// The editor's text presenter, which owns the laid-out lines. Same lazy
+    /// resolution as <see cref="EditorScroll"/>, for the same reason.
+    /// </summary>
+    private TextPresenter? EditorText =>
+        _editorText ??= Editor.GetVisualDescendants().OfType<TextPresenter>().FirstOrDefault();
+
+    private TextPresenter? _editorText;
+
+    /// <summary>
+    /// The character sitting at the top of the viewport for a given scroll
+    /// offset — the position stored instead of the offset itself.
+    ///
+    /// Walks the laid-out lines rather than dividing by a line height: with
+    /// wrapping on, one line of text is any number of lines on screen, and there
+    /// is no single height to divide by. Returns the first character of the line
+    /// the offset falls inside, so restoring it puts that line back at the top.
+    /// </summary>
+    private int? AnchorAtOffset(double offset)
+    {
+        if (EditorText?.TextLayout is not { } layout) return null;
+
+        var y = 0.0;
+        foreach (var line in layout.TextLines)
+        {
+            // The line the offset lands in, not the one after it: a fraction of
+            // a line scrolled past still leaves that line the top one on screen.
+            if (offset < y + line.Height) return line.FirstTextSourceIndex;
+            y += line.Height;
+        }
+
+        return layout.TextLines.Count > 0
+            ? layout.TextLines[^1].FirstTextSourceIndex
+            : null;
+    }
+
+    /// <summary>
+    /// Where a stored anchor sits in the current layout, in pixels from the top.
+    /// The inverse of <see cref="AnchorAtOffset"/>, evaluated against whatever
+    /// the font size and wrapping happen to be now rather than when it was
+    /// stored — which is the whole point of storing a position and not a
+    /// distance.
+    /// </summary>
+    private double? OffsetForAnchor(int anchor)
+    {
+        if (EditorText?.TextLayout is not { } layout) return null;
+
+        // A document can have been edited elsewhere, or shortened, since the
+        // anchor was taken.
+        var clamped = Math.Clamp(anchor, 0, (Editor.Text ?? "").Length);
+        return layout.HitTestTextPosition(clamped).Y;
     }
 
     private FolderViewModel? Vm => DataContext as FolderViewModel;
@@ -285,7 +351,7 @@ public partial class FolderView : UserControl, ITextEditorAccess
 
             var caret = Math.Clamp(doc.CaretIndex, 0, (Editor.Text ?? "").Length);
 
-            var scroll = doc.ScrollOffset;
+            var anchor = doc.ScrollAnchor;
 
             _restoringCaret = true;
             Editor.SelectionStart = caret;
@@ -313,17 +379,30 @@ public partial class FolderView : UserControl, ITextEditorAccess
                 if (!ReferenceEquals(Vm?.ActiveDocument, doc)) return;
                 if (EditorScroll is not { } sv) return;
 
+                // The anchor is resolved here rather than when it was stored, so
+                // it is measured against the layout the document has now. That
+                // is what survives a font-size change: the same character goes
+                // back to the top of the viewport even though it is a different
+                // number of pixels down the page than it used to be.
+                //
+                // Files written before anchors existed have only the old pixel
+                // offset, which is used once and then replaced by the write-back
+                // below.
+                var target = anchor is { } a
+                    ? OffsetForAnchor(a)
+                    : doc.LegacyScrollOffset;
+
                 // A ScrollViewer clamps for itself, so a document that shrank —
                 // or a smaller window, or a larger font — lands at the bottom
                 // rather than out of range.
-                sv.Offset = sv.Offset.WithY(scroll);
+                if (target is { } y) sv.Offset = sv.Offset.WithY(y);
 
                 // Restoring the caret scrolled the editor before we got here,
                 // and that scroll was mirrored into the document as if the user
-                // had done it. Write the offset actually achieved back over it,
-                // or switching away again would save the caret's guess instead
-                // of the position being restored.
-                doc.ScrollOffset = sv.Offset.Y;
+                // had done it. Write the position actually achieved back over
+                // it, or switching away again would save the caret's guess
+                // instead of the one being restored.
+                doc.ScrollAnchor = AnchorAtOffset(sv.Offset.Y);
             }, DispatcherPriority.Loaded);
 
             _caretOwner = doc;

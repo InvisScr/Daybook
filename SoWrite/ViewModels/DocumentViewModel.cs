@@ -31,12 +31,23 @@ public partial class DocumentViewModel : ViewModelBase
     [ObservableProperty] private int _caretIndex;
 
     /// <summary>
-    /// Where the editor was scrolled to when this document was last left. Kept
-    /// alongside the caret rather than derived from it: the caret only fixes
-    /// which line must be visible, not where on screen it sits. Like the caret,
-    /// changing it does not mark the document dirty.
+    /// The character that was at the top of the viewport when this document was
+    /// last left. Kept alongside the caret rather than derived from it: the
+    /// caret only fixes which line must be visible, not where on screen it sits.
+    /// Like the caret, changing it does not mark the document dirty.
+    ///
+    /// A text position rather than a pixel offset, so it still means the same
+    /// place after the font size or the window width changes — see
+    /// <see cref="DocumentData.ScrollAnchor"/>.
     /// </summary>
-    [ObservableProperty] private double _scrollOffset;
+    [ObservableProperty] private int? _scrollAnchor;
+
+    /// <summary>
+    /// The pixel offset read from a file written before anchors existed. Used
+    /// once, only when <see cref="ScrollAnchor"/> is null, and never written
+    /// back — the first save replaces it with an anchor.
+    /// </summary>
+    public double LegacyScrollOffset { get; }
 
     public DocumentViewModel(DocumentData data)
     {
@@ -46,7 +57,8 @@ public partial class DocumentViewModel : ViewModelBase
         _isLocked = IsProtected;
         _content = data.Content ?? "";
         _caretIndex = data.Caret;
-        _scrollOffset = data.Scroll;
+        _scrollAnchor = data.ScrollAnchor;
+        LegacyScrollOffset = data.Scroll;
         _hint = data.Protection?.Hint;
     }
 
@@ -144,7 +156,7 @@ public partial class DocumentViewModel : ViewModelBase
     {
         _data.Title = Title;
         _data.Caret = CaretIndex;
-        _data.Scroll = ScrollOffset;
+        _data.ScrollAnchor = ScrollAnchor;
 
         if (IsLocked)
             return _data;

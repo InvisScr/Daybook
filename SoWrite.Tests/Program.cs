@@ -200,6 +200,37 @@ var store = new VaultStore(root);
         && JsonSerializer.Deserialize<List<DocumentData>>(tabJson!)![0].Title == "Very Secret Title");
 }
 
+// ---- 6b. A document written before scroll anchors existed still opens ----
+//
+// The reading position used to be a pixel offset and is now the character at
+// the top of the viewport. Files on disk predate the change, and there is no
+// version bump to catch them: the old field is simply absent from new writes
+// and the new field absent from old reads. Absent has to be distinguishable
+// from zero, or every old document would claim to have been left at the very
+// top — hence the nullable, and hence this check.
+{
+    const string legacy =
+        """{"id":"d1","title":"Old","content":"body","caret":42,"scroll":1234.5}""";
+
+    var old = JsonSerializer.Deserialize<DocumentData>(legacy)!;
+    Check("an old document has no anchor", old.ScrollAnchor is null, $"{old.ScrollAnchor}");
+    Check("and keeps its pixel offset to fall back on", Math.Abs(old.Scroll - 1234.5) < 0.01,
+        $"{old.Scroll}");
+    Check("and its caret is unaffected", old.Caret == 42, $"{old.Caret}");
+
+    // Zero is a real anchor — the top of the document — and must not read as
+    // "no anchor recorded", which would send the fallback to the old pixel
+    // value instead of to the top.
+    var atTop = JsonSerializer.Deserialize<DocumentData>(
+        """{"id":"d2","title":"Top","content":"body","scroll":900,"scrollAnchor":0}""")!;
+    Check("an anchor of zero is a position, not a missing one",
+        atTop.ScrollAnchor == 0, $"{atTop.ScrollAnchor?.ToString() ?? "null"}");
+
+    // A new write carries the anchor back out.
+    var written = JsonSerializer.Serialize(new DocumentData { Title = "New", ScrollAnchor = 77 });
+    Check("a new document writes its anchor", written.Contains("\"scrollAnchor\":77"), written);
+}
+
 // ---- 7. Repeated saves stay consistent and leave no temp files ----
 {
     var path = store.CreateFolder("Atomic");
