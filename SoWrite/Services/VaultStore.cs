@@ -96,7 +96,8 @@ public sealed class VaultStore
         payload = null;
         if (file.Protection is null) return false;
 
-        if (!VaultCrypto.TryOpen(file.Protection, password, out var secret, out var json))
+        if (!VaultCrypto.TryOpen(
+                file.Protection, password, BoxContext.Vault(file.Id), out var secret, out var json))
             return false;
 
         key = secret;
@@ -113,7 +114,8 @@ public sealed class VaultStore
         var json = JsonSerializer.Serialize(payload, Json);
         if (folderKey is not null)
         {
-            file.Protection = VaultCrypto.Encrypt(folderKey, json, hint ?? file.Protection?.Hint);
+            file.Protection = VaultCrypto.Encrypt(
+                folderKey, json, BoxContext.Vault(file.Id), hint ?? file.Protection?.Hint);
             file.Payload = null;
         }
         else

@@ -92,7 +92,9 @@ public partial class DocumentViewModel : ViewModelBase
     public bool TryUnlock(string password)
     {
         if (_data.Protection is null) return true;
-        if (!VaultCrypto.TryOpen(_data.Protection, password, out var key, out var text)) return false;
+        if (!VaultCrypto.TryOpen(
+                _data.Protection, password, BoxContext.Document(_data.Id), out var key, out var text))
+            return false;
 
         Dispatcher.UIThread.Invoke(() =>
         {
@@ -139,7 +141,7 @@ public partial class DocumentViewModel : ViewModelBase
         {
             _key = SecretKey.Create(password);
             _hint = hint;
-            _data.Protection = VaultCrypto.Encrypt(_key, Content, _hint);
+            _data.Protection = VaultCrypto.Encrypt(_key, Content, BoxContext.Document(_data.Id), _hint);
             IsProtected = true;
         }
 
@@ -163,7 +165,7 @@ public partial class DocumentViewModel : ViewModelBase
 
         if (IsProtected && _key is not null)
         {
-            _data.Protection = VaultCrypto.Encrypt(_key, Content, _hint);
+            _data.Protection = VaultCrypto.Encrypt(_key, Content, BoxContext.Document(_data.Id), _hint);
             _data.Content = null;
         }
         else

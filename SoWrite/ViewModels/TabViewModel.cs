@@ -79,7 +79,9 @@ public partial class TabViewModel : ViewModelBase
     public bool TryUnlock(string password)
     {
         if (_data.Protection is null) return true;
-        if (!VaultCrypto.TryOpen(_data.Protection, password, out var key, out var json)) return false;
+        if (!VaultCrypto.TryOpen(
+                _data.Protection, password, BoxContext.Tab(_data.Id), out var key, out var json))
+            return false;
 
         var docs = JsonSerializer.Deserialize<List<DocumentData>>(json!, Json) ?? new List<DocumentData>();
 
@@ -153,7 +155,7 @@ public partial class TabViewModel : ViewModelBase
         if (IsProtected && _key is not null)
         {
             var json = JsonSerializer.Serialize(docs, Json);
-            _data.Protection = VaultCrypto.Encrypt(_key, json, _hint);
+            _data.Protection = VaultCrypto.Encrypt(_key, json, BoxContext.Tab(_data.Id), _hint);
             _data.Documents = null;
         }
         else

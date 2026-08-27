@@ -18,24 +18,163 @@ var fast = new KdfParams { MemoryKib = 8192, Iterations = 1, Parallelism = 1 };
 
 // ---- 1. Raw crypto round trip ----
 {
+    const string ctx = "doc:aaa";
+
     var key = SecretKey.Create("correct horse", fast);
-    var box = VaultCrypto.Encrypt(key, "attack at dawn", "hint text");
-    Check("encrypt/decrypt round trip", VaultCrypto.Decrypt(key, box) == "attack at dawn");
+    var box = VaultCrypto.Encrypt(key, "attack at dawn", ctx, "hint text");
+    Check("encrypt/decrypt round trip", VaultCrypto.Decrypt(key, box, ctx) == "attack at dawn");
     Check("hint preserved", box.Hint == "hint text");
 
-    Check("right password opens", VaultCrypto.TryOpen(box, "correct horse", out _, out var pt) && pt == "attack at dawn");
-    Check("wrong password rejected", !VaultCrypto.TryOpen(box, "wrong horse", out _, out _));
+    Check("right password opens",
+        VaultCrypto.TryOpen(box, "correct horse", ctx, out _, out var pt) && pt == "attack at dawn");
+    Check("wrong password rejected", !VaultCrypto.TryOpen(box, "wrong horse", ctx, out _, out _));
 
     // Tamper with one ciphertext byte: GCM must reject it.
     var raw = Convert.FromBase64String(box.Data);
     raw[0] ^= 0xFF;
-    var tampered = new ProtectedBox { Kdf = box.Kdf, Salt = box.Salt, Nonce = box.Nonce, Data = Convert.ToBase64String(raw) };
-    Check("tampering detected", !VaultCrypto.TryOpen(tampered, "correct horse", out _, out _));
+    var tampered = new ProtectedBox
+    {
+        Version = box.Version, Kdf = box.Kdf, Salt = box.Salt, Nonce = box.Nonce,
+        Data = Convert.ToBase64String(raw),
+    };
+    Check("tampering detected", !VaultCrypto.TryOpen(tampered, "correct horse", ctx, out _, out _));
 
     // Nonce must differ per encryption, or AES-GCM breaks catastrophically.
-    var a = VaultCrypto.Encrypt(key, "same text");
-    var b = VaultCrypto.Encrypt(key, "same text");
+    var a = VaultCrypto.Encrypt(key, "same text", ctx);
+    var b = VaultCrypto.Encrypt(key, "same text", ctx);
     Check("fresh nonce per encryption", a.Nonce != b.Nonce && a.Data != b.Data);
+}
+
+// ---- 1b. A box is bound to what it protects ----
+//
+// GCM authenticates the bytes it encrypts and nothing else. Without associated
+// data every blob sealed under one key was interchangeable with every other, so
+// anyone who could write to the file could move a document's ciphertext onto a
+// different document, roll one back to an older copy, or rewrite the hint shown
+// on the unlock prompt. None of that needs the password.
+{
+    var key = SecretKey.Create("one password", fast);
+
+    var bank = VaultCrypto.Encrypt(key, "bank: hunter2", BoxContext.Document("doc-bank"));
+    var notes = VaultCrypto.Encrypt(key, "nothing secret", BoxContext.Document("doc-notes"));
+
+    // The premise: both open normally, under the same password.
+    Check("each box opens as itself",
+        VaultCrypto.TryOpen(bank, "one password", BoxContext.Document("doc-bank"), out _, out var ownText)
+        && ownText == "bank: hunter2");
+
+    // The attack: put one document's ciphertext where the other's belongs.
+    Check("a box moved onto another document is refused",
+        !VaultCrypto.TryOpen(notes, "one password", BoxContext.Document("doc-bank"), out _, out _));
+    Check("and the swap is refused in the other direction too",
+        !VaultCrypto.TryOpen(bank, "one password", BoxContext.Document("doc-notes"), out _, out _));
+
+    // A document's box must not open as a tab's, even for the same id.
+    var asTab = VaultCrypto.Encrypt(key, "tab contents", BoxContext.Tab("same-id"));
+    Check("a tab's box is not a document's",
+        !VaultCrypto.TryOpen(asTab, "one password", BoxContext.Document("same-id"), out _, out _));
+
+    // A folder's payload cannot be moved between vault files.
+    var vaultA = VaultCrypto.Encrypt(key, "folder A", BoxContext.Vault("file-a"));
+    Check("a folder payload is refused by another file",
+        !VaultCrypto.TryOpen(vaultA, "one password", BoxContext.Vault("file-b"), out _, out _));
+
+    // The envelope is covered as well: the hint is shown on the unlock prompt
+    // and was previously free for anyone to rewrite.
+    var reworded = new ProtectedBox
+    {
+        Version = bank.Version, Kdf = bank.Kdf, Salt = bank.Salt, Nonce = bank.Nonce,
+        Data = bank.Data, Hint = "reminder: it is your email password",
+    };
+    Check("rewriting the hint invalidates the box",
+        !VaultCrypto.TryOpen(reworded, "one password", BoxContext.Document("doc-bank"), out _, out _));
+
+    // And the KDF cost, which decides how expensive guessing is. This one holds
+    // twice over: altering the cost also changes the key the password derives
+    // to, so it would fail even unbound. Kept as a statement of the property,
+    // not as evidence that the binding works — the checks above are that.
+    var cheapened = new ProtectedBox
+    {
+        Version = bank.Version,
+        Kdf = new KdfParams { MemoryKib = 8, Iterations = 1, Parallelism = 1 },
+        Salt = bank.Salt, Nonce = bank.Nonce, Data = bank.Data, Hint = bank.Hint,
+    };
+    Check("rewriting the KDF cost invalidates the box",
+        !VaultCrypto.TryOpen(cheapened, "one password", BoxContext.Document("doc-bank"), out _, out _));
+
+    // Stripping the version marker must not strip the binding with it. The
+    // marker is unauthenticated, so this is the obvious thing to try.
+    var downgraded = new ProtectedBox
+    {
+        Version = 0, Kdf = bank.Kdf, Salt = bank.Salt, Nonce = bank.Nonce,
+        Data = bank.Data, Hint = bank.Hint,
+    };
+    Check("a bound box cannot be downgraded to an unbound one",
+        !VaultCrypto.TryOpen(downgraded, "one password", BoxContext.Document("doc-bank"), out _, out _));
+
+    Check("a new box records the current format", bank.Version == ProtectedBox.CurrentVersion,
+        $"{bank.Version}");
+}
+
+// ---- 1c. Files written before the binding existed still open ----
+//
+// The compatibility case that matters most, because the files it describes are
+// the ones already on the user's disk. A box from before this change carries no
+// version marker and no associated data, and must keep opening exactly as it
+// did — then be upgraded silently the next time it is written.
+//
+// The legacy box is built the way the old code built it, with no associated
+// data at all, rather than by trusting the current code to reproduce it.
+{
+    var key = SecretKey.Create("old password", fast);
+
+    var nonce = System.Security.Cryptography.RandomNumberGenerator.GetBytes(12);
+    var plain = System.Text.Encoding.UTF8.GetBytes("secrets from before");
+    var cipher = new byte[plain.Length];
+    var tag = new byte[16];
+    using (var aes = new System.Security.Cryptography.AesGcm(key.Key, 16))
+        aes.Encrypt(nonce, plain, cipher, tag);
+
+    var blob = new byte[cipher.Length + 16];
+    cipher.CopyTo(blob, 0);
+    tag.CopyTo(blob, cipher.Length);
+
+    var legacy = new ProtectedBox
+    {
+        // No Version: absent in the JSON, and so zero here.
+        Kdf = key.Kdf.Clone(),
+        Salt = Convert.ToBase64String(key.Salt),
+        Nonce = Convert.ToBase64String(nonce),
+        Data = Convert.ToBase64String(blob),
+        Hint = "old hint",
+    };
+
+    Check("an unbound box is recognised by its missing version", legacy.Version == 0);
+    Check("an old box still opens with its password",
+        VaultCrypto.TryOpen(legacy, "old password", BoxContext.Document("doc-old"),
+            out var reopenedKey, out var old)
+        && old == "secrets from before",
+        old);
+    Check("and still refuses the wrong password",
+        !VaultCrypto.TryOpen(legacy, "not it", BoxContext.Document("doc-old"), out _, out _));
+
+    // The context is ignored for an unbound box, which is precisely the
+    // weakness being fixed: until it is rewritten it can still be moved.
+    Check("an unbound box is not yet bound to anything",
+        VaultCrypto.TryOpen(legacy, "old password", BoxContext.Document("somewhere-else"),
+            out _, out _));
+
+    // Saving it again upgrades it, and from then on it is bound.
+    var upgraded = VaultCrypto.Encrypt(
+        reopenedKey!, "secrets from before", BoxContext.Document("doc-old"), "old hint");
+    Check("rewriting an old box upgrades the format",
+        upgraded.Version == ProtectedBox.CurrentVersion, $"{upgraded.Version}");
+    Check("and the upgraded box is bound to its document",
+        !VaultCrypto.TryOpen(upgraded, "old password", BoxContext.Document("somewhere-else"),
+            out _, out _));
+    Check("while still opening in the right place",
+        VaultCrypto.TryOpen(upgraded, "old password", BoxContext.Document("doc-old"), out _, out var back)
+        && back == "secrets from before");
 }
 
 // ---- 2. Password generator ----
@@ -157,9 +296,13 @@ var store = new VaultStore(root);
     var file = store.ReadFile(path);
     var payload = store.OpenUnprotected(file);
 
+    // The document exists before its box does: the box is bound to the
+    // document's id, so there is nothing to encrypt against until it has one.
+    var lockedDoc = new DocumentData { Title = "Locked doc", Content = null };
     var docKey = SecretKey.Create("doc-pass", fast);
-    var docBox = VaultCrypto.Encrypt(docKey, "inner secret", null);
-    payload.Tabs[0].Documents!.Add(new DocumentData { Title = "Locked doc", Protection = docBox, Content = null });
+    lockedDoc.Protection = VaultCrypto.Encrypt(
+        docKey, "inner secret", BoxContext.Document(lockedDoc.Id));
+    payload.Tabs[0].Documents!.Add(lockedDoc);
 
     var folderKey = SecretKey.Create("outer-pass", fast);
     store.ApplyPayload(file, payload, folderKey);
@@ -172,8 +315,10 @@ var store = new VaultStore(root);
     Check("doc title visible after folder unlock", doc.Title == "Locked doc");
     Check("doc body still encrypted", doc.Content is null && doc.Protection is not null);
     Check("doc opens with its own password",
-        VaultCrypto.TryOpen(doc.Protection!, "doc-pass", out _, out var inner) && inner == "inner secret");
-    Check("doc rejects folder password", !VaultCrypto.TryOpen(doc.Protection!, "outer-pass", out _, out _));
+        VaultCrypto.TryOpen(doc.Protection!, "doc-pass", BoxContext.Document(doc.Id), out _, out var inner)
+        && inner == "inner secret");
+    Check("doc rejects folder password",
+        !VaultCrypto.TryOpen(doc.Protection!, "outer-pass", BoxContext.Document(doc.Id), out _, out _));
 }
 
 // ---- 6. Protected tab hides document titles ----
@@ -184,7 +329,8 @@ var store = new VaultStore(root);
 
     var docs = new List<DocumentData> { new() { Title = "Very Secret Title", Content = "body" } };
     var tabKey = SecretKey.Create("tab-pass", fast);
-    payload.Tabs[0].Protection = VaultCrypto.Encrypt(tabKey, JsonSerializer.Serialize(docs));
+    payload.Tabs[0].Protection = VaultCrypto.Encrypt(
+        tabKey, JsonSerializer.Serialize(docs), BoxContext.Tab(payload.Tabs[0].Id));
     payload.Tabs[0].Documents = null;
 
     store.ApplyPayload(file, payload, null);
@@ -196,7 +342,8 @@ var store = new VaultStore(root);
     Check("tab name still visible", reopened.Tabs[0].Title == "Main");
     Check("tab contents encrypted", reopened.Tabs[0].Documents is null);
     Check("tab opens with its password",
-        VaultCrypto.TryOpen(reopened.Tabs[0].Protection!, "tab-pass", out _, out var tabJson)
+        VaultCrypto.TryOpen(reopened.Tabs[0].Protection!, "tab-pass",
+            BoxContext.Tab(reopened.Tabs[0].Id), out _, out var tabJson)
         && JsonSerializer.Deserialize<List<DocumentData>>(tabJson!)![0].Title == "Very Secret Title");
 }
 
@@ -229,6 +376,76 @@ var store = new VaultStore(root);
     // A new write carries the anchor back out.
     var written = JsonSerializer.Serialize(new DocumentData { Title = "New", ScrollAnchor = 77 });
     Check("a new document writes its anchor", written.Contains("\"scrollAnchor\":77"), written);
+}
+
+// ---- 6c. A whole vault file from before the binding opens and upgrades ----
+//
+// The unit test above proves the box migrates. This proves the file does: an
+// on-disk vault with no "id" at all, whose folder payload was sealed without
+// associated data. Both have to survive, because this describes every file the
+// user already has.
+{
+    var legacyKey = SecretKey.Create("folder-pass", fast);
+    var payloadJson = JsonSerializer.Serialize(new FolderPayload
+    {
+        Tabs = { new TabData { Title = "Main" } },
+    });
+
+    var nonce = System.Security.Cryptography.RandomNumberGenerator.GetBytes(12);
+    var plain = System.Text.Encoding.UTF8.GetBytes(payloadJson);
+    var cipher = new byte[plain.Length];
+    var tag = new byte[16];
+    using (var aes = new System.Security.Cryptography.AesGcm(legacyKey.Key, 16))
+        aes.Encrypt(nonce, plain, cipher, tag);      // no associated data
+
+    var blob = new byte[cipher.Length + 16];
+    cipher.CopyTo(blob, 0);
+    tag.CopyTo(blob, cipher.Length);
+
+    var legacyBox = new ProtectedBox
+    {
+        Kdf = legacyKey.Kdf.Clone(),
+        Salt = Convert.ToBase64String(legacyKey.Salt),
+        Nonce = Convert.ToBase64String(nonce),
+        Data = Convert.ToBase64String(blob),
+    };
+
+    // Written by hand with no "id" key, which is the shape of an older file —
+    // serializing a VaultFile would supply one from its initializer and the
+    // test would never exercise the backfill.
+    var legacyPath = Path.Combine(store.RootDirectory, "Legacy" + VaultStore.Extension);
+    File.WriteAllText(legacyPath,
+        "{\"v\":1,\"title\":\"Legacy\",\"modified\":\"2026-01-01T00:00:00Z\",\"protection\":"
+        + JsonSerializer.Serialize(legacyBox) + "}");
+
+    Check("the old file really has no id", !File.ReadAllText(legacyPath).Contains("\"id\""));
+
+    var reread = store.ReadFile(legacyPath);
+    Check("reading one assigns an id", !string.IsNullOrWhiteSpace(reread.Id));
+    Check("an old protected folder still opens",
+        store.TryOpenProtected(reread, "folder-pass", out var openedKey, out var openedPayload)
+        && openedPayload!.Tabs[0].Title == "Main");
+    Check("and still refuses a wrong password",
+        !store.TryOpenProtected(store.ReadFile(legacyPath), "nope", out _, out _));
+
+    // Save it back: the id is persisted and the payload is rebound to it.
+    store.ApplyPayload(reread, openedPayload!, openedKey);
+    store.Save(legacyPath, reread);
+
+    var after = store.ReadFile(legacyPath);
+    Check("the id is persisted by the save", after.Id == reread.Id, after.Id);
+    Check("the payload was upgraded to the bound format",
+        after.Protection!.Version == ProtectedBox.CurrentVersion,
+        $"{after.Protection!.Version}");
+    Check("and it still opens with the same password",
+        store.TryOpenProtected(after, "folder-pass", out _, out var afterPayload)
+        && afterPayload!.Tabs[0].Title == "Main");
+
+    // Now bound: the same ciphertext moved into a different file is refused.
+    var impostor = store.ReadFile(legacyPath);
+    impostor.Id = Guid.NewGuid().ToString("n");
+    Check("the upgraded payload cannot be moved to another file",
+        !store.TryOpenProtected(impostor, "folder-pass", out _, out _));
 }
 
 // ---- 7. Repeated saves stay consistent and leave no temp files ----

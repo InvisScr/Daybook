@@ -100,7 +100,8 @@ public sealed class TrackerStore
         data = null;
         if (file.Protection is null) return false;
 
-        if (!VaultCrypto.TryOpen(file.Protection, password, out var secret, out var json))
+        if (!VaultCrypto.TryOpen(
+                file.Protection, password, BoxContext.Tracker(file.Id), out var secret, out var json))
             return false;
 
         key = secret;
@@ -121,7 +122,8 @@ public sealed class TrackerStore
         var json = JsonSerializer.Serialize(data, VaultFileIo.Json);
         if (fileKey is not null)
         {
-            file.Protection = VaultCrypto.Encrypt(fileKey, json, hint ?? file.Protection?.Hint);
+            file.Protection = VaultCrypto.Encrypt(
+                fileKey, json, BoxContext.Tracker(file.Id), hint ?? file.Protection?.Hint);
             file.Payload = null;
         }
         else

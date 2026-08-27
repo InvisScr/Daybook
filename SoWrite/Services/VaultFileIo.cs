@@ -48,8 +48,16 @@ public static class VaultFileIo
         // Encoding.UTF8 here still strips a leading BOM, so files written by
         // earlier builds keep opening.
         var json = File.ReadAllText(path, Encoding.UTF8);
-        return JsonSerializer.Deserialize<VaultFile>(json, Json)
-               ?? throw new InvalidDataException($"'{Path.GetFileName(path)}' is not a readable SoWrite file.");
+        var file = JsonSerializer.Deserialize<VaultFile>(json, Json)
+                   ?? throw new InvalidDataException($"'{Path.GetFileName(path)}' is not a readable SoWrite file.");
+
+        // A file written before ids existed gets one now. The property
+        // initializer only runs for a brand-new object, not for one the
+        // serializer filled in from JSON that had no "id" — that arrives empty.
+        if (string.IsNullOrWhiteSpace(file.Id))
+            file.Id = Guid.NewGuid().ToString("n");
+
+        return file;
     }
 
     /// <summary>

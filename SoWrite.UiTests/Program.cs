@@ -2776,7 +2776,8 @@ if (entry is not null)
     Check("protected tab carries ciphertext", mainTab.Protection is not null);
 
     // Peel both layers: tab password, then the document's own password.
-    var tabOk = VaultCrypto.TryOpen(mainTab.Protection!, "tab-pass-123", out _, out var tabJson);
+    var tabOk = VaultCrypto.TryOpen(
+        mainTab.Protection!, "tab-pass-123", BoxContext.Tab(mainTab.Id), out _, out var tabJson);
     Check("tab reopens from disk", tabOk);
     var docs = tabOk
         ? System.Text.Json.JsonSerializer.Deserialize<List<DocumentData>>(tabJson!)!
@@ -2790,7 +2791,8 @@ if (entry is not null)
     Check("no plaintext body persisted", string.IsNullOrEmpty(doc?.Content));
     Check("document body decrypts to the edited text",
         doc?.Protection is not null
-        && VaultCrypto.TryOpen(doc.Protection, "s3cret-doc-pass", out _, out var finalBody)
+        && VaultCrypto.TryOpen(
+            doc.Protection, "s3cret-doc-pass", BoxContext.Document(doc.Id), out _, out var finalBody)
         && finalBody == bodyBefore);
 }
 

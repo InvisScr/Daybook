@@ -19,6 +19,20 @@ public sealed class VaultFile
 
     [JsonPropertyName("v")] public int Version { get; set; } = CurrentVersion;
 
+    /// <summary>
+    /// Stable identity of this file, so its protected payload can be bound to it
+    /// and cannot be swapped with another file's.
+    ///
+    /// The title cannot serve: it is editable without the password, so binding
+    /// to it would make a rename destroy the contents. A random id in the clear
+    /// reveals nothing — it is not derived from anything.
+    ///
+    /// Backfilled on read for files written before it existed. Assigning it
+    /// there is safe because those files carry unbound boxes, which open without
+    /// reference to it; the id is persisted and takes effect on the next save.
+    /// </summary>
+    [JsonPropertyName("id")] public string Id { get; set; } = Guid.NewGuid().ToString("n");
+
     /// <summary>Folder name. Readable without the password — do not put secrets here.</summary>
     [JsonPropertyName("title")] public string Title { get; set; } = "Untitled folder";
 
