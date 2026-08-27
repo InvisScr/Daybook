@@ -41,4 +41,14 @@ public interface IDialogHost
 
     /// <summary>Current preferences, for callers that need to read a setting.</summary>
     SoWrite.Models.AppSettings Settings { get; }
+
+    /// <summary>
+    /// Warns if this file has gone backwards since it was last written, and
+    /// asks whether to open it anyway. True to proceed.
+    ///
+    /// On the host because answering it needs the record of how far each file
+    /// had got, which is kept with the preferences — deliberately outside the
+    /// vault directory, where a copy of the vaults cannot reach it.
+    /// </summary>
+    Task<bool> ConfirmFileIsCurrentAsync(SoWrite.Models.VaultFile file, string what);
 }

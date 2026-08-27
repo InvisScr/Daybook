@@ -101,7 +101,8 @@ public sealed class TrackerStore
         if (file.Protection is null) return false;
 
         if (!VaultCrypto.TryOpen(
-                file.Protection, password, BoxContext.Tracker(file.Id), out var secret, out var json))
+                file.Protection, password, BoxContext.Tracker(file.Id, file.SaveCounter),
+                out var secret, out var json))
             return false;
 
         key = secret;
@@ -120,10 +121,16 @@ public sealed class TrackerStore
     public void ApplyData(VaultFile file, TrackerData data, SecretKey? fileKey, string? hint = null)
     {
         var json = JsonSerializer.Serialize(data, VaultFileIo.Json);
+
+        // Settled before the encryption, because the counter is bound into the
+        // ciphertext. See the note in VaultStore.ApplyPayload.
+        file.SaveCounter++;
+
         if (fileKey is not null)
         {
             file.Protection = VaultCrypto.Encrypt(
-                fileKey, json, BoxContext.Tracker(file.Id), hint ?? file.Protection?.Hint);
+                fileKey, json, BoxContext.Tracker(file.Id, file.SaveCounter),
+                hint ?? file.Protection?.Hint);
             file.Payload = null;
         }
         else

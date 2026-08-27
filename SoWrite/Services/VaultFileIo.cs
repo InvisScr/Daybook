@@ -75,7 +75,7 @@ public static class VaultFileIo
     /// rather than a call so the file layer does not have to know that copying
     /// the store elsewhere is a thing anyone wants.
     /// </summary>
-    public static event Action<string>? Saved;
+    public static event Action<string, VaultFile>? Saved;
 
     /// <summary>
     /// Writes via a temp file and an atomic replace, so a crash mid-save
@@ -98,7 +98,7 @@ public static class VaultFileIo
 
         TryRestrictPermissions(path);
 
-        Saved?.Invoke(path);
+        Saved?.Invoke(path, file);
     }
 
     /// <summary>

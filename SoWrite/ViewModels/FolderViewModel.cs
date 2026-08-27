@@ -140,6 +140,11 @@ public partial class FolderViewModel : ViewModelBase
     {
         var file = store.ReadFile(entry.FilePath);
 
+        // Before the password prompt, and before anything is decrypted: this
+        // asks whether the file in front of us is the one we last wrote, which
+        // is a question about the copy rather than about its contents.
+        if (!await host.ConfirmFileIsCurrentAsync(file, "folder")) return null;
+
         if (file.Protection is null)
             return new FolderViewModel(store, host, entry.FilePath, file, store.OpenUnprotected(file), null);
 

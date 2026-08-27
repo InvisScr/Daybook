@@ -279,6 +279,10 @@ public partial class TrackerViewModel : ViewModelBase
     private static async Task<TrackerViewModel?> OpenAsync(TrackerStore store, IDialogHost host,
         string path, VaultFile file, TrackerData? data, Func<DateTimeOffset>? clock)
     {
+        // Asked before either branch: a tracker that has gone backwards is
+        // worth mentioning whether or not it carries a password.
+        if (!await host.ConfirmFileIsCurrentAsync(file, "tracker")) return null;
+
         if (data is not null)
             return new TrackerViewModel(store, host, path, file, data, null, clock);
 

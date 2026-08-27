@@ -2,6 +2,8 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 
+using SoWrite.Models;
+
 namespace SoWrite.Services;
 
 /// <summary>
@@ -46,7 +48,7 @@ public sealed class BackupRunner : IDisposable
         VaultFileIo.Saved += OnSaved;
     }
 
-    private void OnSaved(string path)
+    private void OnSaved(string path, VaultFile file)
     {
         if (_disposed || _mirrorDirectory() is null) return;
 

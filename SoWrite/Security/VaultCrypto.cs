@@ -312,8 +312,20 @@ public static class VaultCrypto
 /// </summary>
 public static class BoxContext
 {
-    public static string Vault(string fileId) => "vault:" + fileId;
-    public static string Tracker(string fileId) => "tracker:" + fileId;
+    /// <param name="saveCounter">
+    /// Bound in so an old copy of this file cannot be relabelled as a new one.
+    /// The counter sits in the clear in the envelope, where anyone may edit it —
+    /// but raising it changes the associated data, and the ciphertext was sealed
+    /// under the number it was actually written with. An attacker can therefore
+    /// present old contents with their true, lower counter, or a raised counter
+    /// with contents that no longer open. Not both.
+    /// </param>
+    public static string Vault(string fileId, long saveCounter) =>
+        $"vault:{fileId}:{saveCounter.ToString(CultureInfo.InvariantCulture)}";
+
+    public static string Tracker(string fileId, long saveCounter) =>
+        $"tracker:{fileId}:{saveCounter.ToString(CultureInfo.InvariantCulture)}";
+
     public static string Tab(string tabId) => "tab:" + tabId;
     public static string Document(string documentId) => "doc:" + documentId;
 }

@@ -33,6 +33,24 @@ public sealed class VaultFile
     /// </summary>
     [JsonPropertyName("id")] public string Id { get; set; } = Guid.NewGuid().ToString("n");
 
+    /// <summary>
+    /// How many times this file's contents have been written. Only ever goes
+    /// up, and only when the contents are rewritten — a rename does not count,
+    /// because it does not re-encrypt anything.
+    ///
+    /// Exists so a rollback can be noticed. An older copy of a file is
+    /// perfectly valid: it was signed with the same key and opens cleanly, so
+    /// nothing inside it can give it away. What gives it away is being behind
+    /// the highest number this installation has seen, which is remembered
+    /// outside the vault directory — see <c>RollbackGuard</c>.
+    ///
+    /// For a protected file the counter is bound into the ciphertext, so it
+    /// cannot be raised without invalidating it. For an unprotected one it is
+    /// an ordinary number in a plaintext file and anyone may edit it; there it
+    /// catches an accident, not an adversary.
+    /// </summary>
+    [JsonPropertyName("n")] public long SaveCounter { get; set; }
+
     /// <summary>Folder name. Readable without the password — do not put secrets here.</summary>
     [JsonPropertyName("title")] public string Title { get; set; } = "Untitled folder";
 

@@ -75,9 +75,16 @@ var fast = new KdfParams { MemoryKib = 8192, Iterations = 1, Parallelism = 1 };
         !VaultCrypto.TryOpen(asTab, "one password", BoxContext.Document("same-id"), out _, out _));
 
     // A folder's payload cannot be moved between vault files.
-    var vaultA = VaultCrypto.Encrypt(key, "folder A", BoxContext.Vault("file-a"));
+    var vaultA = VaultCrypto.Encrypt(key, "folder A", BoxContext.Vault("file-a", 3));
     Check("a folder payload is refused by another file",
-        !VaultCrypto.TryOpen(vaultA, "one password", BoxContext.Vault("file-b"), out _, out _));
+        !VaultCrypto.TryOpen(vaultA, "one password", BoxContext.Vault("file-b", 3), out _, out _));
+
+    // The save counter is bound in too, so an older copy of a file cannot be
+    // relabelled as a newer one — the whole basis of rollback detection.
+    Check("a payload cannot be relabelled with a different save counter",
+        !VaultCrypto.TryOpen(vaultA, "one password", BoxContext.Vault("file-a", 4), out _, out _));
+    Check("but opens at the counter it was written with",
+        VaultCrypto.TryOpen(vaultA, "one password", BoxContext.Vault("file-a", 3), out _, out _));
 
     // The envelope is covered as well: the hint is shown on the unlock prompt
     // and was previously free for anyone to rewrite.
@@ -509,6 +516,86 @@ var store = new VaultStore(root);
     impostor.Id = Guid.NewGuid().ToString("n");
     Check("the upgraded payload cannot be moved to another file",
         !store.TryOpenProtected(impostor, "folder-pass", out _, out _));
+}
+
+// ---- 6d. A file that has gone backwards is noticed ----
+//
+// An older copy of a vault is valid: same key, opens cleanly, nothing inside it
+// says it is stale. The only thing that gives it away is being behind the
+// highest counter this installation has recorded, which is kept with the
+// preferences rather than in the vault directory.
+{
+    var settings = new AppSettings();
+    var path = store.CreateFolder("Rollback");
+
+    // CreateFolder writes once, so the counter starts at one rather than zero.
+    var first = store.ReadFile(path);
+    Check("creating a folder counts as a save", first.SaveCounter == 1, $"{first.SaveCounter}");
+
+    // A file never seen before has nothing to be behind. Warning here would
+    // fire on every folder the first time it is opened, which is how a warning
+    // gets trained away.
+    Check("a file seen for the first time is not suspicious",
+        !RollbackGuard.LooksRolledBack(settings, first, out _));
+
+    Check("and recording it stores the mark", RollbackGuard.Record(settings, first));
+    Check("recording the same thing twice changes nothing",
+        !RollbackGuard.Record(settings, first));
+
+    // Keep a copy of the file as it stands, then move it on.
+    var oldBytes = File.ReadAllBytes(path);
+
+    var payload = store.OpenUnprotected(first);
+    payload.Tabs[0].Title = "Renamed tab";
+    store.ApplyPayload(first, payload, null);
+    store.Save(path, first);
+    store.ApplyPayload(first, payload, null);
+    store.Save(path, first);
+
+    var current = store.ReadFile(path);
+    Check("rewriting the contents advances the counter",
+        current.SaveCounter == 3, $"{current.SaveCounter}");
+    RollbackGuard.Record(settings, current);
+
+    // A rename rewrites the file but not its contents, so it must not count —
+    // it re-encrypts nothing, and bumping here would invalidate the binding.
+    store.RenameFolder(path, "Rollback renamed");
+    var renamed = store.ReadFile(path);
+    Check("renaming a folder does not advance the counter",
+        renamed.SaveCounter == 3, $"{renamed.SaveCounter}");
+    Check("and a rename is not mistaken for a rollback",
+        !RollbackGuard.LooksRolledBack(settings, renamed, out _));
+
+    // The attack, or the accident: put the older file back.
+    File.WriteAllBytes(path, oldBytes);
+    var restored = store.ReadFile(path);
+
+    Check("the restored copy is genuinely older",
+        restored.SaveCounter == 1, $"{restored.SaveCounter}");
+    Check("and it opens perfectly well, which is the problem",
+        store.OpenUnprotected(restored).Tabs.Count == 1);
+    Check("a rolled-back file is noticed",
+        RollbackGuard.LooksRolledBack(settings, restored, out var expected) && expected == 3,
+        $"expected {expected}");
+
+    // Opening it must not quietly erase the evidence.
+    Check("merely recording a rolled-back file does not lower the mark",
+        !RollbackGuard.Record(settings, restored));
+    Check("so it is still noticed the next time",
+        RollbackGuard.LooksRolledBack(settings, restored, out _));
+
+    // Accepting it is the user saying "yes, I restored that on purpose".
+    RollbackGuard.Accept(settings, restored);
+    Check("accepting it settles the mark", !RollbackGuard.LooksRolledBack(settings, restored, out _));
+
+    // Marks for files that no longer exist are dropped.
+    settings.VaultCounters["a-folder-that-was-deleted"] = 99;
+    Check("stale marks are forgotten", RollbackGuard.Forget(settings, new[] { restored.Id }));
+    Check("the live one is kept", settings.VaultCounters.ContainsKey(restored.Id));
+    Check("and the dead one is gone",
+        !settings.VaultCounters.ContainsKey("a-folder-that-was-deleted"));
+
+    store.DeleteFolder(path);
 }
 
 // ---- 7. Repeated saves stay consistent and leave no temp files ----
@@ -2498,7 +2585,7 @@ if (!OperatingSystem.IsWindows())
         !Directory.Exists(hookedVersions) || BackupService.VersionsOf(hookedPath, hookedVersions).Count == 0);
 
     var saved = new List<string>();
-    void Watch(string p) => saved.Add(p);
+    void Watch(string p, VaultFile _) => saved.Add(p);
 
     VaultFileIo.Backups = BackupPolicy.For(policyStore, 3) with { Throttle = TimeSpan.Zero };
     VaultFileIo.Saved += Watch;

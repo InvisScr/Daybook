@@ -97,7 +97,8 @@ public sealed class VaultStore
         if (file.Protection is null) return false;
 
         if (!VaultCrypto.TryOpen(
-                file.Protection, password, BoxContext.Vault(file.Id), out var secret, out var json))
+                file.Protection, password, BoxContext.Vault(file.Id, file.SaveCounter),
+                out var secret, out var json))
             return false;
 
         key = secret;
@@ -112,10 +113,19 @@ public sealed class VaultStore
     public void ApplyPayload(VaultFile file, FolderPayload payload, SecretKey? folderKey, string? hint = null)
     {
         var json = JsonSerializer.Serialize(payload, Json);
+
+        // Bumped here rather than in the file layer, because the counter has to
+        // be bound into the ciphertext and so must be settled before the
+        // encryption, not after it. Only rewriting the contents counts: a
+        // rename goes straight to Save without passing through here, which is
+        // right, since it re-encrypts nothing.
+        file.SaveCounter++;
+
         if (folderKey is not null)
         {
             file.Protection = VaultCrypto.Encrypt(
-                folderKey, json, BoxContext.Vault(file.Id), hint ?? file.Protection?.Hint);
+                folderKey, json, BoxContext.Vault(file.Id, file.SaveCounter),
+                hint ?? file.Protection?.Hint);
             file.Payload = null;
         }
         else

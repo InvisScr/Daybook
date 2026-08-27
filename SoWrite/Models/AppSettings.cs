@@ -99,6 +99,18 @@ public sealed class AppSettings
     [JsonPropertyName("lastTrackerIndex")] public int LastTrackerIndex { get; set; } = -1;
 
     /// <summary>
+    /// The highest save counter seen for each vault file, by file id.
+    ///
+    /// Kept here, in the preferences, precisely because this is not the vault
+    /// directory and is not what the mirror copies — see
+    /// <see cref="Services.RollbackGuard"/>. Ids are random and titles never
+    /// appear, so this leaks nothing about what the folders are, in a file that
+    /// is not encrypted.
+    /// </summary>
+    [JsonPropertyName("vaultCounters")]
+    public Dictionary<string, long> VaultCounters { get; set; } = new();
+
+    /// <summary>
     /// Width of the document listing beside the editor, in pixels. The right
     /// width depends on the window: the same listing that crowds a small window
     /// leaves the editor short of its line length on a large one, so it is

@@ -2796,6 +2796,75 @@ if (entry is not null)
         && finalBody == bodyBefore);
 }
 
+// ---- Opening a file that has gone backwards asks first ----
+//
+// The shell side of rollback detection: the guard itself is covered in the
+// model suite, this is about the question actually reaching the user and about
+// declining it stopping the open.
+{
+    var rbStore = new VaultStore(vm.Paths.DataDirectory);
+    var rbPath = rbStore.CreateFolder("Rollback probe");
+
+    // Advance it, keeping the earlier bytes to put back later.
+    var rbFile = rbStore.ReadFile(rbPath);
+    var rbPayload = rbStore.OpenUnprotected(rbFile);
+    var older = File.ReadAllBytes(rbPath);
+
+    rbPayload.Tabs[0].Title = "Moved on";
+    rbStore.ApplyPayload(rbFile, rbPayload, null);
+    rbStore.Save(rbPath, rbFile);
+    Pump();
+
+    // Saving goes through the shell's hook, so the mark should be current
+    // without the test setting it up by hand — that hook is part of what is
+    // being tested.
+    Check("the shell recorded how far the file had got",
+        vm.Settings.VaultCounters.TryGetValue(rbFile.Id, out var mark) && mark == rbFile.SaveCounter,
+        $"{mark} vs {rbFile.SaveCounter}");
+
+    File.WriteAllBytes(rbPath, older);
+
+    var rbEntry = rbStore.ListFolders().First(f => f.Title == "Rollback probe");
+
+    // Declining must leave the folder shut.
+    var declineTask = FolderViewModel.OpenAsync(rbStore, vm, rbEntry);
+    Pump();
+    Check("opening a rolled-back folder asks first", vm.Dialog is ConfirmViewModel,
+        vm.Dialog?.GetType().Name);
+    Capture(main, "rollback-warning");
+
+    if (vm.Dialog is ConfirmViewModel declineDialog)
+    {
+        Check("and the warning names both versions",
+            declineDialog.Message.Contains("version 1")
+            && declineDialog.Message.Contains("version 2"),
+            declineDialog.Message);
+        Check("and says what is missing from this copy",
+            declineDialog.Message.Contains("not in this copy"), declineDialog.Message);
+        declineDialog.CancelCommand.Execute(null);
+    }
+    Pump();
+    var declined = Settle(declineTask, "the declined open finished");
+    Check("declining leaves the folder closed", declined is null);
+
+    // Accepting opens it, and settles the mark so it does not ask again.
+    var acceptTask = FolderViewModel.OpenAsync(rbStore, vm, rbEntry);
+    Pump();
+    Check("asked again on the next attempt", vm.Dialog is ConfirmViewModel);
+    if (vm.Dialog is ConfirmViewModel acceptDialog) acceptDialog.ConfirmCommand.Execute(null);
+    Pump();
+    var accepted = Settle(acceptTask, "the accepted open finished");
+    Check("accepting opens the folder", accepted is not null);
+
+    var reopenedAgain = FolderViewModel.OpenAsync(rbStore, vm, rbEntry);
+    Pump();
+    Check("and it stops asking once accepted", vm.Dialog is not ConfirmViewModel,
+        vm.Dialog?.GetType().Name);
+    Settle(reopenedAgain, "the silent reopen finished");
+
+    rbStore.DeleteFolder(rbPath);
+}
+
 // ---- Reopen the folder: last document and caret must survive on disk ----
 {
     var reopenStore = new VaultStore();

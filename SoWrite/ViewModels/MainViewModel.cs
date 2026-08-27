@@ -87,6 +87,10 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         _clockTimer.Tick += (_, _) => UpdateClock();
         _clockTimer.Start();
         UpdateClock();
+
+        // Every write, from any store, passes through this one event, which is
+        // why the high-water mark is taken here rather than at each save site.
+        VaultFileIo.Saved += OnFileSaved;
     }
 
     /// <summary>Where the vaults and preferences currently live.</summary>
@@ -189,6 +193,61 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         folder.DocumentListWidthChanged += OnDocumentListWidthChanged;
 
         ShowInNotes(folder);
+    }
+
+    /// <summary>
+    /// Remembers how far each vault file has got, so a copy that has gone
+    /// backwards can be recognised next time it is opened.
+    ///
+    /// Written straight through to the preferences file rather than batched:
+    /// the mark is only worth anything if it survives the session ending badly,
+    /// and a session that is killed is exactly when a file gets swapped
+    /// underneath it. <see cref="RollbackGuard.Record"/> returns false when
+    /// there is nothing new to store, which is most saves, so this costs a
+    /// dictionary lookup rather than a write.
+    /// </summary>
+    private void OnFileSaved(string path, VaultFile file)
+    {
+        if (RollbackGuard.Record(_settings.Current, file))
+            _settings.Save();
+    }
+
+    /// <summary>
+    /// Warns when a file has gone backwards, and asks whether to open it anyway.
+    ///
+    /// Returns false only when the user declines. A rollback is not corruption —
+    /// the file opens perfectly well — so this is a question, not a refusal:
+    /// restoring an earlier version on purpose looks exactly the same from here,
+    /// and the only thing that can tell the two apart is the person who did or
+    /// did not do it.
+    /// </summary>
+    public async Task<bool> ConfirmFileIsCurrentAsync(VaultFile file, string what)
+    {
+        if (!RollbackGuard.LooksRolledBack(_settings.Current, file, out var expected))
+            return true;
+
+        var proceed = await ShowDialogAsync(new ConfirmViewModel(
+            "This file is older than it should be",
+            // Phrased as a version rather than a count of saves, which reads
+            // badly at one and invites the question "one what?" at every other
+            // number.
+            $"“{file.Title}” is at version {file.SaveCounter}, but this {what} had "
+            + $"already reached version {expected}.\n\n"
+            + "That happens when a version is restored from a backup, or a copy is "
+            + "put back from another machine — and it is also what replacing the "
+            + "file with an older one looks like. Anything saved since version "
+            + $"{file.SaveCounter} is not in this copy.\n\n"
+            + "Open it anyway?",
+            "Open anyway", isDestructive: true));
+
+        if (proceed is not true) return false;
+
+        // Taken as the new truth only once the user has said so, or the next
+        // open would find nothing to complain about and the warning would have
+        // been a one-time curiosity rather than a guard.
+        RollbackGuard.Accept(_settings.Current, file);
+        _settings.Save();
+        return true;
     }
 
     /// <summary>
