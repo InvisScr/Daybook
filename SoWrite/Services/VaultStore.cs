@@ -181,10 +181,7 @@ public sealed class VaultStore
         Save(path, file);
     }
 
-    public void DeleteFolder(string path)
-    {
-        if (File.Exists(path)) File.Delete(path);
-    }
+    public void DeleteFolder(string path) => VaultFileIo.Delete(path);
 
     /// <summary>Turns a folder title into a free, filesystem-safe path.</summary>
     private string UniquePath(string title)

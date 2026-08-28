@@ -91,6 +91,7 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         // Every write, from any store, passes through this one event, which is
         // why the high-water mark is taken here rather than at each save site.
         VaultFileIo.Saved += OnFileSaved;
+        VaultFileIo.Deleted += OnFileDeleted;
     }
 
     /// <summary>Where the vaults and preferences currently live.</summary>
@@ -209,6 +210,16 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     private void OnFileSaved(string path, VaultFile file)
     {
         if (RollbackGuard.Record(_settings.Current, file))
+            _settings.Save();
+    }
+
+    /// <summary>
+    /// Forgets a deleted file's mark, so the list does not accumulate an entry
+    /// for every folder that has ever existed.
+    /// </summary>
+    private void OnFileDeleted(string fileId)
+    {
+        if (RollbackGuard.Forget(_settings.Current, fileId))
             _settings.Save();
     }
 

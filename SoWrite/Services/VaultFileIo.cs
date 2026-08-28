@@ -78,6 +78,39 @@ public static class VaultFileIo
     public static event Action<string, VaultFile>? Saved;
 
     /// <summary>
+    /// Raised after a stored file has been deleted, with its id — so anything
+    /// keyed by that id can drop what it was holding.
+    /// </summary>
+    public static event Action<string>? Deleted;
+
+    /// <summary>
+    /// Deletes a stored file, announcing which one it was.
+    ///
+    /// The id is read first, because after the delete there is nothing left to
+    /// ask. A file too damaged to read is still deleted — refusing would leave
+    /// the user unable to remove a broken file — and simply announces nothing,
+    /// which costs a stale entry somewhere and nothing else.
+    /// </summary>
+    public static void Delete(string path)
+    {
+        if (!File.Exists(path)) return;
+
+        string? id = null;
+        try
+        {
+            id = Read(path).Id;
+        }
+        catch (Exception)
+        {
+            // Unreadable. Deleting it is still the right answer.
+        }
+
+        File.Delete(path);
+
+        if (id is not null) Deleted?.Invoke(id);
+    }
+
+    /// <summary>
     /// Writes via a temp file and an atomic replace, so a crash mid-save
     /// cannot leave a half-written file.
     /// </summary>

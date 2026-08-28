@@ -220,7 +220,7 @@ public sealed class TrackerStore
 
     public void Delete(string path)
     {
-        if (File.Exists(path)) File.Delete(path);
+        VaultFileIo.Delete(path);
     }
 
     /// <summary>Turns a tracker title into a free, filesystem-safe path.</summary>

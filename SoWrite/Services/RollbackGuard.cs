@@ -77,21 +77,17 @@ public static class RollbackGuard
         settings.VaultCounters[file.Id] = file.SaveCounter;
 
     /// <summary>
-    /// Drops marks for files that are no longer there, so the list does not
+    /// Drops the mark for a file that has been deleted, so the list does not
     /// grow forever as folders come and go.
+    ///
+    /// Driven by the delete itself rather than by pruning against whatever is
+    /// currently on disk. Pruning would be simpler and is a trap: the folder
+    /// listing skips files it cannot read and returns nothing at all when the
+    /// vault directory is missing, so an unplugged drive or one unreadable file
+    /// would silently throw away the marks — and a mark that has been thrown
+    /// away reads as a first sighting, which never warns. The one moment a file
+    /// is certainly gone for good is when this application removes it.
     /// </summary>
-    public static bool Forget(AppSettings settings, IEnumerable<string> liveFileIds)
-    {
-        var live = new HashSet<string>(liveFileIds);
-        var stale = new List<string>();
-
-        foreach (var id in settings.VaultCounters.Keys)
-            if (!live.Contains(id))
-                stale.Add(id);
-
-        foreach (var id in stale)
-            settings.VaultCounters.Remove(id);
-
-        return stale.Count > 0;
-    }
+    public static bool Forget(AppSettings settings, string fileId) =>
+        settings.VaultCounters.Remove(fileId);
 }

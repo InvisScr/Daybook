@@ -588,14 +588,33 @@ var store = new VaultStore(root);
     RollbackGuard.Accept(settings, restored);
     Check("accepting it settles the mark", !RollbackGuard.LooksRolledBack(settings, restored, out _));
 
-    // Marks for files that no longer exist are dropped.
-    settings.VaultCounters["a-folder-that-was-deleted"] = 99;
-    Check("stale marks are forgotten", RollbackGuard.Forget(settings, new[] { restored.Id }));
-    Check("the live one is kept", settings.VaultCounters.ContainsKey(restored.Id));
-    Check("and the dead one is gone",
-        !settings.VaultCounters.ContainsKey("a-folder-that-was-deleted"));
+    // A deleted file's mark is dropped, driven by the delete itself. Pruning
+    // against whatever is on disk instead would be a trap: the listing skips
+    // unreadable files and returns nothing when the directory is missing, so an
+    // unplugged drive would throw away every mark — and a discarded mark reads
+    // as a first sighting, which never warns.
+    var deletedId = restored.Id;
+    string? announced = null;
+    void NoteDelete(string id) => announced = id;
 
-    store.DeleteFolder(path);
+    VaultFileIo.Deleted += NoteDelete;
+    try
+    {
+        store.DeleteFolder(path);
+    }
+    finally
+    {
+        VaultFileIo.Deleted -= NoteDelete;
+    }
+
+    Check("deleting a folder announces which file it was", announced == deletedId,
+        $"{announced} vs {deletedId}");
+    Check("and its mark can then be forgotten",
+        RollbackGuard.Forget(settings, deletedId));
+    Check("so nothing is left behind for it",
+        !settings.VaultCounters.ContainsKey(deletedId));
+    Check("forgetting an id that was never there is harmless",
+        !RollbackGuard.Forget(settings, "never-existed"));
 }
 
 // ---- 7. Repeated saves stay consistent and leave no temp files ----
