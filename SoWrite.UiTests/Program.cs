@@ -2796,6 +2796,97 @@ if (entry is not null)
         && finalBody == bodyBefore);
 }
 
+// ---- A damaged file says so, in words that fit the dialog ----
+//
+// The crypto suite proves damage is distinguished from a wrong password. This
+// is about the sentence reaching the user intact: the error line had no
+// TextWrapping, which never showed while the only error was "Incorrect
+// password." and clipped the moment a longer one existed.
+{
+    var dmgStore = new VaultStore(vm.Paths.DataDirectory);
+    var dmgPath = dmgStore.CreateFolder("Damaged probe");
+
+    var dmgFile = dmgStore.ReadFile(dmgPath);
+    var dmgPayload = dmgStore.OpenUnprotected(dmgFile);
+    using (var dmgKey = SecretKey.Create("probe-pass", new KdfParams { MemoryKib = 8192, Iterations = 1, Parallelism = 1 }))
+    {
+        dmgStore.ApplyPayload(dmgFile, dmgPayload, dmgKey);
+        dmgStore.Save(dmgPath, dmgFile);
+    }
+
+    // A nonce of the wrong length: what a truncated or hand-edited file looks
+    // like, and what used to reach AesGcm as an unhandled ArgumentException.
+    var dmgRaw = File.ReadAllText(dmgPath);
+    var dmgGoodNonce = dmgStore.ReadFile(dmgPath).Protection!.Nonce;
+    File.WriteAllText(dmgPath, dmgRaw.Replace(dmgGoodNonce, Convert.ToBase64String(new byte[5])));
+
+    var dmgEntry = dmgStore.ListFolders().First(f => f.Title == "Damaged probe");
+    var dmgTask = FolderViewModel.OpenAsync(dmgStore, vm, dmgEntry);
+    Pump();
+
+    Check("a damaged folder still prompts for its password", vm.Dialog is UnlockViewModel);
+
+    if (vm.Dialog is UnlockViewModel dmgDialog)
+    {
+        dmgDialog.Password = "probe-pass";
+        var attempt = dmgDialog.UnlockCommand.ExecuteAsync(null);
+        PumpUntilComplete(attempt, "the unlock attempt finished");
+        Pump();
+
+        Check("the damage is reported rather than thrown",
+            dmgDialog.Error is not null && dmgDialog.Error.Contains("damaged"), dmgDialog.Error);
+        Check("and it says no password will help",
+            dmgDialog.Error!.Contains("No password will open it"), dmgDialog.Error);
+
+        // Not cleared, unlike a wrong password: there is nothing to try again.
+        Check("the typed password is left alone", dmgDialog.Password == "probe-pass",
+            dmgDialog.Password);
+
+        // The sentence has to fit. Measured against the dialog card rather than
+        // the label's own bounds, which is where it ran off.
+        var errorBlock = main.GetVisualDescendants().OfType<TextBlock>()
+            .FirstOrDefault(t => t.Classes.Contains("error") && t.IsVisible
+                                 && (t.Text ?? "").Contains("damaged"));
+        Check("the message is on screen", errorBlock is not null);
+
+        if (errorBlock is not null)
+        {
+            var card = errorBlock.GetVisualAncestors().OfType<Border>()
+                .FirstOrDefault(b => b.Classes.Contains("dialog"));
+            Check("the dialog card is found", card is not null);
+
+            if (card is not null)
+            {
+                var right = errorBlock.TranslatePoint(
+                    new Point(errorBlock.Bounds.Width, 0), card)?.X ?? -1;
+                // Guards the block being positioned outside the card. It does
+                // NOT catch the clipping this test exists for: an unwrapped
+                // TextBlock is arranged at the width available and simply cuts
+                // the text off, so its bounds stay obediently inside while the
+                // sentence does not. The height check below is the one that
+                // bites — verified by removing the wrap and watching only that
+                // one fail.
+                Check("the damage message stays inside the dialog",
+                    right <= card.Bounds.Width,
+                    $"ends at {right:0} of {card.Bounds.Width:0}");
+            }
+
+            // A message this long cannot fit on one line at this width, so one
+            // line means it was clipped. Two or more means it wrapped.
+            Check("and wraps onto more than one line",
+                errorBlock.Bounds.Height > errorBlock.FontSize * 1.6,
+                $"{errorBlock.Bounds.Height:0.0} tall at {errorBlock.FontSize:0} font");
+        }
+
+        Capture(main, "unlock-damaged");
+        dmgDialog.Cancel();
+    }
+
+    Pump();
+    Settle(dmgTask, "the damaged open finished");
+    dmgStore.DeleteFolder(dmgPath);
+}
+
 // ---- Opening a file that has gone backwards asks first ----
 //
 // The shell side of rollback detection: the guard itself is covered in the

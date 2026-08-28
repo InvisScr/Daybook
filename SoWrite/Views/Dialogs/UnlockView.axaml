@@ -22,8 +22,12 @@
             <TextBlock Classes="muted" IsVisible="{Binding HasHint}"
                        TextWrapping="Wrap" Text="{Binding Hint, StringFormat='Hint: {0}'}" />
 
+            <!-- Wraps, like the prompt and the hint above it. It went without
+                 for as long as the only error was "Incorrect password.", which
+                 fits the dialog's 400px on one line; the message explaining
+                 that a file is damaged does not, and ran off the edge. -->
             <TextBlock Classes="error" IsVisible="{Binding Error, Converter={x:Static ObjectConverters.IsNotNull}}"
-                       Text="{Binding Error}" />
+                       TextWrapping="Wrap" Text="{Binding Error}" />
 
             <TextBlock Classes="muted" IsVisible="{Binding IsBusy}" Text="Deriving key…" />
         </StackPanel>
