@@ -7,13 +7,36 @@
              x:Class="Daybook.Views.AlarmsView"
              x:DataType="vm:AlarmsViewModel">
 
+    <UserControl.Styles>
+        <!-- The time, which is what you actually came to read. -->
+        <Style Selector="TextBlock.alarmTime">
+            <Setter Property="FontSize" Value="26" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource AppText}" />
+        </Style>
+        <!-- A card whose alarm is switched off recedes without disappearing. -->
+        <Style Selector="Border.alarmCard.off TextBlock.alarmTime">
+            <Setter Property="Foreground" Value="{DynamicResource AppTextMuted}" />
+        </Style>
+    </UserControl.Styles>
+
     <Grid RowDefinitions="Auto,*,Auto" Background="{DynamicResource AppBackground}">
 
         <StackPanel Grid.Row="0" Margin="40,36,40,20" Spacing="18">
             <TextBlock Text="Alarms" Classes="h1" VerticalAlignment="Center" />
+
+            <StackPanel Orientation="Horizontal" Spacing="10">
+                <Button Content="New alarm" Classes="primary" Name="NewAlarm"
+                        Command="{Binding NewAlarmCommand}" />
+                <Button Content="Settings" Classes="flat" Command="{Binding OpenSettingsCommand}" />
+            </StackPanel>
         </StackPanel>
 
-        <ScrollViewer Grid.Row="1" Padding="40,0,40,20">
+        <!-- Horizontal scrolling off: with it on the ScrollViewer offers its
+             content unbounded width, so every TextWrapping="Wrap" below stops
+             wrapping and the explanatory text runs off the right edge instead. -->
+        <ScrollViewer Grid.Row="1" Padding="40,0,40,20"
+                      HorizontalScrollBarVisibility="Disabled">
             <StackPanel Spacing="10">
 
                 <!-- The alarms file could not be read. Shown rather than
@@ -25,12 +48,158 @@
                                Foreground="{DynamicResource AppDanger}" />
                 </Border>
 
+                <!-- What went unheard while the app was closed. At the top,
+                     because it is the one thing on this screen that is news. -->
+                <Border Classes="card" IsVisible="{Binding HasMissed}" Padding="20"
+                        Name="AlarmsMissed"
+                        BorderBrush="{DynamicResource AppAccent}" BorderThickness="1">
+                    <DockPanel LastChildFill="True">
+                        <Button DockPanel.Dock="Right" Content="Dismiss all" Classes="flat"
+                                Name="DismissAllMissed"
+                                Command="{Binding DismissAllMissedCommand}"
+                                Margin="12,0,0,0" VerticalAlignment="Center" />
+                        <TextBlock Name="MissedText" Text="{Binding MissedText}"
+                                   VerticalAlignment="Center" TextWrapping="Wrap" />
+                    </DockPanel>
+                </Border>
+
                 <Border Classes="card" IsVisible="{Binding !HasAlarms}" Padding="26"
                         Name="AlarmsEmptyState">
                     <StackPanel Spacing="8">
                         <TextBlock Text="No alarms yet" Classes="h2" />
                         <TextBlock Classes="muted" TextWrapping="Wrap"
                                    Text="An alarm goes off at a time and date you pick, and can play a sound, show a desktop notification, or both." />
+                    </StackPanel>
+                </Border>
+
+                <ItemsControl ItemsSource="{Binding Alarms}" Name="AlarmList">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Spacing="10" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="vm:AlarmCardViewModel">
+                            <Border Classes="card alarmCard" Classes.off="{Binding !IsEnabled}"
+                                    Padding="20">
+                                <StackPanel Spacing="14">
+
+                                    <!-- Collapsed: the whole answer at a glance,
+                                         and the switch, without opening it. -->
+                                    <Grid ColumnDefinitions="Auto,*,Auto,Auto">
+                                        <StackPanel Grid.Column="0" Spacing="2" Width="130">
+                                            <TextBlock Classes="alarmTime" Text="{Binding TimeText}" />
+                                            <TextBlock Classes="muted" Text="{Binding DayText}" />
+                                        </StackPanel>
+
+                                        <StackPanel Grid.Column="1" Spacing="2"
+                                                    VerticalAlignment="Center" Margin="8,0">
+                                            <TextBlock Text="{Binding Label}" FontWeight="SemiBold"
+                                                       TextWrapping="Wrap" />
+                                            <TextBlock Classes="muted" Text="{Binding StateText}"
+                                                       TextWrapping="Wrap" />
+                                        </StackPanel>
+
+                                        <ToggleSwitch Grid.Column="2" IsChecked="{Binding IsEnabled}"
+                                                      VerticalAlignment="Center"
+                                                      OnContent="" OffContent=""
+                                                      ToolTip.Tip="Turn this alarm on or off" />
+
+                                        <Button Grid.Column="3" Classes="flat"
+                                                Command="{Binding ToggleCommand}"
+                                                Content="Edit" Margin="10,0,0,0"
+                                                VerticalAlignment="Center" />
+                                    </Grid>
+
+                                    <!-- Expanded in place. Deliberately not a
+                                         dialog: an alarm is five fields, and
+                                         the actions belong on the thing they
+                                         act on rather than a toolbar above. -->
+                                    <StackPanel Spacing="14" IsVisible="{Binding IsExpanded}">
+                                        <Separator />
+
+                                        <StackPanel Spacing="6">
+                                            <TextBlock Classes="muted" Text="Name" />
+                                            <TextBox Text="{Binding Label}" PlaceholderText="Alarm"
+                                                     Width="420" HorizontalAlignment="Left" />
+                                        </StackPanel>
+
+                                        <StackPanel Orientation="Horizontal" Spacing="12">
+                                            <StackPanel Spacing="6">
+                                                <TextBlock Classes="muted" Text="Time" />
+                                                <TimePicker SelectedTime="{Binding Time}"
+                                                            ClockIdentifier="12HourClock" />
+                                            </StackPanel>
+                                            <StackPanel Spacing="6">
+                                                <TextBlock Classes="muted" Text="Date" />
+                                                <DatePicker SelectedDate="{Binding Date}" />
+                                            </StackPanel>
+                                        </StackPanel>
+
+                                        <StackPanel Spacing="6">
+                                            <TextBlock Classes="muted" Text="When it goes off" />
+                                            <StackPanel Orientation="Horizontal" Spacing="18">
+                                                <CheckBox Content="Play a sound" IsChecked="{Binding PlaySound}" />
+                                                <CheckBox Content="Desktop notification" IsChecked="{Binding Notify}" />
+                                                <CheckBox Content="Banner in Daybook" IsChecked="{Binding Banner}" />
+                                            </StackPanel>
+                                        </StackPanel>
+
+                                        <StackPanel Spacing="6" IsVisible="{Binding PlaySound}">
+                                            <TextBlock Classes="muted" Text="Sound" />
+                                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                                <TextBlock Text="{Binding SoundText}"
+                                                           VerticalAlignment="Center"
+                                                           MaxWidth="280" TextTrimming="CharacterEllipsis" />
+                                                <Button Content="Choose…" Classes="flat"
+                                                        Command="{Binding ChooseSoundCommand}" />
+                                                <Button Content="Default" Classes="flat"
+                                                        Command="{Binding ClearSoundCommand}" />
+                                                <Button Content="▶ Preview" Classes="flat"
+                                                        Command="{Binding PreviewSoundCommand}" />
+                                                <Button Content="Stop" Classes="flat"
+                                                        Command="{Binding StopPreviewCommand}" />
+                                            </StackPanel>
+                                            <TextBlock Text="{Binding SoundProblem}"
+                                                       Foreground="{DynamicResource AppDanger}"
+                                                       TextWrapping="Wrap"
+                                                       IsVisible="{Binding SoundProblem, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                                        </StackPanel>
+
+                                        <StackPanel Orientation="Horizontal" Spacing="10">
+                                            <Button Content="Dismiss" Classes="flat"
+                                                    IsVisible="{Binding IsMissed}"
+                                                    Command="{Binding $parent[ItemsControl].((vm:AlarmsViewModel)DataContext).DismissMissedCommand}"
+                                                    CommandParameter="{Binding}" />
+                                            <Button Content="Delete" Classes="destructive"
+                                                    Command="{Binding $parent[ItemsControl].((vm:AlarmsViewModel)DataContext).DeleteCommand}"
+                                                    CommandParameter="{Binding}" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <!-- The rule that decides whether a late alarm still makes a
+                     noise. Here rather than in the settings dialog because it
+                     is a rule about alarms and belongs beside them. -->
+                <Border Classes="card" Padding="20" Margin="0,10,0,0">
+                    <StackPanel Spacing="8">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <TextBlock Text="Ring late alarms within" VerticalAlignment="Center" />
+                            <NumericUpDown Value="{Binding WakeGraceMinutes}" Name="WakeGrace"
+                                           Minimum="0" Maximum="1440" Increment="5"
+                                           FormatString="0" Width="120" />
+                            <TextBlock Text="minutes of waking" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <!-- Capped rather than left to fill the window: this is
+                             a paragraph, and a line that runs the width of a
+                             maximised window is hard to read back to. -->
+                        <TextBlock Classes="muted" TextWrapping="Wrap" Name="WakeGraceHelp"
+                                   MaxWidth="720" HorizontalAlignment="Left"
+                                   Text="If Daybook was closed or the machine was asleep when an alarm was due, it still goes off when you come back — as long as it is no more overdue than this. Anything older is listed here in silence instead. Set this to 0 to never ring a late alarm." />
                     </StackPanel>
                 </Border>
 

@@ -92,6 +92,13 @@ public static class SoundService
         return preferred.FirstOrDefault(available.Contains);
     }
 
+    /// <summary>
+    /// Which installed player would handle this file, or null if none can.
+    /// Lets the UI say so when the file is chosen, while there is still time to
+    /// pick another, rather than at the moment the alarm was meant to sound.
+    /// </summary>
+    public static string? ChoosePlayerFor(string file) => ChoosePlayer(file, AvailablePlayers);
+
     /// <summary>The sound an alarm with no file of its own should make, or null if there is none.</summary>
     public static string? DefaultSound => DefaultCandidates.FirstOrDefault(File.Exists);
 

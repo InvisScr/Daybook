@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -40,6 +42,59 @@ public static class FileDialogService
 
         // A path, not a stream: the background is re-read from disk on every
         // launch, so there has to be something durable to re-read.
+        return files.Count > 0 ? files[0].TryGetLocalPath() : null;
+    }
+
+    /// <summary>
+    /// Asks for an alarm sound and returns its path, or null if the user
+    /// cancelled or there is no window.
+    ///
+    /// Referenced by path rather than copied, for the same reason a background
+    /// image is: nothing that is not Daybook's own belongs in the store, and
+    /// the file has to be re-read at the moment the alarm goes off anyway.
+    ///
+    /// Opens in the system sound theme when it is there, since that is where
+    /// the usable short sounds are and few people keep a folder of their own.
+    /// </summary>
+    public static async Task<string?> PickSoundAsync()
+    {
+        var window = (Application.Current?.ApplicationLifetime
+            as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
+        if (window is null) return null;
+
+        IStorageFolder? start = null;
+        foreach (var candidate in new[] { "/usr/share/sounds/freedesktop/stereo", "/usr/share/sounds" })
+        {
+            if (!Directory.Exists(candidate)) continue;
+
+            try { start = await window.StorageProvider.TryGetFolderFromPathAsync(candidate); }
+            catch (Exception) { start = null; }
+
+            if (start is not null) break;
+        }
+
+        var files = await window.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Choose an alarm sound",
+            AllowMultiple = false,
+            SuggestedStartLocation = start,
+            FileTypeFilter = new List<FilePickerFileType>
+            {
+                // The formats SoundService has a player for. Anything else can
+                // still be picked through "All files", and is reported as
+                // unplayable when it is chosen rather than at seven in the
+                // morning.
+                new("Audio")
+                {
+                    Patterns = new[]
+                    {
+                        "*.wav", "*.ogg", "*.oga", "*.opus", "*.flac", "*.mp3", "*.m4a", "*.aac",
+                    },
+                },
+                new("All files") { Patterns = new[] { "*" } },
+            },
+        });
+
         return files.Count > 0 ? files[0].TryGetLocalPath() : null;
     }
 

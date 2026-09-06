@@ -5242,6 +5242,131 @@ if (entry is not null)
 
     Capture(alarmWindow, "alarms-empty");
 
+    // ---- Creating and editing one, through the real controls ----
+    var alarmsFile = Path.Combine(alarmVm.Paths.DataDirectory, "alarms.json");
+
+    alarmsScreen!.NewAlarmCommand.Execute(null);
+    Pump();
+
+    Check("a new alarm appears in the list", alarmsScreen.Alarms.Count == 1);
+    Check("and the list no longer reads as empty", alarmsScreen.HasAlarms);
+    Check("the alarms file now exists", File.Exists(alarmsFile), alarmsFile);
+
+    var card = alarmsScreen.Alarms[0];
+    Check("it opens for editing straight away", card.IsExpanded);
+    Check("a new alarm is not already spent", !card.Alarm.IsSpent);
+    Check("and is scheduled ahead, not for a moment already past",
+        card.Alarm.Schedule.At > DateTimeOffset.Now, $"{card.Alarm.Schedule.At}");
+
+    // Typed into the real TextBox in the visual tree, not just set on the VM.
+    var labelBox = alarmWindow.GetVisualDescendants().OfType<TextBox>()
+        .FirstOrDefault(t => t.GetVisualAncestors().OfType<Border>()
+            .Any(b => b.Classes.Contains("alarmCard")));
+    Check("the expanded card has a name box", labelBox is not null);
+
+    if (labelBox is not null)
+    {
+        labelBox.Text = "Take pills";
+        Pump();
+    }
+
+    Check("the label reaches the model", card.Alarm.Label == "Take pills", card.Alarm.Label);
+
+    // The edit has to reach the disk, not merely the view model. An alarm that
+    // was set and lost to a crash is the failure this cannot absorb.
+    Check("and the disk, immediately",
+        new AlarmStore(alarmVm.Paths.DataDirectory).Current.Alarms[0].Label == "Take pills");
+
+    // Moving the time re-arms: an alarm given a new time is a live alarm again.
+    card.Alarm.Outcome = AlarmOutcome.Missed;
+    card.Alarm.FiredAt = card.Alarm.Schedule.At;
+    card.Time = new TimeSpan(6, 45, 0);
+    Pump();
+
+    Check("changing the time re-arms a spent alarm", !card.Alarm.IsSpent);
+    Check("and the new time is what got stored",
+        card.Alarm.Schedule.At?.ToLocalTime().TimeOfDay == new TimeSpan(6, 45, 0),
+        $"{card.Alarm.Schedule.At}");
+    Check("the re-arm reached the disk too",
+        new AlarmStore(alarmVm.Paths.DataDirectory).Current.Alarms[0].Outcome is null);
+
+    // Delivery toggles are per-alarm and independent.
+    card.Notify = false;
+    Pump();
+    Check("turning off one channel leaves the others alone",
+        card.Alarm.Delivery is { Notify: false, PlaySound: true, Banner: true });
+    Check("and that reached the disk",
+        !new AlarmStore(alarmVm.Paths.DataDirectory).Current.Alarms[0].Delivery.Notify);
+
+    // Switching an alarm off must not clear the outcome, but switching it back
+    // on must — that is a request for it to go off again.
+    card.IsEnabled = false;
+    Pump();
+    Check("switching off does not delete the alarm", alarmsScreen.Alarms.Count == 1);
+    Check("and is remembered",
+        !new AlarmStore(alarmVm.Paths.DataDirectory).Current.Alarms[0].IsEnabled);
+    card.IsEnabled = true;
+    Pump();
+
+    // The wake grace lives on this screen and is clamped by the settings service.
+    alarmsScreen.WakeGraceMinutes = 25;
+    Pump();
+    Check("the wake grace saves from the alarms screen",
+        new SettingsService(alarmPaths.SettingsFile).Current.AlarmWakeGraceMinutes == 25);
+
+    alarmsScreen.WakeGraceMinutes = 99999;
+    Pump();
+    Check("an out-of-range wake grace is clamped, and the box says so",
+        alarmsScreen.WakeGraceMinutes == 24 * 60, $"{alarmsScreen.WakeGraceMinutes}");
+    alarmsScreen.WakeGraceMinutes = 10;
+    Pump();
+
+    // Nothing may run off the right-hand edge. The explanatory paragraph did
+    // exactly that: a ScrollViewer offering unbounded width means TextWrapping
+    // has nothing to wrap against, and the sentence simply left the window.
+    foreach (var name in new[] { "WakeGraceHelp", "MissedText" })
+    {
+        var text = alarmWindow.GetVisualDescendants().OfType<TextBlock>()
+            .FirstOrDefault(t => t.Name == name);
+
+        if (text is null || !text.IsVisible) continue;
+
+        var corner = text.TranslatePoint(new Point(text.Bounds.Width, 0), alarmWindow);
+        Check($"“{name}” stays inside the window",
+            corner is { } p && p.X <= alarmWindow.Bounds.Width,
+            $"right edge {corner?.X:0} of {alarmWindow.Bounds.Width:0}");
+    }
+
+    Capture(alarmWindow, "alarms-list");
+
+    // ---- Deleting, through the real confirmation ----
+    var deleteTask = alarmsScreen.DeleteCommand.ExecuteAsync(card);
+    Pump();
+    Check("deleting asks first", alarmVm.Dialog is ConfirmViewModel);
+
+    if (alarmVm.Dialog is ConfirmViewModel deleteConfirm)
+    {
+        // Backing out must leave it alone.
+        deleteConfirm.Cancel();
+        PumpUntilComplete(deleteTask, "the delete is cancelled");
+    }
+
+    Check("cancelling keeps the alarm", alarmsScreen.Alarms.Count == 1);
+    Check("and keeps it on disk",
+        new AlarmStore(alarmVm.Paths.DataDirectory).Current.Alarms.Count == 1);
+
+    var deleteAgain = alarmsScreen.DeleteCommand.ExecuteAsync(alarmsScreen.Alarms[0]);
+    Pump();
+    if (alarmVm.Dialog is ConfirmViewModel reallyDelete)
+    {
+        reallyDelete.ConfirmCommand.Execute(null);
+        PumpUntilComplete(deleteAgain, "the delete goes through");
+    }
+
+    Check("confirming removes it", alarmsScreen.Alarms.Count == 0 && !alarmsScreen.HasAlarms);
+    Check("and it is gone from the file",
+        new AlarmStore(alarmVm.Paths.DataDirectory).Current.Alarms.Count == 0);
+
     // Switching away and back must land on the same screen rather than
     // rebuilding it, the way the other two modes keep their place.
     railNotes2!.Command!.Execute(null);

@@ -447,7 +447,15 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     }
 
     /// <summary>Shows the alarms screen. The alarms side has one screen and no list-then-open step.</summary>
-    private void ShowAlarmsList() => ShowInAlarms(new AlarmsViewModel(Alarms));
+    private void ShowAlarmsList() => ShowInAlarms(new AlarmsViewModel(
+        Alarms,
+        this,
+        () => _settings.Current.AlarmWakeGraceMinutes,
+        minutes =>
+        {
+            _settings.Current.AlarmWakeGraceMinutes = minutes;
+            _settings.Save();
+        }));
 
     /// <summary>
     /// What a ringing alarm says, or null when none is. Lives on the shell
