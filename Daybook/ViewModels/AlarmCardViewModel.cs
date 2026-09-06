@@ -9,12 +9,14 @@ using Daybook.Services;
 namespace Daybook.ViewModels;
 
 /// <summary>
-/// One alarm on the alarms screen, edited where it sits.
+/// One alarm in the alarms listing, and — while it is the open one — the editor
+/// for it.
 ///
-/// Deliberately not a dialog. An alarm is five fields, and a screen that made
-/// you open one to change the time would be hiding the only thing you came for.
-/// So the card carries the editors, every change writes through immediately,
-/// and its actions live on it rather than on a toolbar somewhere above.
+/// The listing row is the collapsed form: the time, the name, a one-line summary
+/// and the on/off switch, the same shape a tracker or a document gets. Opening
+/// one reveals its fields underneath it rather than in a dialog, because an
+/// alarm is five fields and a modal asking for a time it is already displaying
+/// is pure ceremony. Every change writes through immediately.
 ///
 /// A view model over the stored <see cref="Alarm"/> rather than binding the
 /// model directly, because the pickers want a date and a time separately while
@@ -30,7 +32,14 @@ public partial class AlarmCardViewModel : ObservableObject
 
     public Alarm Alarm { get; }
 
+    /// <summary>
+    /// True for the one alarm the listing currently has open. Set by
+    /// <see cref="AlarmsViewModel"/>, which keeps it to a single card — the
+    /// screen shows the fields of the alarm you clicked and no other.
+    /// </summary>
     [ObservableProperty] private bool _isExpanded;
+
+    /// <summary>The name as it stands. Changed by committing a rename, not by typing.</summary>
     [ObservableProperty] private string _label;
     [ObservableProperty] private bool _isEnabled;
     // Nullable to match DatePicker.SelectedDate and TimePicker.SelectedTime,
@@ -50,6 +59,7 @@ public partial class AlarmCardViewModel : ObservableObject
         _changed = changed;
 
         _label = alarm.Label;
+        _labelDraft = alarm.Label;
         _isEnabled = alarm.IsEnabled;
         _playSound = alarm.Delivery.PlaySound;
         _notify = alarm.Delivery.Notify;
@@ -126,6 +136,28 @@ public partial class AlarmCardViewModel : ObservableObject
         return days == 1 ? "In 1 day" : $"In {days} days";
     }
 
+    /// <summary>
+    /// The one line the listing row carries beside the name: when it goes off,
+    /// and where it stands. Kept to one string so a row stays one line — a
+    /// recurrence rule will read here too once alarms can repeat.
+    ///
+    /// A pending alarm a day or more out is already described by its day, and
+    /// "Tomorrow · In 1 day" says the same thing twice, so the countdown is
+    /// dropped there and kept where it is the more precise of the two.
+    /// </summary>
+    public string SummaryText
+    {
+        get
+        {
+            if (Alarm.Schedule.At is not { } at) return StateText;
+
+            var pending = IsEnabled && Alarm.Outcome is null && Alarm.Schedule.IsSupported;
+            if (pending && at - DateTimeOffset.Now >= TimeSpan.FromDays(1)) return DayText;
+
+            return $"{DayText} · {StateText}";
+        }
+    }
+
     /// <summary>True for an alarm whose time passed unheard, and which has not been dismissed.</summary>
     public bool IsMissed => Alarm.Outcome == AlarmOutcome.Missed && !Alarm.Acknowledged;
 
@@ -145,6 +177,7 @@ public partial class AlarmCardViewModel : ObservableObject
         OnPropertyChanged(nameof(TimeText));
         OnPropertyChanged(nameof(DayText));
         OnPropertyChanged(nameof(StateText));
+        OnPropertyChanged(nameof(SummaryText));
         OnPropertyChanged(nameof(SoundText));
         OnPropertyChanged(nameof(IsMissed));
         OnPropertyChanged(nameof(IsUnsupported));
@@ -152,14 +185,52 @@ public partial class AlarmCardViewModel : ObservableObject
 
     // ---- Edits, each written straight through ----------------------------
 
+    // ---- Renaming, in place ----------------------------------------------
+    //
+    // The same arrangement as a note document's title: the name is a heading
+    // that happens to be a text box, so renaming is clicking it and typing.
+    // What is typed goes to a draft rather than straight through, so Escape can
+    // abandon it and a rename reaches the disk once rather than per keystroke.
+    //
+    // There is no "armed" flag to match FolderViewModel's. That exists because
+    // one header field serves every document in turn and can be left focused
+    // across a switch; here each card owns its own field and outlives nothing,
+    // so comparing the draft against the name is the whole of the state.
+
+    /// <summary>What the heading field is showing: the name, or the edit in progress.</summary>
+    [ObservableProperty] private string _labelDraft;
+
+    /// <summary>
+    /// Applies the typed name. An empty or unchanged one winds the field back
+    /// rather than being an error — the field is the heading, and leaving it
+    /// holding a blank would show a name nothing on disk matches.
+    /// </summary>
+    [RelayCommand]
+    private void CommitRename()
+    {
+        var name = LabelDraft.Trim();
+
+        if (name.Length == 0 || name == Label)
+        {
+            LabelDraft = Label;
+            return;
+        }
+
+        Label = name;
+    }
+
+    [RelayCommand]
+    private void CancelRename() => LabelDraft = Label;
+
     partial void OnLabelChanged(string value)
     {
         if (_loading) return;
 
-        // Blank is not a name. Left as typed while the box is being edited —
-        // only what reaches the file is defaulted, so backspacing to empty does
-        // not fight the user by refilling the box under the caret.
-        Alarm.Label = string.IsNullOrWhiteSpace(value) ? Alarm.DefaultLabel : value;
+        Alarm.Label = value;
+
+        // The heading and the listing row have to agree, whichever of them the
+        // change came from.
+        LabelDraft = value;
         Commit();
     }
 
@@ -226,9 +297,9 @@ public partial class AlarmCardViewModel : ObservableObject
     }
 
     // ---- Actions, which live on the card ---------------------------------
-
-    [RelayCommand]
-    private void Toggle() => IsExpanded = !IsExpanded;
+    //
+    // Opening a card is not among them: which alarm is open is a property of
+    // the listing, since opening one has to close the others.
 
     [RelayCommand]
     private async Task ChooseSound()

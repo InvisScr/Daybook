@@ -302,6 +302,35 @@ alarm would be found again on every tick and ring forever. Editing its time
 re-arms it — an alarm given a new time is a live alarm again, and leaving the
 old outcome on it would mean the new time silently never arrives.
 
+### The screen
+
+Alarms are **listed, not tiled**: one row each, the same shape a tracker or a
+document gets, carrying the time, the name, a one-line summary and the on/off
+switch. The switch is on the row rather than inside the alarm because turning
+one off is the commonest thing anyone does to an alarm, and it should not
+require opening it.
+
+Clicking a row opens that alarm's fields **underneath it, and closes whichever
+was open**. Exclusivity is owned by `AlarmsViewModel.SelectedAlarm` rather than
+by a flag each card sets for itself, because "which one is open" is a fact about
+the list; a card that could open itself could not know to close its neighbours.
+`Refresh` rebuilds every card, so the open one is remembered by id across it —
+an alarm elsewhere in the list going off must not close the one being edited.
+
+The summary drops its countdown when the day already says the same thing:
+"Tomorrow · In 1 day" is one fact twice. The countdown stays where it is the
+more precise of the two ("Tomorrow · In 22 h 11 min"). Recurrence will read on
+this line as well, once alarms can repeat.
+
+The name is renamed **by clicking the heading and typing**, as a document's is —
+there is no "Name" box restating what the row above already shows. What is typed
+goes to a draft applied on Enter or on leaving the field, so Escape abandons it
+and a rename reaches the disk once rather than per keystroke. Unlike
+`FolderViewModel`'s version there is no armed/unarmed flag: that exists because
+one header field serves every document in turn and can keep focus across a
+switch, whereas each card here owns its own field and closing the card takes the
+field with it.
+
 ### The three channels
 
 Each alarm picks its own, because they fail differently: a sound is useless in a

@@ -82,8 +82,15 @@ ways and suit different moments. The sound is any file you point at, previewed
 from the card so you find out it is the wrong one now rather than at seven in
 the morning.
 
-Alarms are edited where they sit. There is no dialog and no open-it-first step:
-a card expands in place, and every change is written to disk as you make it.
+Alarms are listed the way trackers and documents are — one row each, carrying
+the time, the name, a summary of when it next goes off, and the switch that
+arms it, so an alarm can be turned off without opening anything. Clicking a row
+opens that alarm's fields underneath it, and closes whichever was open before:
+what is on screen belongs to one alarm at a time.
+
+They are still edited where they sit, though. There is no dialog and nothing to
+accept — every change is written to disk as you make it, and the name is
+renamed by clicking the heading and typing, exactly as a document's is.
 
 The alarms run from launch in **whatever mode the window is in**, so one set
 here goes off while you are writing a note. That is why the banner sits in the

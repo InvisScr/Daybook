@@ -5273,28 +5273,97 @@ if (entry is not null)
 
     var card = alarmsScreen.Alarms[0];
     Check("it opens for editing straight away", card.IsExpanded);
+    Check("and the screen agrees which alarm that is",
+        ReferenceEquals(alarmsScreen.SelectedAlarm, card));
     Check("a new alarm is not already spent", !card.Alarm.IsSpent);
     Check("and is scheduled ahead, not for a moment already past",
         card.Alarm.Schedule.At > DateTimeOffset.Now, $"{card.Alarm.Schedule.At}");
 
-    // Typed into the real TextBox in the visual tree, not just set on the VM.
-    var labelBox = alarmWindow.GetVisualDescendants().OfType<TextBox>()
-        .FirstOrDefault(t => t.GetVisualAncestors().OfType<Border>()
-            .Any(b => b.Classes.Contains("alarmCard")));
-    Check("the expanded card has a name box", labelBox is not null);
+    // ---- The listing row: what an alarm shows without being opened ----
+    Button? RowFor(AlarmCardViewModel c) => alarmWindow.GetVisualDescendants().OfType<Button>()
+        .FirstOrDefault(b => b.Name == "AlarmRow" && ReferenceEquals(b.DataContext, c));
 
-    if (labelBox is not null)
+    Check("every alarm gets a listing row", RowFor(card) is not null);
+
+    // The row has to carry the summary itself. Asserting only on the view model
+    // would pass just as well with the TextBlock deleted from the template.
+    var rowTexts = alarmWindow.GetVisualDescendants().OfType<TextBlock>()
+        .Where(t => ReferenceEquals(t.DataContext, card))
+        .Select(t => t.Text ?? "")
+        .ToList();
+
+    Check("the row shows the time", rowTexts.Contains(card.TimeText), card.TimeText);
+    Check("and the name", rowTexts.Contains(card.Label), card.Label);
+    Check("and a summary of when it goes off",
+        rowTexts.Contains(card.SummaryText) && card.SummaryText.Contains("Tomorrow"),
+        card.SummaryText);
+
+    var rowSwitch = alarmWindow.GetVisualDescendants().OfType<ToggleSwitch>()
+        .FirstOrDefault(t => ReferenceEquals(t.DataContext, card));
+    Check("and the switch that arms it, without opening anything",
+        rowSwitch is { IsChecked: true });
+
+    // ---- Renaming, through the heading field the row's name becomes ----
+    // Effective visibility, not mere presence: a closed alarm's fields stay in
+    // the visual tree with IsVisible false, so counting the controls alone
+    // would report every alarm on the screen as open.
+    IEnumerable<TextBox> Titles() => alarmWindow.GetVisualDescendants().OfType<TextBox>()
+        .Where(t => t.Classes.Contains("alarm-title") && t.IsEffectivelyVisible);
+
+    TextBox? Title() => Titles().FirstOrDefault();
+
+    var titleBox = Title();
+    Check("the open alarm's name is a heading you can type in", titleBox is not null);
+    Check("and it belongs to the alarm that is open",
+        ReferenceEquals(titleBox?.DataContext, card));
+
+    void PressIn(TextBox box, Key key) =>
+        box.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = key });
+
+    if (titleBox is not null)
     {
-        labelBox.Text = "Take pills";
+        titleBox.Text = "Take pills";
+        Pump();
+
+        // Typing goes to a draft. A rename reaches the file once, on Enter or
+        // on leaving the field, rather than once per keystroke.
+        Check("typing alone does not rename the alarm",
+            card.Alarm.Label != "Take pills", card.Alarm.Label);
+
+        PressIn(titleBox, Key.Enter);
         Pump();
     }
 
     Check("the label reaches the model", card.Alarm.Label == "Take pills", card.Alarm.Label);
+    Check("and the listing row follows it", card.Label == "Take pills", card.Label);
 
     // The edit has to reach the disk, not merely the view model. An alarm that
     // was set and lost to a crash is the failure this cannot absorb.
     Check("and the disk, immediately",
         new AlarmStore(alarmVm.Paths.DataDirectory).Current.Alarms[0].Label == "Take pills");
+
+    if (titleBox is not null)
+    {
+        titleBox.Text = "Abandoned";
+        Pump();
+        PressIn(titleBox, Key.Escape);
+        Pump();
+
+        Check("Escape abandons a rename", card.Alarm.Label == "Take pills", card.Alarm.Label);
+        Check("and puts the real name back in the field, which is the heading",
+            titleBox.Text == "Take pills", titleBox.Text);
+
+        // A blank is not a name, and the field is the heading — leaving it
+        // holding one would show a name nothing on disk matches.
+        titleBox.Text = "   ";
+        Pump();
+        PressIn(titleBox, Key.Enter);
+        Pump();
+
+        Check("a blank name is refused", card.Alarm.Label == "Take pills", card.Alarm.Label);
+        Check("and the heading winds back rather than staying empty",
+            titleBox.Text == "Take pills", titleBox.Text);
+    }
 
     // Moving the time re-arms: an alarm given a new time is a live alarm again.
     card.Alarm.Outcome = AlarmOutcome.Missed;
@@ -5356,7 +5425,7 @@ if (entry is not null)
             $"right edge {corner?.X:0} of {alarmWindow.Bounds.Width:0}");
     }
 
-    Capture(alarmWindow, "alarms-list");
+    Capture(alarmWindow, "alarms-one-open");
 
     // ---- Deleting, through the real confirmation ----
     var deleteTask = alarmsScreen.DeleteCommand.ExecuteAsync(card);
@@ -5385,6 +5454,71 @@ if (entry is not null)
     Check("confirming removes it", alarmsScreen.Alarms.Count == 0 && !alarmsScreen.HasAlarms);
     Check("and it is gone from the file",
         new AlarmStore(alarmVm.Paths.DataDirectory).Current.Alarms.Count == 0);
+
+    // ---- Two alarms: the fields on screen belong to exactly one of them ----
+    //
+    // Built fresh rather than reusing the card above, because creating an alarm
+    // rebuilds the list and every card reference taken before it is stale.
+    alarmsScreen.NewAlarmCommand.Execute(null);
+    Pump();
+    alarmsScreen.SelectedAlarm!.Label = "Morning";
+    alarmsScreen.SelectedAlarm!.Time = new TimeSpan(6, 0, 0);
+    Pump();
+
+    alarmsScreen.NewAlarmCommand.Execute(null);
+    Pump();
+    alarmsScreen.SelectedAlarm!.Label = "Evening";
+    alarmsScreen.SelectedAlarm!.Time = new TimeSpan(21, 0, 0);
+    Pump();
+
+    Check("both alarms are listed", alarmsScreen.Alarms.Count == 2);
+
+    var morning = alarmsScreen.Alarms.First(c => c.Label == "Morning");
+    var evening = alarmsScreen.Alarms.First(c => c.Label == "Evening");
+
+    Check("the one just created is the open one",
+        evening.IsExpanded && !morning.IsExpanded);
+
+    var morningRow = RowFor(morning);
+    Check("the other one is a listing row waiting to be clicked", morningRow is not null);
+
+    // Driven through the button's own command and parameter, so a template that
+    // stopped wiring them up fails here rather than passing on the view model.
+    morningRow!.Command!.Execute(morningRow.CommandParameter);
+    Pump();
+
+    Check("clicking a row opens that alarm", morning.IsExpanded);
+    Check("and closes the one that was open", !evening.IsExpanded);
+    Check("the screen never holds two open at once",
+        alarmsScreen.Alarms.Count(c => c.IsExpanded) == 1);
+
+    // The real point of the rule, checked on the tree rather than the models:
+    // one alarm open means one set of fields rendered.
+    Check("so exactly one alarm's fields are on screen", Titles().Count() == 1);
+    Check("and they are the clicked alarm's",
+        ReferenceEquals(Title()?.DataContext, morning));
+
+    // The open row is marked out, or a long listing gives no clue which alarm
+    // the fields below belong to. Compared against a closed row rather than
+    // against a named colour: what matters is that the two differ.
+    Border? CardFor(AlarmCardViewModel c) => alarmWindow.GetVisualDescendants().OfType<Border>()
+        .FirstOrDefault(b => b.Classes.Contains("alarmCard") && ReferenceEquals(b.DataContext, c));
+
+    Check("the open row is drawn differently from a closed one",
+        CardFor(morning) is { } openRow && CardFor(evening) is { } closedRow
+            && !Equals(openRow.BorderBrush, closedRow.BorderBrush),
+        $"{CardFor(morning)?.BorderBrush} vs {CardFor(evening)?.BorderBrush}");
+
+    Capture(alarmWindow, "alarms-list");
+
+    morningRow.Command!.Execute(morningRow.CommandParameter);
+    Pump();
+
+    Check("clicking the open one again closes it",
+        !morning.IsExpanded && alarmsScreen.SelectedAlarm is null);
+    Check("leaving the listing and nothing else", !Titles().Any());
+
+    Capture(alarmWindow, "alarms-listing-closed");
 
     // Switching away and back must land on the same screen rather than
     // rebuilding it, the way the other two modes keep their place.

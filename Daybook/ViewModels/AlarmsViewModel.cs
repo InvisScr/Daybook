@@ -11,13 +11,17 @@ using Daybook.ViewModels.Dialogs;
 namespace Daybook.ViewModels;
 
 /// <summary>
-/// The alarms side's screen: everything you have set, in one list.
+/// The alarms side's screen: everything you have set, listed.
 ///
-/// Unlike notes and trackers there is no list-then-open pair here. An alarm is
-/// a handful of fields, not a document — a screen that made you open one to see
-/// when it goes off would be hiding the only thing you came to look at. So each
-/// alarm is a card that expands in place, and every edit reaches the file as it
-/// is made.
+/// The listing is the same shape trackers and documents get — one row per
+/// alarm, carrying its name, its time and a summary, plus the switch that turns
+/// it off, since whether an alarm is armed is worth seeing and changing without
+/// opening anything. Clicking a row opens that alarm's fields underneath it,
+/// and only that one: the screen answers "which alarm am I looking at" the same
+/// way the rest of the app does.
+///
+/// Opening is not a dialog, though. Every edit reaches the file as it is made,
+/// so there is nothing to accept and nothing to lose to a crash.
 /// </summary>
 public partial class AlarmsViewModel : ViewModelBase
 {
@@ -29,6 +33,27 @@ public partial class AlarmsViewModel : ViewModelBase
     [ObservableProperty] private string? _statusMessage;
 
     public ObservableCollection<AlarmCardViewModel> Alarms { get; } = new();
+
+    /// <summary>
+    /// The alarm whose fields are open, or null when the screen is just the
+    /// listing. Held here rather than as a flag on each card because opening one
+    /// closes the rest, and something has to own that.
+    /// </summary>
+    [ObservableProperty] private AlarmCardViewModel? _selectedAlarm;
+
+    partial void OnSelectedAlarmChanged(AlarmCardViewModel? oldValue, AlarmCardViewModel? newValue)
+    {
+        if (oldValue is not null) oldValue.IsExpanded = false;
+        if (newValue is not null) newValue.IsExpanded = true;
+    }
+
+    /// <summary>
+    /// Opens a row, or closes it if it was already the open one — clicking the
+    /// alarm you are looking at is the obvious way to stop looking at it.
+    /// </summary>
+    [RelayCommand]
+    private void Open(AlarmCardViewModel? card) =>
+        SelectedAlarm = ReferenceEquals(SelectedAlarm, card) ? null : card;
 
     public AlarmsViewModel(
         AlarmService alarms,
@@ -90,18 +115,21 @@ public partial class AlarmsViewModel : ViewModelBase
 
     public void Refresh()
     {
-        // The expanded card is the one being edited. Rebuilding the list under
-        // it would collapse it mid-edit, which is what happens when an alarm
-        // goes off in another part of the list while you are typing.
-        var expanded = Alarms.Where(c => c.IsExpanded).Select(c => c.Alarm.Id).ToHashSet();
+        // The open card is the one being edited. Rebuilding the list under it
+        // would close it mid-edit, which is what happens when an alarm goes off
+        // elsewhere in the list while you are typing. Remembered by id rather
+        // than by the card, since every card here is about to be replaced.
+        var openId = SelectedAlarm?.Alarm.Id;
 
+        // Cleared first so the outgoing card is not left marked as open — the
+        // cards survive in whatever else is holding one until they are dropped.
+        SelectedAlarm = null;
         Alarms.Clear();
 
         foreach (var alarm in _alarms.Data.Alarms.OrderBy(a => a.Schedule.At ?? DateTimeOffset.MaxValue))
-            Alarms.Add(new AlarmCardViewModel(alarm, OnCardChanged)
-            {
-                IsExpanded = expanded.Contains(alarm.Id),
-            });
+            Alarms.Add(new AlarmCardViewModel(alarm, OnCardChanged));
+
+        SelectedAlarm = Alarms.FirstOrDefault(c => c.Alarm.Id == openId);
 
         RefreshCounts();
     }
@@ -157,8 +185,7 @@ public partial class AlarmsViewModel : ViewModelBase
 
         // Opened for editing straight away: a new alarm exists to be given a
         // time, and every one of them would otherwise need a second click.
-        var card = Alarms.FirstOrDefault(c => ReferenceEquals(c.Alarm, alarm));
-        if (card is not null) card.IsExpanded = true;
+        SelectedAlarm = Alarms.FirstOrDefault(c => ReferenceEquals(c.Alarm, alarm));
     }
 
     [RelayCommand]
