@@ -3366,6 +3366,100 @@ if (!OperatingSystem.IsWindows())
         AlarmScheduler.Evaluate(dst, beforeShift.AddHours(2), wake).Count == 0);
 }
 
+// ---- Alarms: the service, across a simulated close and relaunch ----
+{
+    var svcDir = Path.Combine(root, "alarm-service");
+    Directory.CreateDirectory(svcDir);
+
+    var wakeGrace = TimeSpan.FromMinutes(10);
+    var due = When(2026, 9, 6, 7, 0);
+
+    // Counts what would actually have reached the user. Asserting on the
+    // classification alone would pass even if the service dropped a ringing
+    // alarm on the floor on its way out.
+    var delivered = new List<(string Label, bool Late)>();
+
+    AlarmService Open(DateTimeOffset now)
+    {
+        var svc = new AlarmService(new AlarmStore(svcDir), new CountingDelivery(delivered), () => wakeGrace);
+        svc.Clock = () => now;
+        return svc;
+    }
+
+    // Set the alarm, the evening before.
+    {
+        using var evening = Open(When(2026, 9, 5, 22, 0));
+        evening.Data.Alarms.Add(new Alarm { Label = "Wake", Schedule = new AlarmSchedule { At = due } });
+        Check("the alarm is saved when it is set", evening.Save());
+        evening.Tick(When(2026, 9, 5, 22, 0));
+        Check("nothing goes off the evening before", delivered.Count == 0);
+    }
+
+    // Same file, hours later, nothing having run in between: the relaunch. Two
+    // minutes overdue is inside the wake grace, so it should still make a noise
+    // and say which time it means.
+    {
+        using var morning = Open(due.AddMinutes(2));
+        morning.Start();
+
+        Check("a recently-due alarm rings on relaunch", delivered.Count == 1,
+            $"{delivered.Count} delivered");
+        Check("and says it is announcing a time that has passed",
+            delivered.Count == 1 && delivered[0].Late);
+        Check("it is recorded as late", morning.Data.Alarms[0].Outcome == AlarmOutcome.Late,
+            morning.Data.Alarms[0].Outcome);
+        Check("reporting the time it was meant to be, not when it was found",
+            morning.Data.Alarms[0].FiredAt == due, $"{morning.Data.Alarms[0].FiredAt}");
+    }
+
+    // And it stays spent across yet another launch.
+    {
+        delivered.Clear();
+        using var later = Open(due.AddHours(1));
+        later.Start();
+        Check("it does not ring again on the next launch", delivered.Count == 0);
+    }
+
+    // The silent case, on its own file: hours overdue with nothing running.
+    {
+        var missedDir = Path.Combine(root, "alarm-service-missed");
+        Directory.CreateDirectory(missedDir);
+        var missedDelivery = new List<(string, bool)>();
+
+        var seeded = new AlarmStore(missedDir);
+        seeded.Current.Alarms.Add(new Alarm { Label = "Long gone", Schedule = new AlarmSchedule { At = due } });
+        seeded.Current.LastSeen = due.AddHours(-6);
+        seeded.Save();
+
+        using var svc = new AlarmService(
+            new AlarmStore(missedDir), new CountingDelivery(missedDelivery), () => wakeGrace);
+        svc.Clock = () => due.AddHours(3);
+        svc.Start();
+
+        Check("an alarm missed by hours makes no sound at all", missedDelivery.Count == 0);
+        Check("but it is recorded as missed so the screen can list it",
+            svc.Data.Alarms[0].Outcome == AlarmOutcome.Missed, svc.Data.Alarms[0].Outcome);
+        Check("and it reports the time it was due", svc.Data.Alarms[0].FiredAt == due);
+    }
+
+    // The heartbeat has to reach the disk, or every gap looks like a sleep.
+    {
+        var beatDir = Path.Combine(root, "alarm-service-heartbeat");
+        Directory.CreateDirectory(beatDir);
+
+        using (var svc = new AlarmService(
+                   new AlarmStore(beatDir), new CountingDelivery(new List<(string, bool)>()), () => wakeGrace))
+        {
+            svc.Clock = () => due;
+            svc.Flush();
+        }
+
+        Check("the heartbeat is written on the way out",
+            new AlarmStore(beatDir).Current.LastSeen == due,
+            $"{new AlarmStore(beatDir).Current.LastSeen}");
+    }
+}
+
 Directory.Delete(root, true);
 Console.WriteLine(failures == 0 ? "\nALL PASSED" : $"\n{failures} FAILURE(S)");
 return failures == 0 ? 0 : 1;
@@ -3377,3 +3471,9 @@ static DateTimeOffset When(int year, int month, int day, int hour, int minute) =
 // point rather than the statistic.
 static bool Near(double? actual, double expected) =>
     actual is { } value && Math.Abs(value - expected) < 1e-9;
+
+/// <summary>Records what would have reached the user, so silence can be asserted.</summary>
+sealed class CountingDelivery(List<(string Label, bool Late)> log) : IAlarmDelivery
+{
+    public void Deliver(Alarm alarm, bool late) => log.Add((alarm.Label, late));
+}
