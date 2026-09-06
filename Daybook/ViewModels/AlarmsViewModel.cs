@@ -11,17 +11,15 @@ using Daybook.ViewModels.Dialogs;
 namespace Daybook.ViewModels;
 
 /// <summary>
-/// The alarms side's screen: everything you have set, listed.
+/// The alarms side's launch screen: every alarm listed, the way the startup
+/// screen lists folders and the tracker list lists trackers.
 ///
-/// The listing is the same shape trackers and documents get — one row per
-/// alarm, carrying its name, its time and a summary, plus the switch that turns
-/// it off, since whether an alarm is armed is worth seeing and changing without
-/// opening anything. Clicking a row opens that alarm's fields underneath it,
-/// and only that one: the screen answers "which alarm am I looking at" the same
-/// way the rest of the app does.
-///
-/// Opening is not a dialog, though. Every edit reaches the file as it is made,
-/// so there is nothing to accept and nothing to lose to a crash.
+/// One row each — the name, the time, a summary of when it next goes off, and
+/// the switch that arms it. The switch is on the row rather than inside the
+/// alarm because turning one off is the commonest thing anyone does to an
+/// alarm, and it should not require opening it. Everything else about an alarm
+/// lives on <see cref="AlarmViewModel"/>, reached by clicking the row: a list
+/// of named things, opened by clicking one, is how the whole application works.
 /// </summary>
 public partial class AlarmsViewModel : ViewModelBase
 {
@@ -34,26 +32,14 @@ public partial class AlarmsViewModel : ViewModelBase
 
     public ObservableCollection<AlarmCardViewModel> Alarms { get; } = new();
 
-    /// <summary>
-    /// The alarm whose fields are open, or null when the screen is just the
-    /// listing. Held here rather than as a flag on each card because opening one
-    /// closes the rest, and something has to own that.
-    /// </summary>
-    [ObservableProperty] private AlarmCardViewModel? _selectedAlarm;
+    /// <summary>Raised when a row is clicked, with the alarm to open.</summary>
+    public event Action<Alarm>? AlarmOpened;
 
-    partial void OnSelectedAlarmChanged(AlarmCardViewModel? oldValue, AlarmCardViewModel? newValue)
-    {
-        if (oldValue is not null) oldValue.IsExpanded = false;
-        if (newValue is not null) newValue.IsExpanded = true;
-    }
-
-    /// <summary>
-    /// Opens a row, or closes it if it was already the open one — clicking the
-    /// alarm you are looking at is the obvious way to stop looking at it.
-    /// </summary>
     [RelayCommand]
-    private void Open(AlarmCardViewModel? card) =>
-        SelectedAlarm = ReferenceEquals(SelectedAlarm, card) ? null : card;
+    private void Open(AlarmCardViewModel? card)
+    {
+        if (card is not null) AlarmOpened?.Invoke(card.Alarm);
+    }
 
     public AlarmsViewModel(
         AlarmService alarms,
@@ -115,21 +101,10 @@ public partial class AlarmsViewModel : ViewModelBase
 
     public void Refresh()
     {
-        // The open card is the one being edited. Rebuilding the list under it
-        // would close it mid-edit, which is what happens when an alarm goes off
-        // elsewhere in the list while you are typing. Remembered by id rather
-        // than by the card, since every card here is about to be replaced.
-        var openId = SelectedAlarm?.Alarm.Id;
-
-        // Cleared first so the outgoing card is not left marked as open — the
-        // cards survive in whatever else is holding one until they are dropped.
-        SelectedAlarm = null;
         Alarms.Clear();
 
         foreach (var alarm in _alarms.Data.Alarms.OrderBy(a => a.Schedule.At ?? DateTimeOffset.MaxValue))
             Alarms.Add(new AlarmCardViewModel(alarm, OnCardChanged));
-
-        SelectedAlarm = Alarms.FirstOrDefault(c => c.Alarm.Id == openId);
 
         RefreshCounts();
     }
@@ -144,9 +119,9 @@ public partial class AlarmsViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// An edit on a card. Saves, and refreshes the counts — but deliberately
-    /// does not re-sort: a list that reordered itself while you were changing a
-    /// time would move the card out from under the pointer mid-edit.
+    /// The switch on a row was used. Saves, and refreshes the counts — but
+    /// deliberately does not re-sort: a list that reordered itself under the
+    /// pointer would move the next row you meant to click.
     /// </summary>
     private void OnCardChanged()
     {
@@ -183,38 +158,9 @@ public partial class AlarmsViewModel : ViewModelBase
 
         Refresh();
 
-        // Opened for editing straight away: a new alarm exists to be given a
-        // time, and every one of them would otherwise need a second click.
-        SelectedAlarm = Alarms.FirstOrDefault(c => ReferenceEquals(c.Alarm, alarm));
-    }
-
-    [RelayCommand]
-    private async Task Delete(AlarmCardViewModel? card)
-    {
-        if (card is null) return;
-
-        var confirmed = await _host.ShowDialogAsync(new ConfirmViewModel(
-            "Delete alarm",
-            $"Delete the alarm “{card.Alarm.Label}”?",
-            "Delete", isDestructive: true));
-
-        if (confirmed is not true) return;
-
-        _alarms.Data.Alarms.Remove(card.Alarm);
-        OnCardChanged();
-        Refresh();
-        StatusMessage = $"Deleted “{card.Alarm.Label}”.";
-    }
-
-    /// <summary>Clears one alarm from the missed list without deleting it.</summary>
-    [RelayCommand]
-    private void DismissMissed(AlarmCardViewModel? card)
-    {
-        if (card is null) return;
-
-        card.Alarm.Acknowledged = true;
-        OnCardChanged();
-        Refresh();
+        // Opened straight away: a new alarm exists to be given a time and a
+        // name, and every one of them would otherwise need a second click.
+        AlarmOpened?.Invoke(alarm);
     }
 
     [RelayCommand]

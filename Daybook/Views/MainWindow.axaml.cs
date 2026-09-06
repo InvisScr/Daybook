@@ -50,6 +50,10 @@ public partial class MainWindow : Window
         {
             tracker.CloseCommand.Execute(null);
         }
+        else if (vm.ShowingAlarm is { } alarm)
+        {
+            alarm.CloseCommand.Execute(null);
+        }
         else
         {
             // Already at the startup screen: there is nowhere further back.

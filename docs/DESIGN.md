@@ -302,34 +302,49 @@ alarm would be found again on every tick and ring forever. Editing its time
 re-arms it — an alarm given a new time is a live alarm again, and leaving the
 old outcome on it would mean the new time silently never arrives.
 
-### The screen
+### The screens
 
-Alarms are **listed, not tiled**: one row each, the same shape a tracker or a
-document gets, carrying the time, the name, a one-line summary and the on/off
-switch. The switch is on the row rather than inside the alarm because turning
-one off is the commonest thing anyone does to an alarm, and it should not
-require opening it.
+The alarms side is a **list and an open thing**, like the other two: an
+`AlarmsViewModel` listing every alarm and an `AlarmViewModel` for the one you
+clicked. That is the shape of the whole application — a list of named things,
+opened by clicking one — and an alarm that unfolded inside its own list would
+have been the only screen in Daybook that did not work that way.
 
-Clicking a row opens that alarm's fields **underneath it, and closes whichever
-was open**. Exclusivity is owned by `AlarmsViewModel.SelectedAlarm` rather than
-by a flag each card sets for itself, because "which one is open" is a fact about
-the list; a card that could open itself could not know to close its neighbours.
-`Refresh` rebuilds every card, so the open one is remembered by id across it —
-an alarm elsewhere in the list going off must not close the one being edited.
+The list gives each alarm one row: the time, the name, a one-line summary, and
+the on/off switch. The switch is on the row and **outside the button that
+opens it**, because turning an alarm off is the commonest thing anyone does to
+one and it should neither require opening it nor open it by accident.
 
-The summary drops its countdown when the day already says the same thing:
-"Tomorrow · In 1 day" is one fact twice. The countdown stays where it is the
-more precise of the two ("Tomorrow · In 22 h 11 min"). Recurrence will read on
-this line as well, once alarms can repeat.
+The open alarm's toolbar is the open tracker's, deliberately: `← Alarms`, then
+the accent rule and an `ALARM` label over the name, with the summary, the switch
+and Settings on the right. Delete lives here rather than on the list, where you
+can see what you are deleting. The mouse's back button steps out of it, the same
+step the header button makes.
 
-The name is renamed **by clicking the heading and typing**, as a document's is —
-there is no "Name" box restating what the row above already shows. What is typed
+Two things follow from list-and-open that are easy to get wrong:
+
+- **The list is built once and kept**, unlike the tracker list which is rebuilt
+  per navigation. It subscribes to `AlarmService.Changed` so it follows an alarm
+  going off, and a fresh instance per Back would leave the old one subscribed —
+  a handler and a dead view model added every time you pressed Back.
+- **Returning refreshes it.** An alarm can come back renamed, rescheduled,
+  re-armed or deleted, and the deletion is the one the row cannot survive.
+
+`AlarmSummary` is a static formatter shared by both. The row you clicked and the
+header you land on describe the same alarm and must not word it two different
+ways; two copies of that logic would drift, and the drift would be visible.
+It drops its countdown when the day already says the same thing — "Tomorrow ·
+In 1 day" is one fact twice — and keeps it where it is the more precise of the
+two ("Tomorrow · In 22 h 11 min"). Recurrence will read on this line as well,
+once alarms can repeat.
+
+The name is renamed **by clicking the header and typing**, as a document's is —
+there is no "Name" box restating what the toolbar already shows. What is typed
 goes to a draft applied on Enter or on leaving the field, so Escape abandons it
 and a rename reaches the disk once rather than per keystroke. Unlike
 `FolderViewModel`'s version there is no armed/unarmed flag: that exists because
 one header field serves every document in turn and can keep focus across a
-switch, whereas each card here owns its own field and closing the card takes the
-field with it.
+switch, whereas this screen is one alarm and is discarded when you leave it.
 
 ### The three channels
 

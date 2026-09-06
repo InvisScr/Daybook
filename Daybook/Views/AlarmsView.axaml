@@ -25,39 +25,6 @@
         <Style Selector="Border.alarmCard.off TextBlock.alarmName">
             <Setter Property="Foreground" Value="{DynamicResource AppTextMuted}" />
         </Style>
-        <!-- The open one is marked, so it is clear which alarm the fields below
-             belong to when the listing is long enough to scroll. -->
-        <Style Selector="Border.alarmCard.open">
-            <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}" />
-        </Style>
-
-        <!-- The open alarm's name, which is also the field that renames it: the
-             same arrangement as a document title, down to the border staying
-             1px in every state so hovering cannot shift the text by a pixel. -->
-        <Style Selector="TextBox.alarm-title">
-            <Setter Property="FontSize" Value="18" />
-            <Setter Property="FontWeight" Value="Bold" />
-            <Setter Property="Foreground" Value="{DynamicResource AppText}" />
-            <Setter Property="Padding" Value="6,2" />
-            <Setter Property="Cursor" Value="Ibeam" />
-        </Style>
-        <!-- At rest it is a heading: no surface, no border, no field at all. -->
-        <Style Selector="TextBox.alarm-title /template/ Border">
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderBrush" Value="Transparent" />
-            <Setter Property="BorderThickness" Value="1" />
-        </Style>
-        <!-- Hovering is the only hint that a heading is editable, next to the
-             I-beam cursor, so it is subtle but has to be visible. -->
-        <Style Selector="TextBox.alarm-title:pointerover /template/ Border">
-            <Setter Property="Background" Value="{DynamicResource AppSurfaceHover}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource AppBorder}" />
-        </Style>
-        <!-- Focused it really is a field, so it stops pretending otherwise. -->
-        <Style Selector="TextBox.alarm-title:focus /template/ Border">
-            <Setter Property="Background" Value="{DynamicResource AppSurfaceRaised}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}" />
-        </Style>
     </UserControl.Styles>
 
     <Grid RowDefinitions="Auto,*,Auto" Background="{DynamicResource AppBackground}">
@@ -115,141 +82,49 @@
                 <ItemsControl ItemsSource="{Binding Alarms}" Name="AlarmList">
                     <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>
-                            <StackPanel Spacing="10" />
+                            <StackPanel Spacing="8" />
                         </ItemsPanelTemplate>
                     </ItemsControl.ItemsPanel>
                     <ItemsControl.ItemTemplate>
                         <DataTemplate DataType="vm:AlarmCardViewModel">
+                            <!-- The same row as a tracker's, down to the right
+                                 margin on the open button: the hover fill covers
+                                 the button exactly, so without it the highlight
+                                 ends hard against the summary. -->
                             <Border Classes="card alarmCard" Classes.off="{Binding !IsEnabled}"
-                                    Classes.open="{Binding IsExpanded}" Padding="0">
-                                <StackPanel>
-
-                                    <!-- The listing row: name and time, the
-                                         summary, and the switch. The same shape
-                                         a tracker gets, down to the right margin
-                                         on the button — the hover fill covers the
-                                         button exactly, so without it the
-                                         highlight ends hard against the summary. -->
-                                    <Grid ColumnDefinitions="*,Auto,Auto">
-                                        <Button Grid.Column="0" Classes="flat"
-                                                Name="AlarmRow"
-                                                HorizontalAlignment="Stretch"
-                                                HorizontalContentAlignment="Left"
-                                                Padding="18,13"
-                                                Margin="0,0,12,0"
-                                                ToolTip.Tip="Open this alarm"
-                                                Command="{Binding $parent[ItemsControl].((vm:AlarmsViewModel)DataContext).OpenCommand}"
-                                                CommandParameter="{Binding}">
-                                            <StackPanel Orientation="Horizontal" Spacing="14">
-                                                <TextBlock Classes="alarmTime" Text="{Binding TimeText}"
-                                                           Width="92" VerticalAlignment="Center" />
-                                                <TextBlock Text="{Binding Label}" FontSize="15"
-                                                           Classes="alarmName"
-                                                           VerticalAlignment="Center"
-                                                           TextTrimming="CharacterEllipsis" />
-                                            </StackPanel>
-                                        </Button>
-
-                                        <TextBlock Grid.Column="1" Text="{Binding SummaryText}"
-                                                   Classes="faint" VerticalAlignment="Center"
-                                                   Margin="0,0,12,0" MaxWidth="340"
-                                                   TextTrimming="CharacterEllipsis" />
-
-                                        <ToggleSwitch Grid.Column="2" IsChecked="{Binding IsEnabled}"
-                                                      VerticalAlignment="Center" Margin="0,0,14,0"
-                                                      OnContent="" OffContent=""
-                                                      ToolTip.Tip="Turn this alarm on or off" />
-                                    </Grid>
-
-                                    <!-- The open alarm's fields, under its own
-                                         row and under no other. Deliberately not
-                                         a dialog: an alarm is five fields, and
-                                         the actions belong on the thing they
-                                         act on rather than a toolbar above. -->
-                                    <StackPanel Spacing="14" IsVisible="{Binding IsExpanded}"
-                                                Margin="18,4,18,18">
-                                        <Separator />
-
-                                        <!-- The name is the heading, and the
-                                             heading is the field that renames
-                                             it: the same arrangement as a
-                                             document's title, so there is no
-                                             "Name" box restating what the row
-                                             above already says. -->
-                                        <Grid ColumnDefinitions="Auto,*" Margin="0,0,0,2">
-                                            <Border Grid.Column="0" Width="3" CornerRadius="2"
-                                                    MinHeight="22" Margin="0,0,11,0"
-                                                    Background="{DynamicResource AppAccent}" />
-                                            <StackPanel Grid.Column="1" Spacing="1">
-                                                <!-- Indented to line up with the
-                                                     field's text, which sits
-                                                     inside 6px of padding and a
-                                                     1px border. -->
-                                                <TextBlock Text="ALARM" Classes="faint"
-                                                           FontSize="10" FontWeight="SemiBold"
-                                                           LetterSpacing="1.4" Margin="7,0,0,0" />
-                                                <TextBox Classes="alarm-title" Name="AlarmTitle"
-                                                         ToolTip.Tip="Click to rename"
-                                                         PlaceholderText="Alarm"
-                                                         Text="{Binding LabelDraft, Mode=TwoWay}"
-                                                         KeyDown="OnAlarmTitleKeyDown"
-                                                         LostFocus="OnAlarmTitleLostFocus" />
-                                            </StackPanel>
-                                        </Grid>
-
-                                        <StackPanel Orientation="Horizontal" Spacing="12">
-                                            <StackPanel Spacing="6">
-                                                <TextBlock Classes="muted" Text="Time" />
-                                                <TimePicker SelectedTime="{Binding Time}"
-                                                            ClockIdentifier="12HourClock" />
-                                            </StackPanel>
-                                            <StackPanel Spacing="6">
-                                                <TextBlock Classes="muted" Text="Date" />
-                                                <DatePicker SelectedDate="{Binding Date}" />
-                                            </StackPanel>
+                                    Padding="0">
+                                <Grid ColumnDefinitions="*,Auto,Auto">
+                                    <Button Grid.Column="0" Classes="flat"
+                                            Name="AlarmRow"
+                                            HorizontalAlignment="Stretch"
+                                            HorizontalContentAlignment="Left"
+                                            Padding="18,13"
+                                            Margin="0,0,12,0"
+                                            ToolTip.Tip="Open this alarm"
+                                            Command="{Binding $parent[ItemsControl].((vm:AlarmsViewModel)DataContext).OpenCommand}"
+                                            CommandParameter="{Binding}">
+                                        <StackPanel Orientation="Horizontal" Spacing="14">
+                                            <TextBlock Classes="alarmTime" Text="{Binding TimeText}"
+                                                       Width="92" VerticalAlignment="Center" />
+                                            <TextBlock Text="{Binding Label}" FontSize="15"
+                                                       Classes="alarmName"
+                                                       VerticalAlignment="Center"
+                                                       TextTrimming="CharacterEllipsis" />
                                         </StackPanel>
+                                    </Button>
 
-                                        <StackPanel Spacing="6">
-                                            <TextBlock Classes="muted" Text="When it goes off" />
-                                            <StackPanel Orientation="Horizontal" Spacing="18">
-                                                <CheckBox Content="Play a sound" IsChecked="{Binding PlaySound}" />
-                                                <CheckBox Content="Desktop notification" IsChecked="{Binding Notify}" />
-                                                <CheckBox Content="Banner in Daybook" IsChecked="{Binding Banner}" />
-                                            </StackPanel>
-                                        </StackPanel>
+                                    <TextBlock Grid.Column="1" Text="{Binding SummaryText}"
+                                               Classes="faint" VerticalAlignment="Center"
+                                               Margin="0,0,12,0" MaxWidth="340"
+                                               TextTrimming="CharacterEllipsis" />
 
-                                        <StackPanel Spacing="6" IsVisible="{Binding PlaySound}">
-                                            <TextBlock Classes="muted" Text="Sound" />
-                                            <StackPanel Orientation="Horizontal" Spacing="10">
-                                                <TextBlock Text="{Binding SoundText}"
-                                                           VerticalAlignment="Center"
-                                                           MaxWidth="280" TextTrimming="CharacterEllipsis" />
-                                                <Button Content="Choose…" Classes="flat"
-                                                        Command="{Binding ChooseSoundCommand}" />
-                                                <Button Content="Default" Classes="flat"
-                                                        Command="{Binding ClearSoundCommand}" />
-                                                <Button Content="▶ Preview" Classes="flat"
-                                                        Command="{Binding PreviewSoundCommand}" />
-                                                <Button Content="Stop" Classes="flat"
-                                                        Command="{Binding StopPreviewCommand}" />
-                                            </StackPanel>
-                                            <TextBlock Text="{Binding SoundProblem}"
-                                                       Foreground="{DynamicResource AppDanger}"
-                                                       TextWrapping="Wrap"
-                                                       IsVisible="{Binding SoundProblem, Converter={x:Static ObjectConverters.IsNotNull}}" />
-                                        </StackPanel>
-
-                                        <StackPanel Orientation="Horizontal" Spacing="10">
-                                            <Button Content="Dismiss" Classes="flat"
-                                                    IsVisible="{Binding IsMissed}"
-                                                    Command="{Binding $parent[ItemsControl].((vm:AlarmsViewModel)DataContext).DismissMissedCommand}"
-                                                    CommandParameter="{Binding}" />
-                                            <Button Content="Delete" Classes="destructive"
-                                                    Command="{Binding $parent[ItemsControl].((vm:AlarmsViewModel)DataContext).DeleteCommand}"
-                                                    CommandParameter="{Binding}" />
-                                        </StackPanel>
-                                    </StackPanel>
-                                </StackPanel>
+                                    <!-- Outside the button on purpose: flipping
+                                         the switch must not also open the alarm. -->
+                                    <ToggleSwitch Grid.Column="2" IsChecked="{Binding IsEnabled}"
+                                                  VerticalAlignment="Center" Margin="0,0,14,0"
+                                                  OnContent="" OffContent=""
+                                                  ToolTip.Tip="Turn this alarm on or off" />
+                                </Grid>
                             </Border>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>

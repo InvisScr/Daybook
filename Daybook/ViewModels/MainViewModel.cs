@@ -446,16 +446,60 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         }
     }
 
-    /// <summary>Shows the alarms screen. The alarms side has one screen and no list-then-open step.</summary>
-    private void ShowAlarmsList() => ShowInAlarms(new AlarmsViewModel(
-        Alarms,
-        this,
-        () => _settings.Current.AlarmWakeGraceMinutes,
-        minutes =>
+    /// <summary>
+    /// The alarm list, built once and kept.
+    ///
+    /// Not rebuilt on every return from an open alarm, unlike the tracker list:
+    /// this one subscribes to <see cref="AlarmService.Changed"/> so it follows an
+    /// alarm going off, and a fresh instance per navigation would leave the old
+    /// one subscribed — a handler and a dead view model added every time you
+    /// pressed Back.
+    /// </summary>
+    private AlarmsViewModel? _alarmsList;
+
+    /// <summary>Shows the alarm list, optionally with a message from wherever you came from.</summary>
+    private void ShowAlarmsList(string? status = null)
+    {
+        if (_alarmsList is null)
         {
-            _settings.Current.AlarmWakeGraceMinutes = minutes;
-            _settings.Save();
-        }));
+            _alarmsList = new AlarmsViewModel(
+                Alarms,
+                this,
+                () => _settings.Current.AlarmWakeGraceMinutes,
+                minutes =>
+                {
+                    _settings.Current.AlarmWakeGraceMinutes = minutes;
+                    _settings.Save();
+                });
+
+            _alarmsList.AlarmOpened += OnAlarmOpened;
+        }
+
+        // An alarm coming back from its own screen may have been renamed,
+        // rescheduled, re-armed or deleted there.
+        _alarmsList.Refresh();
+        _alarmsList.StatusMessage = status;
+
+        ShowInAlarms(_alarmsList);
+    }
+
+    private void OnAlarmOpened(Alarm alarm)
+    {
+        var screen = new AlarmViewModel(alarm, Alarms, this);
+
+        // Back to the list it came from, not to another mode: the mode switcher
+        // and the screen have to agree about where you are.
+        screen.CloseRequested += status => ShowAlarmsList(status);
+
+        ShowInAlarms(screen);
+    }
+
+    /// <summary>
+    /// The alarm the user is actually looking at, or null on the list and in
+    /// the other two modes. See <see cref="ShowingTracker"/> — this is what the
+    /// mouse's back button steps out of.
+    /// </summary>
+    public AlarmViewModel? ShowingAlarm => Current as AlarmViewModel;
 
     /// <summary>
     /// What a ringing alarm says, or null when none is. Lives on the shell
@@ -973,5 +1017,6 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     {
         OnPropertyChanged(nameof(ShowingFolder));
         OnPropertyChanged(nameof(ShowingTracker));
+        OnPropertyChanged(nameof(ShowingAlarm));
     }
 }
