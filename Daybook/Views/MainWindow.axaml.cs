@@ -13,6 +13,50 @@ public partial class MainWindow : Window
 
         // Tunnel so Escape closes a dialog even while a TextBox inside it has focus.
         AddHandler(KeyDownEvent, OnPreviewKeyDown, RoutingStrategies.Tunnel);
+
+        // Same reason: the mouse's back button belongs to the window, not to
+        // whichever control happens to be under the pointer. Tunnelling also
+        // means a click on the editor or a list does not swallow it first.
+        AddHandler(PointerPressedEvent, OnPreviewPointerPressed, RoutingStrategies.Tunnel);
+    }
+
+    /// <summary>
+    /// The mouse's back button does what the “← Folders” / “← Trackers” button
+    /// on the header does: one step back out of wherever the user is. A dialog
+    /// is the innermost step, so it goes first — the same order Escape uses.
+    /// </summary>
+    private void OnPreviewPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (e.GetCurrentPoint(this).Properties.PointerUpdateKind != PointerUpdateKind.XButton1Pressed)
+            return;
+
+        if (Vm is not { } vm) return;
+
+        if (vm.HasDialog)
+        {
+            vm.CancelDialog();
+        }
+        else if (vm.ShowingFolder is { } folder)
+        {
+            // Find and replace is a panel inside the folder, so it is the step
+            // before the folder itself; closing the folder out from under an
+            // active search would be a bigger jump than the user asked for.
+            if (folder.FindReplace.IsVisible)
+                folder.FindReplace.Hide();
+            else
+                folder.CloseFolderCommand.Execute(null);
+        }
+        else if (vm.ShowingTracker is { } tracker)
+        {
+            tracker.CloseCommand.Execute(null);
+        }
+        else
+        {
+            // Already at the startup screen: there is nowhere further back.
+            return;
+        }
+
+        e.Handled = true;
     }
 
     private MainViewModel? Vm => DataContext as MainViewModel;

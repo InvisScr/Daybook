@@ -2703,8 +2703,36 @@ int anchorToSurviveDisk;
     Check("test tabs cleaned up", folder.Tabs.Count == 2, $"{folder.Tabs.Count}");
 }
 
+// ---- The mouse's back button steps back out ----
+//
+// Driven through the real input stack, over the editor: the whole point is
+// that the button reaches the window even though a focused control is under
+// the pointer, so calling the handler directly would prove nothing.
+void MouseBack()
+{
+    var over = main.GetVisualDescendants().OfType<TextBox>()
+        .FirstOrDefault(t => t.IsVisible && t.Bounds.Width > 100)
+        ?? throw new Exception("no control to click over");
+    var origin = over.TranslatePoint(default, main) ?? default;
+    var at = origin + new Point(over.Bounds.Width / 2, over.Bounds.Height / 2);
+
+    main.MouseDown(at, MouseButton.XButton1);
+    main.MouseUp(at, MouseButton.XButton1);
+    Pump();
+}
+
+{
+    // Find and replace is the inner step: back closes the panel and leaves the
+    // folder open, rather than jumping the user all the way out of it.
+    folder.FindReplace.Show();
+    Pump();
+    MouseBack();
+    Check("back closes the find panel first", !folder.FindReplace.IsVisible);
+    Check("and the folder is still open", vm.Current is FolderViewModel);
+}
+
 // ---- Close folder: must save, lock and return to startup ----
-folder.CloseFolderCommand.Execute(null);
+MouseBack();
 Pump();
 Check("returned to startup after close", vm.Current is StartupViewModel);
 
