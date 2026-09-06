@@ -3191,6 +3191,181 @@ if (!OperatingSystem.IsWindows())
         string.Join(",", archive.Entries.Select(e => e.Name)));
 }
 
+// ---- Alarms: what is due, what is late, what was missed ----
+{
+    var wake = TimeSpan.FromMinutes(10);
+    var at = When(2026, 9, 6, 7, 0);
+
+    // A fresh alarm set for `at`, every time — these tests mutate it.
+    static Alarm Pending(DateTimeOffset when) =>
+        new() { Label = "Wake", Schedule = new AlarmSchedule { At = when } };
+
+    // The application running normally: heartbeat a tick ago.
+    AlarmDueness Running(DateTimeOffset now, TimeSpan? grace = null) =>
+        AlarmScheduler.Classify(Pending(at), now - TimeSpan.FromSeconds(30), now, grace ?? wake);
+
+    // Nothing running for hours: what a closed app or a suspended machine looks
+    // like from the outside. Both are the same three timestamps.
+    AlarmDueness Absent(DateTimeOffset now, TimeSpan? grace = null) =>
+        AlarmScheduler.Classify(Pending(at), at - TimeSpan.FromHours(6), now, grace ?? wake);
+
+    Check("a second early is not due", Running(at - TimeSpan.FromSeconds(1)) == AlarmDueness.NotDue);
+    Check("exactly on the second is due", Running(at) == AlarmDueness.Due);
+    Check("a second late, while running, is due", Running(at + TimeSpan.FromSeconds(1)) == AlarmDueness.Due);
+
+    // The heartbeat boundary: how stale it may be and still count as awake.
+    Check("a heartbeat just inside the grace still counts as running",
+        AlarmScheduler.Classify(Pending(at), at - AlarmScheduler.Grace + TimeSpan.FromSeconds(1),
+            at + TimeSpan.FromSeconds(1), wake) == AlarmDueness.Due);
+    Check("a heartbeat past the grace does not",
+        AlarmScheduler.Classify(Pending(at), at - AlarmScheduler.Grace - TimeSpan.FromSeconds(1),
+            at + TimeSpan.FromSeconds(1), wake) != AlarmDueness.Due);
+
+    // An alarm due before the heartbeat was written should already have been
+    // handled. Finding it now means a tick was missed, so it is a catch-up.
+    Check("an alarm older than the heartbeat is not treated as a live ring",
+        AlarmScheduler.Classify(Pending(at), at + TimeSpan.FromMinutes(1),
+            at + TimeSpan.FromMinutes(2), wake) != AlarmDueness.Due);
+
+    // The wake grace, on both sides. Fed from the value under test, not a
+    // literal 10, so changing the default cannot quietly invalidate this.
+    Check("just inside the wake grace rings late", Absent(at + wake - TimeSpan.FromSeconds(1)) == AlarmDueness.Late);
+    Check("exactly on the wake grace still rings late", Absent(at + wake) == AlarmDueness.Late);
+    Check("a second past it is missed", Absent(at + wake + TimeSpan.FromSeconds(1)) == AlarmDueness.Missed);
+    Check("hours past it is missed", Absent(at + TimeSpan.FromHours(3)) == AlarmDueness.Missed);
+
+    // Zero means never ring late — the setting has to actually hold.
+    Check("a zero wake grace never rings late",
+        Absent(at + TimeSpan.FromSeconds(1), TimeSpan.Zero) == AlarmDueness.Missed);
+    Check("and still rings normally when the app was running",
+        Running(at + TimeSpan.FromSeconds(1), TimeSpan.Zero) == AlarmDueness.Due);
+
+    // Things that must never fire, however overdue.
+    var off = Pending(at);
+    off.IsEnabled = false;
+    Check("a disabled alarm never fires, however overdue",
+        AlarmScheduler.Classify(off, at - TimeSpan.FromHours(6), at + TimeSpan.FromHours(6), wake)
+            == AlarmDueness.NotDue);
+
+    var spent = Pending(at);
+    spent.Outcome = AlarmOutcome.Rang;
+    Check("an alarm that already rang does not ring again",
+        AlarmScheduler.Classify(spent, at, at + TimeSpan.FromSeconds(1), wake) == AlarmDueness.NotDue);
+
+    var weekly = new Alarm { Schedule = new AlarmSchedule { Kind = "weekly" } };
+    Check("a schedule this build cannot read never fires",
+        AlarmScheduler.Classify(weekly, at, at + TimeSpan.FromHours(1), wake) == AlarmDueness.NotDue);
+
+    var noTime = new Alarm { Schedule = new AlarmSchedule { Kind = "once", At = null } };
+    Check("a once alarm with no time never fires",
+        AlarmScheduler.Classify(noTime, at, at + TimeSpan.FromHours(1), wake) == AlarmDueness.NotDue);
+}
+
+// ---- Alarms: an alarm is only ever handed out once ----
+{
+    // The regression that costs someone a 3am ring: Evaluate returning the same
+    // overdue alarm on every tick, or the caller forgetting to spend it.
+    var data = new AlarmData
+    {
+        LastSeen = When(2026, 9, 6, 6, 59),
+        Alarms = { new Alarm { Label = "Once only", Schedule = new AlarmSchedule { At = When(2026, 9, 6, 7, 0) } } },
+    };
+
+    var wake = TimeSpan.FromMinutes(10);
+    var first = AlarmScheduler.Evaluate(data, When(2026, 9, 6, 7, 0), wake);
+    Check("the alarm comes up once", first.Count == 1 && first[0].How == AlarmDueness.Due);
+
+    // What the service does with it.
+    first[0].Alarm.Outcome = AlarmOutcome.Rang;
+    first[0].Alarm.FiredAt = When(2026, 9, 6, 7, 0);
+    data.LastSeen = When(2026, 9, 6, 7, 0);
+
+    Check("and not again a tick later",
+        AlarmScheduler.Evaluate(data, When(2026, 9, 6, 7, 1), wake).Count == 0);
+    Check("nor an hour later",
+        AlarmScheduler.Evaluate(data, When(2026, 9, 6, 8, 0), wake).Count == 0);
+}
+
+// ---- Alarms: how long to sleep ----
+{
+    var now = When(2026, 9, 6, 7, 0);
+
+    Check("with no alarms it still wakes to keep the heartbeat going",
+        AlarmScheduler.UntilNext(new AlarmData(), now) == AlarmScheduler.MaxSleep);
+
+    var far = new AlarmData
+    {
+        Alarms = { new Alarm { Schedule = new AlarmSchedule { At = now.AddHours(6) } } },
+    };
+    Check("a distant alarm does not mean a six-hour sleep",
+        AlarmScheduler.UntilNext(far, now) == AlarmScheduler.MaxSleep);
+
+    var soon = new AlarmData
+    {
+        Alarms =
+        {
+            new Alarm { Schedule = new AlarmSchedule { At = now.AddHours(6) } },
+            new Alarm { Schedule = new AlarmSchedule { At = now.AddSeconds(12) } },
+        },
+    };
+    Check("it waits for the soonest one", AlarmScheduler.UntilNext(soon, now) == TimeSpan.FromSeconds(12));
+
+    var overdue = new AlarmData
+    {
+        Alarms = { new Alarm { Schedule = new AlarmSchedule { At = now.AddMinutes(-1) } } },
+    };
+    Check("something already overdue means no sleep at all",
+        AlarmScheduler.UntilNext(overdue, now) == TimeSpan.Zero);
+
+    var done = new AlarmData
+    {
+        Alarms = { new Alarm { Schedule = new AlarmSchedule { At = now.AddSeconds(5) }, Outcome = AlarmOutcome.Rang } },
+    };
+    Check("a spent alarm is not waited for", AlarmScheduler.UntilNext(done, now) == AlarmScheduler.MaxSleep);
+}
+
+// ---- Alarms: a first run has no heartbeat to compare against ----
+{
+    // Null LastSeen must not read as "the machine has been asleep since the
+    // epoch", which would silently miss the very first alarm anyone sets.
+    var fresh = new AlarmData
+    {
+        LastSeen = null,
+        Alarms = { new Alarm { Schedule = new AlarmSchedule { At = When(2026, 9, 6, 7, 0) } } },
+    };
+
+    var found = AlarmScheduler.Evaluate(fresh, When(2026, 9, 6, 7, 0), TimeSpan.FromMinutes(10));
+    Check("with no heartbeat yet, an alarm due now still rings",
+        found.Count == 1 && found[0].How == AlarmDueness.Due,
+        found.Count == 0 ? "nothing" : found[0].How.ToString());
+}
+
+// ---- Alarms: the clocks going forward ----
+{
+    // An alarm stored with an offset means a specific instant, and must fire at
+    // that instant exactly once whatever the local calendar does around it.
+    var beforeShift = new DateTimeOffset(2026, 3, 29, 0, 30, 0, TimeSpan.FromHours(0));
+    var dst = new AlarmData
+    {
+        LastSeen = beforeShift.AddSeconds(-30),
+        Alarms = { new Alarm { Schedule = new AlarmSchedule { At = beforeShift } } },
+    };
+
+    var wake = TimeSpan.FromMinutes(10);
+    var hit = AlarmScheduler.Evaluate(dst, beforeShift, wake);
+    Check("an alarm across a clock change fires", hit.Count == 1 && hit[0].How == AlarmDueness.Due);
+
+    hit[0].Alarm.Outcome = AlarmOutcome.Rang;
+    dst.LastSeen = beforeShift;
+
+    // The same instant written with a different offset is the same instant.
+    var sameMomentElsewhere = beforeShift.ToOffset(TimeSpan.FromHours(1));
+    Check("and the same instant in another offset is the same instant",
+        sameMomentElsewhere == beforeShift);
+    Check("and it does not fire a second time after the shift",
+        AlarmScheduler.Evaluate(dst, beforeShift.AddHours(2), wake).Count == 0);
+}
+
 Directory.Delete(root, true);
 Console.WriteLine(failures == 0 ? "\nALL PASSED" : $"\n{failures} FAILURE(S)");
 return failures == 0 ? 0 : 1;
