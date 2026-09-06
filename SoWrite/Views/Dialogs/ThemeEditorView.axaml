@@ -1,7 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:vm="using:SoWrite.ViewModels.Dialogs"
-             x:Class="SoWrite.Views.Dialogs.ThemeEditorView"
+             xmlns:vm="using:Daybook.ViewModels.Dialogs"
+             x:Class="Daybook.Views.Dialogs.ThemeEditorView"
              x:DataType="vm:ThemeEditorViewModel"
              Width="556">
 

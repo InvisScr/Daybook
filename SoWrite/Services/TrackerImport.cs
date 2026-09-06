@@ -2,9 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text.Json;
-using SoWrite.Models;
+using Daybook.Models;
 
-namespace SoWrite.Services;
+namespace Daybook.Services;
 
 /// <summary>What an import turned out to contain, for reporting back to the user.</summary>
 /// <param name="Items">Distinct tracked items found.</param>
@@ -173,7 +173,7 @@ public static class TrackerImport
         if (s.TryGetProperty("historicalDistributionCollapsed", out var h))
             ui.HistoricalCollapsed = h.ValueKind == JsonValueKind.True;
 
-        // The source's "theme" is deliberately not carried over: SoWrite's theme
+        // The source's "theme" is deliberately not carried over: Daybook's theme
         // is an application-wide preference, and a tracker file is not where it
         // gets to be overridden.
         return ui;

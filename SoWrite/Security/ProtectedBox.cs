@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 
-namespace SoWrite.Security;
+namespace Daybook.Security;
 
 /// <summary>
 /// Argon2id tuning parameters. Stored alongside the ciphertext so that files

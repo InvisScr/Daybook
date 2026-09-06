@@ -1,4 +1,4 @@
-namespace SoWrite.ViewModels;
+namespace Daybook.ViewModels;
 
 /// <summary>
 /// The slice of the editor control that find/replace needs. Implemented by the

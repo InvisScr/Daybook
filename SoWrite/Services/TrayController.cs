@@ -4,14 +4,14 @@ using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Platform;
 using Avalonia.Threading;
-using SoWrite.ViewModels;
+using Daybook.ViewModels;
 
-namespace SoWrite.Services;
+namespace Daybook.Services;
 
 /// <summary>
 /// The system tray icon, and the window behaviour that goes with it.
 ///
-/// SoWrite is meant to sit in the notification area rather than hold a slot in
+/// Daybook is meant to sit in the notification area rather than hold a slot in
 /// the task bar all day, so <em>minimising</em> the window sends it to the tray.
 /// Closing still closes: the close button means what it says, and quitting does
 /// not require finding a menu item on an icon.
@@ -60,7 +60,7 @@ public sealed class TrayController
             _icon = new TrayIcon
             {
                 Icon = LoadIcon(),
-                ToolTipText = "SoWrite",
+                ToolTipText = "Daybook",
                 IsVisible = true,
                 Menu = BuildMenu(),
             };
@@ -124,7 +124,7 @@ public sealed class TrayController
 
     private static WindowIcon LoadIcon()
     {
-        using var stream = AssetLoader.Open(new Uri("avares://SoWrite/Assets/sowrite-icon-128.png"));
+        using var stream = AssetLoader.Open(new Uri("avares://Daybook/Assets/daybook-icon-128.png"));
         return new WindowIcon(stream);
     }
 
@@ -155,7 +155,7 @@ public sealed class TrayController
         var window = new NativeMenuItem("Show window");
         window.Click += (_, _) => Dispatcher.UIThread.Post(Show);
 
-        var quit = new NativeMenuItem("Quit SoWrite");
+        var quit = new NativeMenuItem("Quit Daybook");
         quit.Click += (_, _) => Dispatcher.UIThread.Post(Quit);
 
         return new NativeMenu
@@ -179,8 +179,8 @@ public sealed class TrayController
 
         if (_icon is not null)
             _icon.ToolTipText = result.Logged
-                ? $"SoWrite — {result.Message} at {DateTime.Now:h:mm tt}"
-                : $"SoWrite — {result.Message}";
+                ? $"Daybook — {result.Message} at {DateTime.Now:h:mm tt}"
+                : $"Daybook — {result.Message}";
 
         RefreshLogLabel();
     });

@@ -2,9 +2,9 @@ using System;
 using System.Diagnostics.CodeAnalysis;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
-using SoWrite.ViewModels;
+using Daybook.ViewModels;
 
-namespace SoWrite;
+namespace Daybook;
 
 /// <summary>
 /// Given a view model, returns the corresponding view if possible.

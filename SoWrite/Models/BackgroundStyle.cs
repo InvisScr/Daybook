@@ -1,6 +1,6 @@
 using System;
 
-namespace SoWrite.Models;
+namespace Daybook.Models;
 
 /// <summary>How the startup screen's background is painted.</summary>
 public enum StartupBackgroundMode

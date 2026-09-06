@@ -4,9 +4,9 @@ using System.Linq;
 using Avalonia;
 using Avalonia.Media;
 using Avalonia.Styling;
-using SoWrite.Models;
+using Daybook.Models;
 
-namespace SoWrite.Services;
+namespace Daybook.Services;
 
 /// <summary>
 /// One theme's colours. Every theme defines the same keys, which are the names

@@ -5,16 +5,16 @@ using Avalonia.Input;
 using Avalonia.Threading;
 using Avalonia.Media;
 using Avalonia.VisualTree;
-using SoWrite;
+using Daybook;
 using Avalonia.Controls.Primitives;
-using SoWrite.Models;
-using SoWrite.Security;
-using SoWrite.Services;
-using SoWrite.ViewModels;
-using SoWrite.ViewModels.Dialogs;
+using Daybook.Models;
+using Daybook.Security;
+using Daybook.Services;
+using Daybook.ViewModels;
+using Daybook.ViewModels.Dialogs;
 
 // Keep the test's vault files out of the real user data directory.
-var dataHome = Path.Combine(Path.GetTempPath(), "sowrite-ui-" + Guid.NewGuid().ToString("n"));
+var dataHome = Path.Combine(Path.GetTempPath(), "daybook-ui-" + Guid.NewGuid().ToString("n"));
 Directory.CreateDirectory(dataHome);
 Environment.SetEnvironmentVariable("XDG_DATA_HOME", dataHome);
 
@@ -189,7 +189,7 @@ var window = new Window
 };
 
 // Use the real MainWindow so its styles, template and key handling are exercised.
-var main = new SoWrite.Views.MainWindow { DataContext = vm };
+var main = new Daybook.Views.MainWindow { DataContext = vm };
 main.Show();
 Pump();
 
@@ -323,7 +323,7 @@ Capture(main, "startup-empty");
     // so window-absolute probes would sample the rail instead of the background
     // — which is exactly what happened when the rail was added, and three of
     // these checks failed for a reason that had nothing to do with gradients.
-    var screen = main.GetVisualDescendants().OfType<SoWrite.Views.StartupView>().First();
+    var screen = main.GetVisualDescendants().OfType<Daybook.Views.StartupView>().First();
     var screenOrigin = screen.TranslatePoint(new Point(0, 0), main) ?? new Point(0, 0);
     var screenX = (int)screenOrigin.X;
     var screenW = (int)screen.Bounds.Width;
@@ -521,7 +521,7 @@ Check("no document selected yet", folder.ShowNoDocument);
 // Window itself rather than a view-model property, since the binding is the
 // thing that could put it back.
 Check("titlebar does not name the open folder",
-    main.Title == "SoWrite", main.Title);
+    main.Title == "Daybook", main.Title);
 
 // ---- Add a document ----
 var newDocTask = folder.NewDocumentCommand.ExecuteAsync(null);
@@ -591,7 +591,7 @@ Capture(main, "editor-after-insert");
 
 // ---- Double-click token selection, against the real TextBox ----
 {
-    var view = main.GetVisualDescendants().OfType<SoWrite.Views.FolderView>().FirstOrDefault();
+    var view = main.GetVisualDescendants().OfType<Daybook.Views.FolderView>().FirstOrDefault();
     Check("folder view found in visual tree", view is not null);
 
     var editor = main.GetVisualDescendants().OfType<TextBox>()
@@ -715,7 +715,7 @@ Capture(main, "editor-after-insert");
         // at: for most of a run the stored width IS the XAML default, so that
         // assertion passes with the restore deleted. It was written that way
         // first, and the mutant survived.
-        var view = main.GetVisualDescendants().OfType<SoWrite.Views.FolderView>().First();
+        var view = main.GetVisualDescendants().OfType<Daybook.Views.FolderView>().First();
         column.Width = new GridLength(AppSettings.MinDocumentListWidth);
         Pump();
 
@@ -2584,7 +2584,7 @@ int anchorToSurviveDisk;
 
 // ---- Tab strip: wheel scrolling, no label-eating scrollbar ----
 {
-    var view = main.GetVisualDescendants().OfType<SoWrite.Views.FolderView>().First();
+    var view = main.GetVisualDescendants().OfType<Daybook.Views.FolderView>().First();
     var tabList = main.GetVisualDescendants().OfType<ListBox>()
         .First(l => l.Classes.Contains("tabs"));
 
@@ -3020,7 +3020,7 @@ if (entry is not null)
             Width = 470,
             Height = 470,
             Padding = new Thickness(16),
-            Content = new SoWrite.Views.Dialogs.StorageSettingsView { DataContext = storage },
+            Content = new Daybook.Views.Dialogs.StorageSettingsView { DataContext = storage },
         };
         storageWindow.Show();
         Capture(storageWindow, "settings-storage");
@@ -3269,7 +3269,7 @@ if (entry is not null)
     {
         Width = 900,
         Height = 560,
-        Content = new SoWrite.Views.StorageUnavailableView { DataContext = unavailable },
+        Content = new Daybook.Views.StorageUnavailableView { DataContext = unavailable },
     };
     awayWindow.Show();
     Capture(awayWindow, "storage-unavailable");
@@ -3312,7 +3312,7 @@ if (entry is not null)
         Path.Combine(trackerHome, "settings.json"));
 
     var trackerVm = new MainViewModel(new SettingsService(trackerPaths.SettingsFile), trackerPaths);
-    var trackerWindow = new SoWrite.Views.MainWindow { DataContext = trackerVm };
+    var trackerWindow = new Daybook.Views.MainWindow { DataContext = trackerVm };
     trackerWindow.Show();
     Pump();
 
@@ -3463,7 +3463,7 @@ if (entry is not null)
         // saved. Leaving the field is what commits, so this had to become a way
         // of leaving it.
         {
-            var view = trackerWindow.GetVisualDescendants().OfType<SoWrite.Views.TrackerView>().First();
+            var view = trackerWindow.GetVisualDescendants().OfType<Daybook.Views.TrackerView>().First();
 
             remarkBox!.Focus();
             Pump();

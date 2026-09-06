@@ -3,7 +3,7 @@ using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Input.Platform;
 
-namespace SoWrite.Services;
+namespace Daybook.Services;
 
 /// <summary>
 /// Clipboard access from view models. Avalonia exposes the clipboard on the

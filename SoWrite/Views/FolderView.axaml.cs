@@ -7,10 +7,10 @@ using Avalonia.Interactivity;
 using Avalonia.Input;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
-using SoWrite.Text;
-using SoWrite.ViewModels;
+using Daybook.Text;
+using Daybook.ViewModels;
 
-namespace SoWrite.Views;
+namespace Daybook.Views;
 
 /// <summary>
 /// The folder screen. Doubles as the <see cref="ITextEditorAccess"/>

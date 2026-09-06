@@ -1,7 +1,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
-using SoWrite.Security;
+using Daybook.Security;
 
-namespace SoWrite.ViewModels;
+namespace Daybook.ViewModels;
 
 /// <summary>
 /// Editable knobs for the password generator. Shared by the standalone

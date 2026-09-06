@@ -3,10 +3,10 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
-using SoWrite.Models;
-using SoWrite.Security;
+using Daybook.Models;
+using Daybook.Security;
 
-namespace SoWrite.Services;
+namespace Daybook.Services;
 
 /// <summary>
 /// Reads and writes <c>.swv</c> vault files. One file per folder, stored under

@@ -2,9 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
-using SoWrite.Models;
+using Daybook.Models;
 
-namespace SoWrite.Services;
+namespace Daybook.Services;
 
 /// <summary>
 /// Renders a tracked item's entries as CSV.

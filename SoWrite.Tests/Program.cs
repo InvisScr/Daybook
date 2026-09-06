@@ -1,10 +1,10 @@
 using Avalonia;
 using System.Text.Json;
-using SoWrite.Models;
-using SoWrite.Security;
-using SoWrite.Services;
-using SoWrite.Text;
-using SoWrite.ViewModels;
+using Daybook.Models;
+using Daybook.Security;
+using Daybook.Services;
+using Daybook.Text;
+using Daybook.ViewModels;
 
 var failures = 0;
 void Check(string name, bool ok, string? detail = null)
@@ -266,7 +266,7 @@ var fast = new KdfParams { MemoryKib = 8192, Iterations = 1, Parallelism = 1 };
 }
 
 // ---- 3. Vault store: unprotected folder ----
-var root = Path.Combine(Path.GetTempPath(), "sowrite-test-" + Guid.NewGuid().ToString("n"));
+var root = Path.Combine(Path.GetTempPath(), "daybook-test-" + Guid.NewGuid().ToString("n"));
 var store = new VaultStore(root);
 {
     var path = store.CreateFolder("My Notes");
@@ -1142,7 +1142,7 @@ var store = new VaultStore(root);
 
     // A default location must be absolute even when the XDG directory does not
     // exist yet. GetFolderPath returns "" for a missing one on Unix, and
-    // combining that with "SoWrite/Folders" yields a relative path — which puts
+    // combining that with "Daybook/Folders" yields a relative path — which puts
     // the vaults under the working directory, so they appear to move depending
     // on where the app was launched from. A fresh account has no ~/.local/share.
     {
@@ -1338,6 +1338,62 @@ var store = new VaultStore(root);
     AppPaths.WritePointer(outside, null, app);
     Check("a split layout does not report as portable", !AppPaths.Resolve(app).IsPortable);
     AppPaths.WritePointer(null, null, app);
+}
+
+// ---- Migration from the previous name ----
+{
+    var home = Path.Combine(root, "rename");
+
+    // The shape the old name left behind: the vaults in "Folders" and the
+    // backups in a sibling directory beside it, both inside one parent.
+    var legacy = Path.Combine(home, "SoWrite");
+    Directory.CreateDirectory(Path.Combine(legacy, "Folders"));
+    Directory.CreateDirectory(Path.Combine(legacy, "Folders Backups"));
+    File.WriteAllText(Path.Combine(legacy, "Folders", "Alpha.swv"), "vault");
+    File.WriteAllText(Path.Combine(legacy, "Folders Backups", "Alpha.zip"), "backup");
+
+    var current = Path.Combine(home, "Daybook");
+
+    var moved = AppPaths.MoveLegacyDirectory(legacy, current);
+    Check("the old directory is carried over", moved is not null && moved.Error is null,
+        moved?.Error);
+    Check("the vaults arrive under the new name",
+        File.ReadAllText(Path.Combine(current, "Folders", "Alpha.swv")) == "vault");
+
+    // The backups are a sibling of the vault directory rather than inside it,
+    // so a migration that moved only "Folders" would silently strand them.
+    Check("the backups come with them",
+        File.ReadAllText(Path.Combine(current, "Folders Backups", "Alpha.zip")) == "backup");
+    Check("nothing is left under the old name", !Directory.Exists(legacy));
+
+    // Every launch after the first.
+    Check("a second run finds nothing to do", AppPaths.MoveLegacyDirectory(legacy, current) is null);
+
+    // Both present is the case that must not be resolved by guessing. A merge
+    // would have to decide which "Alpha.swv" wins, and picking silently is how
+    // the wrong one gets overwritten.
+    var rival = Path.Combine(home, "rival");
+    var rivalLegacy = Path.Combine(rival, "SoWrite");
+    var rivalCurrent = Path.Combine(rival, "Daybook");
+    Directory.CreateDirectory(rivalLegacy);
+    Directory.CreateDirectory(rivalCurrent);
+    File.WriteAllText(Path.Combine(rivalLegacy, "Alpha.swv"), "old");
+    File.WriteAllText(Path.Combine(rivalCurrent, "Alpha.swv"), "new");
+
+    Check("an occupied destination is refused",
+        AppPaths.MoveLegacyDirectory(rivalLegacy, rivalCurrent) is null);
+    Check("the destination is left exactly as it was",
+        File.ReadAllText(Path.Combine(rivalCurrent, "Alpha.swv")) == "new");
+    Check("and the old directory is not deleted either",
+        File.ReadAllText(Path.Combine(rivalLegacy, "Alpha.swv")) == "old");
+
+    // A fresh install has nothing to migrate, and must not be given an empty
+    // directory that later reads as "already migrated".
+    var fresh = Path.Combine(home, "fresh");
+    var freshCurrent = Path.Combine(fresh, "Daybook");
+    Check("a fresh install migrates nothing",
+        AppPaths.MoveLegacyDirectory(Path.Combine(fresh, "SoWrite"), freshCurrent) is null);
+    Check("and no directory is created for it", !Directory.Exists(freshCurrent));
 }
 
 // ---- Relocating stored data ----
@@ -1666,9 +1722,9 @@ if (!OperatingSystem.IsWindows())
     Check("a parent with a trailing separator still contains its child",
         AppPaths.IsUnder("/a/b/c", "/a/b/"));
     Check("a directory is not under itself", !AppPaths.IsUnder("/a/b", "/a/b"));
-    // "/opt/sowrite-old" must not count as living inside "/opt/sowrite".
+    // "/opt/daybook-old" must not count as living inside "/opt/daybook".
     Check("a sibling with a shared prefix is not inside",
-        !AppPaths.IsUnder("/opt/sowrite-old/x", "/opt/sowrite"));
+        !AppPaths.IsUnder("/opt/daybook-old/x", "/opt/daybook"));
 }
 
 // ---- Tracker: model invariants ----
@@ -2685,7 +2741,7 @@ if (!OperatingSystem.IsWindows())
         new DateTimeOffset(2026, 5, 1, 14, 32, 0, TimeSpan.Zero)));
 
     Check("the archive is named for when it was taken",
-        Path.GetFileName(zip) == "SoWrite-20260501-1432.zip", Path.GetFileName(zip));
+        Path.GetFileName(zip) == "Daybook-20260501-1432.zip", Path.GetFileName(zip));
 
     BackupService.WriteArchive(backupStore, zip);
     Check("the archive was written", File.Exists(zip));

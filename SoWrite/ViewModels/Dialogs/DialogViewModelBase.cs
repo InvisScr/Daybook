@@ -1,7 +1,7 @@
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.Input;
 
-namespace SoWrite.ViewModels.Dialogs;
+namespace Daybook.ViewModels.Dialogs;
 
 /// <summary>
 /// Base for the modal overlays. A dialog completes exactly once; awaiting
@@ -40,7 +40,7 @@ public interface IDialogHost
     Task ShowSettingsAsync();
 
     /// <summary>Current preferences, for callers that need to read a setting.</summary>
-    SoWrite.Models.AppSettings Settings { get; }
+    Daybook.Models.AppSettings Settings { get; }
 
     /// <summary>
     /// Warns if this file has gone backwards since it was last written, and
@@ -50,5 +50,5 @@ public interface IDialogHost
     /// had got, which is kept with the preferences — deliberately outside the
     /// vault directory, where a copy of the vaults cannot reach it.
     /// </summary>
-    Task<bool> ConfirmFileIsCurrentAsync(SoWrite.Models.VaultFile file, string what);
+    Task<bool> ConfirmFileIsCurrentAsync(Daybook.Models.VaultFile file, string what);
 }

@@ -6,10 +6,10 @@ using System.Threading.Tasks;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using SoWrite.Models;
-using SoWrite.Services;
+using Daybook.Models;
+using Daybook.Services;
 
-namespace SoWrite.ViewModels.Dialogs;
+namespace Daybook.ViewModels.Dialogs;
 
 /// <summary>
 /// One colour in the editor: what it is called, what it actually paints, and
@@ -308,7 +308,7 @@ public partial class ThemeEditorViewModel : DialogViewModelBase
         StartupBackgroundMode.Image =>
             "The image is read from where it sits — it is not copied into the vault, "
             + "so moving or deleting it falls the background back to the Page colour. "
-            + "Folder titles keep their own panel behind them, but the SoWrite wordmark "
+            + "Folder titles keep their own panel behind them, but the Daybook wordmark "
             + "sits directly on the image.",
         _ => "The folder list is painted in the flat Page colour above.",
     };

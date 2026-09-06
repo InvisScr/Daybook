@@ -5,10 +5,10 @@ using System.Linq;
 using System.Text.Json;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
-using SoWrite.Models;
-using SoWrite.Security;
+using Daybook.Models;
+using Daybook.Security;
 
-namespace SoWrite.ViewModels;
+namespace Daybook.ViewModels;
 
 /// <summary>
 /// A tab within a folder, owning a list of documents.

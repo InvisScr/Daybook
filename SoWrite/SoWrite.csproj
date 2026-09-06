@@ -3,8 +3,14 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
+    <!-- The project file and its directory are still named SoWrite, so both of
+         these would otherwise default to that. The assembly name in particular
+         is load-bearing: "avares://" URIs resolve against it, not the
+         namespace. -->
+    <AssemblyName>Daybook</AssemblyName>
+    <RootNamespace>Daybook</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <ApplicationIcon>Assets\sowrite.ico</ApplicationIcon>
+    <ApplicationIcon>Assets\daybook.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
@@ -17,8 +23,8 @@
          surface — whether the tracker's per-second timer is running, for one.
          Those would otherwise be untestable from outside, and a stopped timer
          looks exactly like a running one from the view model's public state. -->
-    <InternalsVisibleTo Include="SoWrite.Tests" />
-    <InternalsVisibleTo Include="SoWrite.UiTests" />
+    <InternalsVisibleTo Include="Daybook.Tests" />
+    <InternalsVisibleTo Include="Daybook.UiTests" />
   </ItemGroup>
 
   <ItemGroup>

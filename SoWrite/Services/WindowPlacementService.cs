@@ -2,9 +2,9 @@ using System;
 using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
-using SoWrite.Models;
+using Daybook.Models;
 
-namespace SoWrite.Services;
+namespace Daybook.Services;
 
 /// <summary>
 /// Remembers where the window was and puts it back there, including which

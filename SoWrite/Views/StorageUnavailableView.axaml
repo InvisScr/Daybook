@@ -1,7 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:vm="using:SoWrite.ViewModels"
-             x:Class="SoWrite.Views.StorageUnavailableView"
+             xmlns:vm="using:Daybook.ViewModels"
+             x:Class="Daybook.Views.StorageUnavailableView"
              x:DataType="vm:StorageUnavailableViewModel">
 
     <Grid Background="{DynamicResource AppStartupBackground}">

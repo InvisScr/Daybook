@@ -4,7 +4,7 @@ using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Platform.Storage;
 
-namespace SoWrite.Services;
+namespace Daybook.Services;
 
 /// <summary>Native file dialogs: exporting a document, and picking a background image.</summary>
 public static class FileDialogService

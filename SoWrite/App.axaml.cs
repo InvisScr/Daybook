@@ -1,11 +1,12 @@
+using System;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
-using SoWrite.Services;
-using SoWrite.ViewModels;
-using SoWrite.Views;
+using Daybook.Services;
+using Daybook.ViewModels;
+using Daybook.Views;
 
-namespace SoWrite;
+namespace Daybook;
 
 public partial class App : Application
 {
@@ -21,6 +22,20 @@ public partial class App : Application
             // Resolved once and handed down, so the settings file the theme is
             // read from is the same one the Storage settings will report.
             var paths = AppPaths.Resolve();
+
+            // Before the settings file is read, and only for the paths the
+            // pointer file left at their defaults — those are the only ones
+            // this can move anything into. On every launch after the first this
+            // finds nothing and does nothing.
+            foreach (var move in AppPaths.MigrateLegacyLocations(
+                         migrateData: !paths.DataDirectoryIsConfigured,
+                         migrateSettings: !paths.SettingsFileIsConfigured))
+            {
+                Console.WriteLine(move.Error is null
+                    ? $"Moved {move.From} to {move.To}."
+                    : $"Could not move {move.From} to {move.To}: {move.Error}");
+            }
+
             var settings = new SettingsService(paths.SettingsFile);
 
             // Before the window exists, so it never flashes the default palette.

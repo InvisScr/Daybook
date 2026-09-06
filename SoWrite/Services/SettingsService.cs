@@ -4,9 +4,9 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
-using SoWrite.Models;
+using Daybook.Models;
 
-namespace SoWrite.Services;
+namespace Daybook.Services;
 
 /// <summary>
 /// Loads and saves <see cref="AppSettings"/> as JSON under the XDG config

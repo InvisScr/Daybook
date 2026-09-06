@@ -1,7 +1,7 @@
 <Application xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             x:Class="SoWrite.App"
-             xmlns:local="using:SoWrite"
+             x:Class="Daybook.App"
+             xmlns:local="using:Daybook"
              RequestedThemeVariant="Dark">
 
     <Application.DataTemplates>
@@ -155,7 +155,7 @@
              :pointerover needs the same treatment. It is load-bearing for the
              plain text boxes — the find box, dialog fields — even though the
              editor happens not to need it: dropping it turns their text white on
-             hover. Both rules are covered by hover tests in SoWrite.UiTests. -->
+             hover. Both rules are covered by hover tests in Daybook.UiTests. -->
         <Style Selector="TextBox:focus">
             <Setter Property="Foreground" Value="{DynamicResource AppText}" />
         </Style>

@@ -2,7 +2,7 @@ using System;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
-namespace SoWrite.ViewModels.Dialogs;
+namespace Daybook.ViewModels.Dialogs;
 
 /// <summary>
 /// Password prompt for a locked folder, tab or document. Verification happens
@@ -52,7 +52,7 @@ public partial class UnlockViewModel : DialogViewModelBase
         {
             ok = await System.Threading.Tasks.Task.Run(() => _tryUnlock(candidate));
         }
-        catch (SoWrite.Security.CorruptVaultException damaged)
+        catch (Daybook.Security.CorruptVaultException damaged)
         {
             // A damaged file is not a wrong password, and saying so matters: no
             // amount of retyping opens it, and the password the user is about to

@@ -1,7 +1,7 @@
 using System;
-using SoWrite.Models;
+using Daybook.Models;
 
-namespace SoWrite.Services;
+namespace Daybook.Services;
 
 /// <summary>
 /// Logging an entry without the tracker being on screen.

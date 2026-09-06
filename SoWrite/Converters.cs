@@ -2,7 +2,7 @@ using System;
 using System.Globalization;
 using Avalonia.Data.Converters;
 
-namespace SoWrite;
+namespace Daybook;
 
 /// <summary>Value converters used from XAML.</summary>
 public static class Converters

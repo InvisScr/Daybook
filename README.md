@@ -1,4 +1,4 @@
-# SoWrite
+# Daybook
 
 A small desktop suite for Linux, built with C# and Avalonia — no Wine. Two
 modes share one window, picked from the rail on the left:
@@ -98,8 +98,8 @@ saves as soon as you change it.
 
 | What | Default location |
 |---|---|
-| Folders (`.swv`) and trackers (`.swt`) | `~/.local/share/SoWrite/Folders/` |
-| Preferences and custom themes | `~/.config/SoWrite/settings.json` |
+| Folders (`.swv`) and trackers (`.swt`) | `~/.local/share/Daybook/Folders/` |
+| Preferences and custom themes | `~/.config/Daybook/settings.json` |
 
 Both honour the XDG variables, and both directories are created owner-only —
 vault *contents* are encrypted, but a filename is the folder title. One file per
@@ -107,7 +107,7 @@ folder, written via temp file plus atomic replace, as plain UTF-8 JSON with
 encrypted regions in base64. **Settings → Storage** shows and moves either path;
 **Make portable** puts both in `Data/` beside the executable.
 
-The window title reads **SoWrite** and never names the open folder — window
+The window title reads **Daybook** and never names the open folder — window
 titles are readable by other processes.
 
 ## Tray

@@ -5,7 +5,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 
-namespace SoWrite.Services;
+namespace Daybook.Services;
 
 /// <summary>
 /// How saves preserve the version they replace.
@@ -274,9 +274,9 @@ public static class BackupService
         return archivePath;
     }
 
-    /// <summary>A file name for a dated archive, e.g. "SoWrite-20260821-1432.zip".</summary>
+    /// <summary>A file name for a dated archive, e.g. "Daybook-20260821-1432.zip".</summary>
     public static string ArchiveName(DateTimeOffset now) =>
-        $"SoWrite-{now.ToString("yyyyMMdd-HHmm", CultureInfo.InvariantCulture)}.zip";
+        $"Daybook-{now.ToString("yyyyMMdd-HHmm", CultureInfo.InvariantCulture)}.zip";
 
     /// <summary>
     /// Owner-only, best effort. A backup of an unprotected folder is as readable

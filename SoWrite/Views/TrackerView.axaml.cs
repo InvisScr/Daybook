@@ -6,9 +6,9 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
-using SoWrite.ViewModels;
+using Daybook.ViewModels;
 
-namespace SoWrite.Views;
+namespace Daybook.Views;
 
 /// <summary>
 /// The tracker screen.

@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 
-namespace SoWrite.Services;
+namespace Daybook.Services;
 
 /// <summary>How a relocation ended.</summary>
 public enum RelocationStatus

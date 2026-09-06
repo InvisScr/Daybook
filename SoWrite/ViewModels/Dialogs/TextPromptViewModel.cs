@@ -1,7 +1,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
-namespace SoWrite.ViewModels.Dialogs;
+namespace Daybook.ViewModels.Dialogs;
 
 /// <summary>Single-line text prompt, used for folder / tab / document names.</summary>
 public partial class TextPromptViewModel : DialogViewModelBase

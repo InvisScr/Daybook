@@ -2,9 +2,9 @@ using System;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using SoWrite.Services;
+using Daybook.Services;
 
-namespace SoWrite.ViewModels;
+namespace Daybook.ViewModels;
 
 /// <summary>
 /// Shown instead of the folder list when the configured vault directory is not
@@ -42,7 +42,7 @@ public partial class StorageUnavailableViewModel : ViewModelBase
     /// has not touched the location.
     /// </summary>
     public string Reassurance =>
-        "Nothing has been deleted. SoWrite has not created anything here — it is "
+        "Nothing has been deleted. Daybook has not created anything here — it is "
         + "waiting rather than starting a new, empty set of folders in its place.";
 
     [RelayCommand]

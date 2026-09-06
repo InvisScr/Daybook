@@ -1,8 +1,8 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using SoWrite.Security;
+using Daybook.Security;
 
-namespace SoWrite.ViewModels.Dialogs;
+namespace Daybook.ViewModels.Dialogs;
 
 /// <summary>
 /// Outcome of the set-password dialog. <see cref="Remove"/> means the caller

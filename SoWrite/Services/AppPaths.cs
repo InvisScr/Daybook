@@ -1,13 +1,14 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace SoWrite.Services;
+namespace Daybook.Services;
 
 /// <summary>
-/// The on-disk locations of the two things SoWrite writes: the vault directory
+/// The on-disk locations of the two things Daybook writes: the vault directory
 /// and the settings file. Everything else the app persists lives inside one of
 /// them — custom themes are stored in <c>settings.json</c>, and the built-in
 /// themes are compiled in.
@@ -36,15 +37,112 @@ public sealed class AppPaths
     /// </summary>
     public static string AppDirectory => AppContext.BaseDirectory;
 
-    /// <summary>Where the vaults live when nothing has been configured.</summary>
-    public static string DefaultDataDirectory => Path.Combine(
+    /// <summary>The directory name this application keeps its own things under.</summary>
+    private const string DirectoryName = "Daybook";
+
+    /// <summary>The name used before the application was renamed. See <see cref="MigrateLegacyLocations"/>.</summary>
+    private const string LegacyDirectoryName = "SoWrite";
+
+    /// <summary>
+    /// The application's own directory beneath the XDG data root. The vaults are
+    /// the "Folders" directory inside it and the backups are that directory's
+    /// sibling, which is why migration moves this parent rather than trying to
+    /// find and move each of them.
+    /// </summary>
+    private static string DataParent(string name) => Path.Combine(
         XdgDirectory(Environment.SpecialFolder.LocalApplicationData, "XDG_DATA_HOME", ".local/share"),
-        "SoWrite", "Folders");
+        name);
+
+    /// <summary>The application's own directory beneath the XDG config root.</summary>
+    private static string SettingsParent(string name) => Path.Combine(
+        XdgDirectory(Environment.SpecialFolder.ApplicationData, "XDG_CONFIG_HOME", ".config"),
+        name);
+
+    /// <summary>Where the vaults live when nothing has been configured.</summary>
+    public static string DefaultDataDirectory => Path.Combine(DataParent(DirectoryName), "Folders");
 
     /// <summary>Where preferences live when nothing has been configured.</summary>
-    public static string DefaultSettingsFile => Path.Combine(
-        XdgDirectory(Environment.SpecialFolder.ApplicationData, "XDG_CONFIG_HOME", ".config"),
-        "SoWrite", "settings.json");
+    public static string DefaultSettingsFile => Path.Combine(SettingsParent(DirectoryName), "settings.json");
+
+    // ---- Migration from the previous name ----------------------------------
+
+    /// <summary>One directory carried over from the old name, or the reason it was not.</summary>
+    /// <param name="From">The directory that was found.</param>
+    /// <param name="To">Where it was moved, or would have been.</param>
+    /// <param name="Error">Null when the move succeeded.</param>
+    public sealed record LegacyMove(string From, string To, string? Error);
+
+    /// <summary>
+    /// Moves the directories left behind by the old name to the ones this
+    /// version reads. Without this the rename looks like data loss: the app
+    /// comes up with an empty folder list while the vaults sit untouched under
+    /// the previous name.
+    ///
+    /// This is deliberately not called from <see cref="Resolve"/>. Resolve runs
+    /// against a caller-supplied application directory throughout the test
+    /// harnesses, but the directories moved here are the real ones under the
+    /// user's home — so folding it in would have every test run migrate the
+    /// developer's own vaults.
+    /// </summary>
+    /// <param name="migrateData">
+    /// False when a pointer file already chose a vault directory. The move only
+    /// ever targets the default location, so relocating storage and then
+    /// upgrading would otherwise shuffle a directory the app does not read.
+    /// </param>
+    /// <param name="migrateSettings">As above, for the settings file.</param>
+    /// <returns>What was moved. Empty on a fresh install and on every launch after the first.</returns>
+    public static IReadOnlyList<LegacyMove> MigrateLegacyLocations(
+        bool migrateData = true, bool migrateSettings = true)
+    {
+        var moves = new List<LegacyMove>();
+
+        if (migrateData)
+        {
+            var move = MoveLegacyDirectory(DataParent(LegacyDirectoryName), DataParent(DirectoryName));
+            if (move is not null) moves.Add(move);
+        }
+
+        if (migrateSettings)
+        {
+            var move = MoveLegacyDirectory(SettingsParent(LegacyDirectoryName), SettingsParent(DirectoryName));
+            if (move is not null) moves.Add(move);
+        }
+
+        return moves;
+    }
+
+    /// <summary>
+    /// Renames one directory, once. Returns null when there was nothing to do,
+    /// which is the ordinary case on every launch but the first.
+    /// </summary>
+    /// <remarks>
+    /// A destination that already exists is left strictly alone rather than
+    /// merged. Two directories both holding a <c>settings.json</c> and a vault
+    /// of the same name cannot be reconciled without choosing which copy wins,
+    /// and choosing silently is how the wrong one gets overwritten. The old
+    /// directory stays where it is so nothing is lost either way.
+    /// </remarks>
+    internal static LegacyMove? MoveLegacyDirectory(string legacy, string current)
+    {
+        if (!Directory.Exists(legacy) || Directory.Exists(current)) return null;
+
+        try
+        {
+            // The XDG root itself may not exist yet on a fresh account.
+            var parent = Path.GetDirectoryName(Normalize(current));
+            if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+
+            Directory.Move(legacy, current);
+            return new LegacyMove(legacy, current, null);
+        }
+        catch (Exception ex)
+        {
+            // Reported rather than thrown. A failed move leaves the vaults
+            // readable under the old name, so the app can still start and say
+            // where they are — which beats refusing to launch.
+            return new LegacyMove(legacy, current, ex.Message);
+        }
+    }
 
     /// <summary>
     /// An XDG base directory, guaranteed absolute.
@@ -52,7 +150,7 @@ public sealed class AppPaths
     /// <see cref="Environment.GetFolderPath(Environment.SpecialFolder)"/> returns
     /// an empty string on Unix when the directory does not exist yet — which is
     /// the case on a fresh account that has never had a <c>~/.local/share</c>.
-    /// Combining that empty string with "SoWrite/Folders" yields a *relative*
+    /// Combining that empty string with "Daybook/Folders" yields a *relative*
     /// path, so the vaults would be created under whatever the working directory
     /// happened to be, and would appear to move whenever the app was launched
     /// from somewhere else. Falling back to the spec's own default keeps the
@@ -135,7 +233,7 @@ public sealed class AppPaths
 
         return full.Length > top.Length
             && full.StartsWith(top, PathComparison)
-            // Guards against "/opt/sowrite-old" counting as inside "/opt/sowrite".
+            // Guards against "/opt/daybook-old" counting as inside "/opt/daybook".
             && full[top.Length] == Path.DirectorySeparatorChar;
     }
 
@@ -375,7 +473,7 @@ public sealed class AppPaths
         // would then report a perfectly good location as unwritable — and a
         // crash between the write and the delete left the dotfile behind inside
         // the user's vault directory.
-        var probe = Path.Combine(directory, $".sowrite-write-test-{Guid.NewGuid():n}");
+        var probe = Path.Combine(directory, $".daybook-write-test-{Guid.NewGuid():n}");
 
         try
         {

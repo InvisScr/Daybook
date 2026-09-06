@@ -4,7 +4,7 @@ using System.Linq;
 using System.Text.Json.Serialization;
 using CommunityToolkit.Mvvm.ComponentModel;
 
-namespace SoWrite.Models;
+namespace Daybook.Models;
 
 /// <summary>
 /// The contents of a <c>.swt</c> tracker file once any password is removed.

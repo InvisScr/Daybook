@@ -1,7 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:vm="using:SoWrite.ViewModels.Dialogs"
-             x:Class="SoWrite.Views.Dialogs.ConfirmView"
+             xmlns:vm="using:Daybook.ViewModels.Dialogs"
+             x:Class="Daybook.Views.Dialogs.ConfirmView"
              x:DataType="vm:ConfirmViewModel"
              Width="420">
     <StackPanel Spacing="16">

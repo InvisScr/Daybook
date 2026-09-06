@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 
-namespace SoWrite.Models;
+namespace Daybook.Models;
 
 /// <summary>
 /// A user-defined palette, stored in <c>settings.json</c> alongside the other

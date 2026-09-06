@@ -1,6 +1,6 @@
 using Avalonia.Controls;
 
-namespace SoWrite.Views;
+namespace Daybook.Views;
 
 public partial class TrackerListView : UserControl
 {

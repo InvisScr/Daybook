@@ -1,7 +1,7 @@
 using System.Collections.Generic;
 using System.Text.Json.Serialization;
 
-namespace SoWrite.Models;
+namespace Daybook.Models;
 
 /// <summary>
 /// Where the window was when it was last closed.

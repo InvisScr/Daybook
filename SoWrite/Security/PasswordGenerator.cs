@@ -4,7 +4,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace SoWrite.Security;
+namespace Daybook.Security;
 
 public sealed class PasswordRecipe
 {

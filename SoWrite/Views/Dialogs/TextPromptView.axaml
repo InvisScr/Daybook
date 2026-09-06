@@ -1,7 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:vm="using:SoWrite.ViewModels.Dialogs"
-             x:Class="SoWrite.Views.Dialogs.TextPromptView"
+             xmlns:vm="using:Daybook.ViewModels.Dialogs"
+             x:Class="Daybook.Views.Dialogs.TextPromptView"
              x:DataType="vm:TextPromptViewModel"
              Width="400">
     <StackPanel Spacing="14">

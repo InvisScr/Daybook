@@ -1,6 +1,6 @@
 using Avalonia;
 
-namespace SoWrite.Services;
+namespace Daybook.Services;
 
 /// <summary>
 /// Applies the editor's text size at runtime.

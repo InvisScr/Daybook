@@ -5,12 +5,12 @@ using System.Threading.Tasks;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using SoWrite.Models;
-using SoWrite.Security;
-using SoWrite.Services;
-using SoWrite.ViewModels.Dialogs;
+using Daybook.Models;
+using Daybook.Security;
+using Daybook.Services;
+using Daybook.ViewModels.Dialogs;
 
-namespace SoWrite.ViewModels;
+namespace Daybook.ViewModels;
 
 /// <summary>
 /// An open folder: its tab strip, the collapsed document listing for the active

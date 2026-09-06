@@ -1,6 +1,6 @@
 ﻿using CommunityToolkit.Mvvm.ComponentModel;
 
-namespace SoWrite.ViewModels;
+namespace Daybook.ViewModels;
 
 public abstract class ViewModelBase : ObservableObject
 {

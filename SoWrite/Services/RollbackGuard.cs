@@ -1,7 +1,7 @@
 using System.Collections.Generic;
-using SoWrite.Models;
+using Daybook.Models;
 
-namespace SoWrite.Services;
+namespace Daybook.Services;
 
 /// <summary>
 /// Notices when a vault file has gone backwards.

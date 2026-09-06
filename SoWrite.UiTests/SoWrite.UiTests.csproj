@@ -4,7 +4,8 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <RootNamespace>SoWrite.UiTests</RootNamespace>
+    <AssemblyName>Daybook.UiTests</AssemblyName>
+    <RootNamespace>Daybook.UiTests</RootNamespace>
     <!-- Bitmap.Save(string) is obsolete but the replacement overload is not
          needed for plain PNG dumps. -->
     <NoWarn>$(NoWarn);CS0618</NoWarn>

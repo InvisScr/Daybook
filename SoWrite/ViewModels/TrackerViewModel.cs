@@ -7,12 +7,12 @@ using System.Threading.Tasks;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using SoWrite.Models;
-using SoWrite.Security;
-using SoWrite.Services;
-using SoWrite.ViewModels.Dialogs;
+using Daybook.Models;
+using Daybook.Security;
+using Daybook.Services;
+using Daybook.ViewModels.Dialogs;
 
-namespace SoWrite.ViewModels;
+namespace Daybook.ViewModels;
 
 /// <summary>One selectable span in the count or average pickers.</summary>
 public sealed record StatWindowOption(string Label, StatWindow Window)

@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using SoWrite.Models;
+using Daybook.Models;
 
-namespace SoWrite.Services;
+namespace Daybook.Services;
 
 /// <summary>One hour's column in a distribution graph, ready to draw.</summary>
 /// <param name="Hour">Hour of the day, 0–23.</param>

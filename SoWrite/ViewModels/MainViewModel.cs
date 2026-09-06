@@ -6,11 +6,11 @@ using System.Threading.Tasks;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using SoWrite.Models;
-using SoWrite.Services;
-using SoWrite.ViewModels.Dialogs;
+using Daybook.Models;
+using Daybook.Services;
+using Daybook.ViewModels.Dialogs;
 
-namespace SoWrite.ViewModels;
+namespace Daybook.ViewModels;
 
 /// <summary>
 /// Application shell. Swaps between the startup screen and an open folder, and

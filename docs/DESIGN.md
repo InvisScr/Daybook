@@ -1,4 +1,4 @@
-# SoWrite — design notes
+# Daybook — design notes
 
 The long-form version: every decision, its reasoning, and the traps found along
 the way. For a quick tour, see the [README](../README.md).
@@ -87,7 +87,7 @@ unlock; the intent is remembered, not discarded.
 ## Settings
 
 Reachable from **Settings** on the startup screen and in the folder toolbar.
-Stored as JSON at `~/.config/SoWrite/settings.json` by default — separate from
+Stored as JSON at `~/.config/Daybook/settings.json` by default — separate from
 the vaults, so preferences can be synced or deleted without touching encrypted
 data. That separation is also the easy way to lose your themes while carefully
 backing up your folders, so **Settings → Storage** shows both locations and can
@@ -140,7 +140,7 @@ back; accepting the editor saves the custom theme immediately.
 
 The **Dark theme** checkbox is separate from the colours because only you know
 which way a mid-tone palette is meant to read. It tells FluentTheme how to draw
-the parts SoWrite does not paint itself — scrollbars, checkbox ticks.
+the parts Daybook does not paint itself — scrollbars, checkbox ticks.
 
 ### The startup background
 
@@ -284,7 +284,7 @@ you want to lose. Saves are skipped entirely when nothing is dirty.
 `<vault directory>/<title>.swv`, `chmod 600`. A folder's file holds all of that
 folder's tabs and documents; a second folder gets its own file alongside it.
 
-The vault directory defaults to `~/.local/share/SoWrite/Folders` — see
+The vault directory defaults to `~/.local/share/Daybook/Folders` — see
 [Where your data lives](#where-your-data-lives) for how to find or change it.
 
 Written via a temp file plus atomic replace, so a crash cannot leave a
@@ -305,7 +305,7 @@ need to.
 
 ### The window title never names the open folder
 
-The titlebar reads **SoWrite** and nothing else, whatever is open. Window titles
+The titlebar reads **Daybook** and nothing else, whatever is open. Window titles
 are readable by other processes on the desktop, so putting the folder name there
 would broadcast which vault you have open to anything that cares to look — a
 leak that no amount of encryption at rest would cover. The cost is that several
@@ -321,7 +321,7 @@ you can see exactly what is and is not encrypted:
 ```bash
 # Settings → Storage → Copy gives you the exact directory; it is not always
 # the default one.
-python3 -m json.tool ~/.local/share/SoWrite/Folders/YourFolder.swv | head -40
+python3 -m json.tool ~/.local/share/Daybook/Folders/YourFolder.swv | head -40
 ```
 
 - A **protected folder** has a `protection` object and no `payload`.
@@ -333,7 +333,7 @@ The most direct check is a canary: pick a word you know is inside a document and
 grep the raw file for it.
 
 ```bash
-grep -c 'some-word-from-your-notes' ~/.local/share/SoWrite/Folders/YourFolder.swv
+grep -c 'some-word-from-your-notes' ~/.local/share/Daybook/Folders/YourFolder.swv
 ```
 
 `0` means it is not there in the clear. Anything above zero means that content is
@@ -344,13 +344,13 @@ than a count, and an error skimmed quickly looks a lot like a pass.
 
 ### Where your data lives
 
-SoWrite writes exactly two things, and by default they are in two different
+Daybook writes exactly two things, and by default they are in two different
 places:
 
 | What | Default location |
 |---|---|
-| Your folders (`.swv`) | `~/.local/share/SoWrite/Folders/` |
-| Preferences and custom themes | `~/.config/SoWrite/settings.json` |
+| Your folders (`.swv`) | `~/.local/share/Daybook/Folders/` |
+| Preferences and custom themes | `~/.config/Daybook/settings.json` |
 
 Both honour `XDG_DATA_HOME` / `XDG_CONFIG_HOME`. Their directories are created
 owner-only (`0700`): vault *contents* are encrypted, but a vault's filename is
@@ -392,7 +392,7 @@ be completed. Two divergent copies of a password store is a worse outcome than
 any single location.
 
 If the configured location is not there on launch — an unplugged drive, an
-unmounted share — SoWrite says so and waits, rather than creating an empty
+unmounted share — Daybook says so and waits, rather than creating an empty
 directory in its place and showing a folder list with nothing in it. That
 distinction matters: an empty list looks exactly like having no folders, and
 acting on it means writing new vaults onto whatever filesystem happens to be
@@ -401,7 +401,7 @@ re-checks; **Change location…** opens Storage settings. The default location i
 treated differently and is created on first run, which is what it is for.
 
 The limit of the all-or-nothing guarantee: rollback happens in the running
-process, and there is no on-disk journal. If SoWrite is **killed** mid-move — force-quit, OOM,
+process, and there is no on-disk journal. If Daybook is **killed** mid-move — force-quit, OOM,
 power loss — files can be left split across the two locations, and nothing
 detects it on the next launch. The move runs off the UI thread, so the window
 stays responsive while it happens — a cross-filesystem relocation degrades to a

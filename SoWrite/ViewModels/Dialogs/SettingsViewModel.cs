@@ -5,10 +5,10 @@ using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using SoWrite.Models;
-using SoWrite.Services;
+using Daybook.Models;
+using Daybook.Services;
 
-namespace SoWrite.ViewModels.Dialogs;
+namespace Daybook.ViewModels.Dialogs;
 
 /// <summary>
 /// Application preferences. Every change is applied and persisted immediately,
@@ -106,7 +106,7 @@ public partial class SettingsViewModel : DialogViewModelBase
 
     public string BackupCaptureDescription => BackupVersionsAsInt == 0
         ? "Version capture is off."
-        : "SoWrite captures the previous contents just before saving a changed folder or tracker. "
+        : "Daybook captures the previous contents just before saving a changed folder or tracker. "
           + "For each file, it captures at most one version every five minutes.";
 
     public bool HasMirror => !string.IsNullOrWhiteSpace(MirrorDirectory);

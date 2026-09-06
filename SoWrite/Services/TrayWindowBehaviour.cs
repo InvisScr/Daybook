@@ -2,7 +2,7 @@ using System;
 using Avalonia.Controls;
 using Avalonia.Threading;
 
-namespace SoWrite.Services;
+namespace Daybook.Services;
 
 /// <summary>
 /// Makes minimising a window send it to the tray instead of the task bar.

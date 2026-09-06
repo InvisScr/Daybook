@@ -1,11 +1,11 @@
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using SoWrite.Security;
-using SoWrite.Models;
-using SoWrite.Services;
+using Daybook.Security;
+using Daybook.Models;
+using Daybook.Services;
 
-namespace SoWrite.ViewModels.Dialogs;
+namespace Daybook.ViewModels.Dialogs;
 
 /// <summary>
 /// Standalone strong-password generator. Completes with the generated string so

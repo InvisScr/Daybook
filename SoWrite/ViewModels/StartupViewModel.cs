@@ -3,11 +3,11 @@ using System.Collections.ObjectModel;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using SoWrite.Models;
-using SoWrite.Services;
-using SoWrite.ViewModels.Dialogs;
+using Daybook.Models;
+using Daybook.Services;
+using Daybook.ViewModels.Dialogs;
 
-namespace SoWrite.ViewModels;
+namespace Daybook.ViewModels;
 
 /// <summary>One folder as shown on the startup screen. Nothing here is decrypted.</summary>
 public sealed class FolderCardViewModel

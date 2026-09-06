@@ -3,9 +3,9 @@ using System.IO;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using SoWrite.Services;
+using Daybook.Services;
 
-namespace SoWrite.ViewModels.Dialogs;
+namespace Daybook.ViewModels.Dialogs;
 
 /// <summary>
 /// The Storage section of the settings dialog: where the vaults and the
@@ -148,7 +148,7 @@ public partial class StorageSettingsViewModel : ViewModelBase
     public bool HasPointerWarning => PointerWarning is not null;
 
     public string PortableDescription => IsPortable
-        ? "Everything is inside the application folder — copy that one folder to back up or move SoWrite."
+        ? "Everything is inside the application folder — copy that one folder to back up or move Daybook."
         : $"Move both into {Path.Combine(AppDirectory, "Data")}, so the application folder "
           + "holds everything and one backup covers it all.";
 

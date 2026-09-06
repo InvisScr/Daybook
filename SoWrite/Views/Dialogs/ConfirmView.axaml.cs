@@ -1,6 +1,6 @@
 using Avalonia.Controls;
 
-namespace SoWrite.Views.Dialogs;
+namespace Daybook.Views.Dialogs;
 
 public partial class ConfirmView : UserControl
 {

@@ -1,7 +1,7 @@
 using System;
 using Avalonia.Media;
 
-namespace SoWrite.Services;
+namespace Daybook.Services;
 
 /// <summary>
 /// WCAG contrast maths, used both to warn about a hand-picked palette in the

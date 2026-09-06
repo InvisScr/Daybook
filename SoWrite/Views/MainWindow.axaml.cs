@@ -1,9 +1,9 @@
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
-using SoWrite.ViewModels;
+using Daybook.ViewModels;
 
-namespace SoWrite.Views;
+namespace Daybook.Views;
 
 public partial class MainWindow : Window
 {

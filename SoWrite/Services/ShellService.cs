@@ -2,7 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 
-namespace SoWrite.Services;
+namespace Daybook.Services;
 
 /// <summary>Hands a path to the desktop's file manager.</summary>
 public static class ShellService

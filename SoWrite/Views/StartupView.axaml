@@ -1,10 +1,10 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:vm="using:SoWrite.ViewModels"
+             xmlns:vm="using:Daybook.ViewModels"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              mc:Ignorable="d" d:DesignWidth="1100" d:DesignHeight="700"
-             x:Class="SoWrite.Views.StartupView"
+             x:Class="Daybook.Views.StartupView"
              x:DataType="vm:StartupViewModel">
 
     <!-- The one screen that takes a gradient or an image behind it. The folder
@@ -22,11 +22,11 @@
                      painted at twice these logical pixels. Sized to the wordmark
                      beside it — the harness measures both and fails if they drift
                      apart, since "about the height of the text" is the whole point. -->
-                <Image Source="/Assets/sowrite-icon-128.png"
+                <Image Source="/Assets/daybook-icon-128.png"
                        Width="32" Height="32"
                        VerticalAlignment="Center"
                        RenderOptions.BitmapInterpolationMode="HighQuality" />
-                <TextBlock Name="Wordmark" Text="SoWrite" Classes="h1" VerticalAlignment="Center" />
+                <TextBlock Name="Wordmark" Text="Daybook" Classes="h1" VerticalAlignment="Center" />
             </StackPanel>
 
             <StackPanel Orientation="Horizontal" Spacing="10">

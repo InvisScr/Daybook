@@ -1,8 +1,8 @@
 using Avalonia.Controls;
 using Avalonia.Input;
-using SoWrite.ViewModels.Dialogs;
+using Daybook.ViewModels.Dialogs;
 
-namespace SoWrite.Views.Dialogs;
+namespace Daybook.Views.Dialogs;
 
 public partial class TextPromptView : UserControl
 {

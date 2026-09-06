@@ -1,6 +1,6 @@
 using System;
 
-namespace SoWrite.Text;
+namespace Daybook.Text;
 
 /// <summary>
 /// Whitespace-delimited token boundaries.

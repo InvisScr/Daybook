@@ -4,7 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Konscious.Security.Cryptography;
 
-namespace SoWrite.Security;
+namespace Daybook.Security;
 
 /// <summary>
 /// Raised when a password does not open a <see cref="ProtectedBox"/>. GCM
@@ -146,7 +146,7 @@ public static class VaultCrypto
     private static byte[] AssociatedData(string context, ProtectedBox box)
     {
         var sb = new StringBuilder();
-        Append(sb, "sowrite-box-v1");
+        Append(sb, "daybook-box-v1");
         Append(sb, context);
         Append(sb, box.Kdf.MemoryKib.ToString(CultureInfo.InvariantCulture));
         Append(sb, box.Kdf.Iterations.ToString(CultureInfo.InvariantCulture));

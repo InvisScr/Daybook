@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Text.Json.Serialization;
-using SoWrite.Security;
+using Daybook.Security;
 
-namespace SoWrite.Models;
+namespace Daybook.Models;
 
 /// <summary>
 /// The on-disk root of a <c>.swv</c> file.

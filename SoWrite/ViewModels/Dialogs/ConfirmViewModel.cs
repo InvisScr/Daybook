@@ -1,6 +1,6 @@
 using CommunityToolkit.Mvvm.Input;
 
-namespace SoWrite.ViewModels.Dialogs;
+namespace Daybook.ViewModels.Dialogs;
 
 /// <summary>Yes/no confirmation. Completes with <c>true</c> only when confirmed.</summary>
 public partial class ConfirmViewModel : DialogViewModelBase

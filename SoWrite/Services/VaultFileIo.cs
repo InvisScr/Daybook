@@ -3,16 +3,16 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
-using SoWrite.Models;
+using Daybook.Models;
 
-namespace SoWrite.Services;
+namespace Daybook.Services;
 
 /// <summary>
 /// Reading and writing the <see cref="VaultFile"/> envelope, and the file and
 /// directory permissions that go with it.
 ///
 /// Shared by every store that keeps data in the vault directory. The set of
-/// extensions SoWrite manages lives here, in one place, because
+/// extensions Daybook manages lives here, in one place, because
 /// <see cref="TryRestrictDirectory"/> has to recognise all of them: it treats a
 /// file it does not know as evidence the directory belongs to the user, and
 /// leaves the permissions alone. A store that introduced its own extension
@@ -49,7 +49,7 @@ public static class VaultFileIo
         // earlier builds keep opening.
         var json = File.ReadAllText(path, Encoding.UTF8);
         var file = JsonSerializer.Deserialize<VaultFile>(json, Json)
-                   ?? throw new InvalidDataException($"'{Path.GetFileName(path)}' is not a readable SoWrite file.");
+                   ?? throw new InvalidDataException($"'{Path.GetFileName(path)}' is not a readable Daybook file.");
 
         // A file written before ids existed gets one now. The property
         // initializer only runs for a brand-new object, not for one the
@@ -216,7 +216,7 @@ public static class VaultFileIo
     /// <summary>
     /// Tightens an existing directory to owner-only, best-effort.
     ///
-    /// Only when it holds nothing but SoWrite's own files. A directory the user
+    /// Only when it holds nothing but Daybook's own files. A directory the user
     /// pointed us at that also holds their other documents is theirs, not ours,
     /// and quietly making it private would be a surprising thing for a notes
     /// app to do to someone's Documents folder.
