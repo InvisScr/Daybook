@@ -2934,6 +2934,263 @@ if (!OperatingSystem.IsWindows())
     Check("archiving again replaces the previous one", File.Exists(zip));
 }
 
+// ---- Alarms: the alarmStore ----
+{
+    var alarmDir = Path.Combine(root, "alarms");
+    Directory.CreateDirectory(alarmDir);
+    var alarmFile = Path.Combine(alarmDir, "alarms.json");
+
+    var alarmStore = new AlarmStore(alarmDir);
+    Check("no alarms file means no alarms", alarmStore.Current.Alarms.Count == 0 && alarmStore.LoadError is null);
+    Check("and nothing is written until there is something to write", !File.Exists(alarmFile));
+
+    // A pending alarm and a spent one, with delivery flags that differ from the
+    // defaults in every position — a round trip that only exercises `true` would
+    // pass against a alarmStore that never wrote the field at all.
+    var due = When(2026, 9, 6, 7, 0);
+    alarmStore.Current.Alarms.Add(new Alarm
+    {
+        Label = "Take pills",
+        Schedule = new AlarmSchedule { At = due },
+        Delivery = new AlarmDelivery
+        {
+            PlaySound = true,
+            Notify = false,
+            Banner = false,
+            // A space and an apostrophe: what a real path looks like, and what
+            // breaks anything that builds a shell command by pasting strings.
+            SoundFile = "/home/someone/Music/Kylyn's alarms/wake up.ogg",
+        },
+    });
+    alarmStore.Current.Alarms.Add(new Alarm
+    {
+        Label = "Stand up",
+        IsEnabled = false,
+        Schedule = new AlarmSchedule { At = When(2026, 9, 5, 14, 30) },
+        Delivery = new AlarmDelivery { PlaySound = false, Notify = true, Banner = true },
+        Outcome = AlarmOutcome.Missed,
+        FiredAt = When(2026, 9, 5, 14, 30),
+    });
+    alarmStore.Current.LastSeen = When(2026, 9, 6, 6, 59);
+
+    Check("saving reports success", alarmStore.Save());
+    Check("the alarms file was written", File.Exists(alarmFile));
+    Check("the alarms file has no BOM", File.ReadAllBytes(alarmFile)[0] != 0xEF);
+
+    var back = new AlarmStore(alarmDir);
+    Check("both alarms round trip", back.Current.Alarms.Count == 2);
+    Check("the heartbeat round trips", back.Current.LastSeen == When(2026, 9, 6, 6, 59));
+
+    var pills = back.Current.Alarms[0];
+    Check("the label round trips", pills.Label == "Take pills", pills.Label);
+    Check("the time round trips", pills.Schedule.At == due, $"{pills.Schedule.At}");
+    Check("the delivery flags round trip individually",
+        pills.Delivery.PlaySound && !pills.Delivery.Notify && !pills.Delivery.Banner);
+    Check("a sound path with a space and an apostrophe survives",
+        pills.Delivery.SoundFile == "/home/someone/Music/Kylyn's alarms/wake up.ogg",
+        pills.Delivery.SoundFile);
+    Check("a pending alarm has no outcome", pills.Outcome is null && !pills.IsSpent);
+
+    var stood = back.Current.Alarms[1];
+    Check("disabled round trips", !stood.IsEnabled);
+    Check("the outcome round trips", stood.Outcome == AlarmOutcome.Missed, stood.Outcome);
+    Check("a missed alarm reports the time it was due, not when it was found",
+        stood.FiredAt == When(2026, 9, 5, 14, 30), $"{stood.FiredAt}");
+
+    // Re-arming is what an edited time does. Leaving the outcome on would mean
+    // the new time silently never arrives.
+    stood.Rearm();
+    Check("re-arming clears the outcome", !stood.IsSpent && stood.FiredAt is null && !stood.Acknowledged);
+}
+
+// ---- Alarms: a file that cannot be read is kept, not overwritten ----
+{
+    var badDir = Path.Combine(root, "alarms-bad");
+    Directory.CreateDirectory(badDir);
+    var badFile = Path.Combine(badDir, "alarms.json");
+
+    File.WriteAllText(badFile, "{ this is not json at all");
+
+    var alarmStore = new AlarmStore(badDir);
+    Check("an unreadable alarms file is reported", alarmStore.LoadError is not null, alarmStore.LoadError);
+    Check("it is set aside rather than deleted", File.Exists(badFile + ".bad"));
+    Check("the broken contents are still there",
+        File.ReadAllText(badFile + ".bad").Contains("not json at all"));
+    Check("and the app carries on with no alarms", alarmStore.Current.Alarms.Count == 0);
+
+    // Saving now must work: the broken file is out of the way, so there is
+    // nothing left to destroy.
+    alarmStore.Current.Alarms.Add(new Alarm { Label = "Fresh start" });
+    Check("a new file can be written once the old one is safe", alarmStore.Save());
+    Check("and it reads back", new AlarmStore(badDir).Current.Alarms.Count == 1);
+
+    // A second casualty must not overwrite the first one's remains.
+    File.WriteAllText(badFile, "{ broken again");
+    var again = new AlarmStore(badDir);
+    Check("a second bad file gets its own name", File.Exists(badFile + ".2.bad"),
+        string.Join(",", Directory.EnumerateFiles(badDir).Select(Path.GetFileName)));
+    Check("and the first one is untouched",
+        File.ReadAllText(badFile + ".bad").Contains("not json at all"));
+    Check("the second is reported too", again.LoadError is not null);
+}
+
+// ---- Alarms: hand-edited files are repaired, not rejected ----
+{
+    var oddDir = Path.Combine(root, "alarms-odd");
+    Directory.CreateDirectory(oddDir);
+    var oddFile = Path.Combine(oddDir, "alarms.json");
+
+    // Valid JSON, but every field the user could plausibly get wrong by hand.
+    File.WriteAllText(oddFile, """
+    {
+      "alarms": [
+        {},
+        { "id": "  ", "label": "   ", "schedule": { "kind": "" },
+          "delivery": { "soundFile": "  " } },
+        { "label": "Half spent", "outcome": "nonsense" },
+        { "label": "Spent with no time", "outcome": "missed",
+          "schedule": { "kind": "once", "at": "2026-09-05T14:30:00+00:00" } }
+      ]
+    }
+    """);
+
+    var alarmStore = new AlarmStore(oddDir);
+    Check("valid-but-odd JSON is not treated as corrupt", alarmStore.LoadError is null, alarmStore.LoadError);
+    Check("every alarm survived", alarmStore.Current.Alarms.Count == 4);
+    Check("an empty object still gets an id and a label",
+        alarmStore.Current.Alarms.All(a => !string.IsNullOrWhiteSpace(a.Id))
+        && alarmStore.Current.Alarms[0].Label == Alarm.DefaultLabel);
+    Check("ids are unique, so the list can tell them apart",
+        alarmStore.Current.Alarms.Select(a => a.Id).Distinct().Count() == 4);
+    Check("a blank kind falls back to once",
+        alarmStore.Current.Alarms[1].Schedule.Kind == AlarmSchedule.OnceKind);
+    Check("a blank sound path means the default, not a path to nowhere",
+        alarmStore.Current.Alarms[1].Delivery.SoundFile is null);
+    Check("an outcome nobody recognises is cleared rather than left stuck",
+        alarmStore.Current.Alarms[2].Outcome is null);
+    Check("a spent alarm with no fired time falls back to when it was due",
+        alarmStore.Current.Alarms[3].FiredAt == When(2026, 9, 5, 14, 30),
+        $"{alarmStore.Current.Alarms[3].FiredAt}");
+}
+
+// ---- Alarms: a schedule this build does not understand survives a save ----
+{
+    var fwdDir = Path.Combine(root, "alarms-forward");
+    Directory.CreateDirectory(fwdDir);
+    var fwdFile = Path.Combine(fwdDir, "alarms.json");
+
+    // What a later version writing a weekly repeat would leave behind, plus a
+    // whole field this build has never heard of.
+    File.WriteAllText(fwdFile, """
+    {
+      "alarms": [
+        {
+          "id": "weekly1",
+          "label": "Gym",
+          "schedule": { "kind": "weekly", "time": "08:00:00", "days": [1, 3, 5] },
+          "delivery": { "sound": true, "notify": true, "banner": true },
+          "snooze": { "minutes": 9 }
+        }
+      ]
+    }
+    """);
+
+    var alarmStore = new AlarmStore(fwdDir);
+    Check("a weekly alarm loads without complaint", alarmStore.Current.Alarms.Count == 1
+        && alarmStore.LoadError is null);
+
+    var weekly = alarmStore.Current.Alarms[0];
+    Check("this build knows it cannot handle it", !weekly.Schedule.IsSupported);
+    Check("its kind is left alone rather than reset to once",
+        weekly.Schedule.Kind == "weekly", weekly.Schedule.Kind);
+
+    // The point of the whole exercise: editing something unrelated and saving
+    // must not strip the parts this build could not parse. Losing "days" here
+    // would leave a repeating alarm that no version can make sense of, sitting
+    // in the list looking fine and never going off again.
+    weekly.Label = "Gym (renamed here)";
+    Check("it saves", alarmStore.Save());
+
+    var raw = File.ReadAllText(fwdFile);
+    Check("the days it repeats on survived a save by a build that cannot read them",
+        raw.Contains("\"days\""), raw);
+    Check("and so did a field this build has never heard of", raw.Contains("\"snooze\""));
+    Check("while the edit that was made did land", raw.Contains("Gym (renamed here)"));
+}
+
+// ---- Alarms: the file is ours, so it must not unharden the directory ----
+if (!OperatingSystem.IsWindows())
+{
+    var withAlarms = Path.Combine(root, "alarms-beside-vaults");
+    new VaultStore(withAlarms).CreateFolder("Notes");
+    var alarms = new AlarmStore(withAlarms);
+    alarms.Current.Alarms.Add(new Alarm { Label = "Wake" });
+    alarms.Save();
+
+    Check("the alarms file is owner-only, plain text or not",
+        (File.GetUnixFileMode(Path.Combine(withAlarms, "alarms.json"))
+         & (UnixFileMode.GroupRead | UnixFileMode.OtherRead)) == 0);
+
+    // Back to a directory from before the hardening existed.
+    File.SetUnixFileMode(withAlarms,
+        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+        | UnixFileMode.GroupRead | UnixFileMode.GroupExecute
+        | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+
+    VaultFileIo.TryRestrictDirectory(withAlarms);
+
+    // Exactly the trap the tracker fell into: a file the hardening does not
+    // recognise reads as "this directory is the user's", and every vault beside
+    // it stays world-readable. Silently.
+    var mode = File.GetUnixFileMode(withAlarms);
+    Check("an alarms file beside the vaults does not disable directory hardening",
+        (mode & (UnixFileMode.GroupRead | UnixFileMode.OtherRead)) == 0, mode.ToString());
+
+    // The wreckage of a failed load has to count as ours too, or a corrupt
+    // alarms file would be enough to unharden the directory it sits in.
+    File.WriteAllText(Path.Combine(withAlarms, "alarms.json.bad"), "{ broken");
+    File.SetUnixFileMode(withAlarms,
+        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+        | UnixFileMode.GroupRead | UnixFileMode.GroupExecute
+        | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+    VaultFileIo.TryRestrictDirectory(withAlarms);
+
+    Check("nor does a set-aside broken one",
+        (File.GetUnixFileMode(withAlarms) & (UnixFileMode.GroupRead | UnixFileMode.OtherRead)) == 0,
+        File.GetUnixFileMode(withAlarms).ToString());
+}
+
+// ---- Alarms: relocation and backups carry the file along ----
+{
+    var aFrom = Path.Combine(root, "alarms-move-from");
+    var aTo = Path.Combine(root, "alarms-move-to");
+    Directory.CreateDirectory(aFrom);
+    Directory.CreateDirectory(aTo);
+
+    new VaultStore(aFrom).CreateFolder("Notes");
+    var moving = new AlarmStore(aFrom);
+    moving.Current.Alarms.Add(new Alarm { Label = "Comes along" });
+    moving.Save();
+
+    var movePlan = StorageRelocator.Plan(aFrom, aTo);
+    Check("the alarms file is planned for", movePlan.Files.Contains("alarms.json"),
+        string.Join(",", movePlan.Files));
+    Check("the move succeeds", StorageRelocator.Move(movePlan, aFrom, aTo) is null);
+    Check("the alarms arrived", new AlarmStore(aTo).Current.Alarms.Count == 1);
+    Check("and did not stay behind", !File.Exists(Path.Combine(aFrom, "alarms.json")));
+
+    var mirror = Path.Combine(root, "alarms-mirror");
+    BackupService.Mirror(aTo, mirror);
+    Check("the mirror copies the alarms too", File.Exists(Path.Combine(mirror, "alarms.json")));
+
+    var zip = Path.Combine(root, "alarms-archive.zip");
+    BackupService.WriteArchive(aTo, zip);
+    using var archive = System.IO.Compression.ZipFile.OpenRead(zip);
+    Check("and so does the archive",
+        archive.Entries.Any(e => e.Name == "alarms.json"),
+        string.Join(",", archive.Entries.Select(e => e.Name)));
+}
+
 Directory.Delete(root, true);
 Console.WriteLine(failures == 0 ? "\nALL PASSED" : $"\n{failures} FAILURE(S)");
 return failures == 0 ? 0 : 1;

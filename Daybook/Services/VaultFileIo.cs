@@ -30,6 +30,18 @@ public static class VaultFileIo
     private static readonly string[] ManagedExtensions = { VaultExtension, TrackerExtension };
 
     /// <summary>
+    /// Files this application owns that are known by name rather than by
+    /// extension. The alarms file is plain JSON on purpose — alarms have to be
+    /// readable before anything is unlocked — so it cannot be told apart by a
+    /// suffix of its own, and being unrecognised here would be enough to switch
+    /// off the directory hardening for the encrypted files sitting next to it.
+    /// </summary>
+    private static readonly string[] ManagedNames = { AlarmsFileName };
+
+    /// <summary>The alarms file, stored beside the vaults. See <see cref="Services.AlarmStore"/>.</summary>
+    public const string AlarmsFileName = "alarms.json";
+
+    /// <summary>
     /// UTF-8 without a BOM. <c>Encoding.UTF8</c> emits one, which every standard
     /// JSON parser rejects — and the whole point of this format is that a file
     /// stays inspectable and recoverable with ordinary tools.
@@ -194,7 +206,12 @@ public static class VaultFileIo
     public static bool IsManagedFileName(string name) =>
         ManagedExtensions.Any(ext =>
             name.EndsWith(ext, StringComparison.Ordinal)
-            || name.EndsWith(ext + ".tmp", StringComparison.Ordinal));
+            || name.EndsWith(ext + ".tmp", StringComparison.Ordinal))
+        // Prefix rather than equality, so the half-written "alarms.json.tmp" and
+        // the set-aside "alarms.json.bad" are ours as well. Anything left behind
+        // by a crash mid-save is exactly when the directory must stay locked
+        // down, and an unrecognised straggler would unlock it.
+        || ManagedNames.Any(known => name.StartsWith(known, StringComparison.Ordinal));
 
     /// <summary>
     /// Best-effort 0600 on a stored file. Silently ignored where the platform
