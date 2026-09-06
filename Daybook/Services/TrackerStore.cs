@@ -102,7 +102,8 @@ public sealed class TrackerStore
 
         if (!VaultCrypto.TryOpen(
                 file.Protection, password, BoxContext.Tracker(file.Id, file.SaveCounter),
-                out var secret, out var json))
+                out var secret, out var json,
+                BoxContext.UncountedTracker(file.Id)))
             return false;
 
         key = secret;

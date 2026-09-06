@@ -518,6 +518,171 @@ var store = new VaultStore(root);
         !store.TryOpenProtected(impostor, "folder-pass", out _, out _));
 }
 
+// ---- 6c-2. A vault sealed after the binding but before the counter ----
+//
+// The regression that locked a real folder out. Boxes were first bound to
+// "vault:{id}"; the save counter was then folded into that string, making it
+// "vault:{id}:{n}" — but the box version stayed at 1, so nothing marked which of
+// the two a given file had been sealed under. Every folder saved in that window
+// was looked up under an identity it was never sealed with, and a changed
+// identity fails the tag check exactly as a wrong password does. The user was
+// told their password was incorrect, on a correct password and intact data.
+//
+// The shape matters, and this is the shape that bites: version 1, and a file
+// with no counter of its own. Written through the store's own reader and opened
+// through TryOpenProtected, because the bug lived in the identity the caller
+// hands down, not in VaultCrypto — a test that called Decrypt with a
+// hand-picked context would pass while the app stayed locked out.
+{
+    var oldKey = SecretKey.Create("counter-pass", fast);
+    var fileId = Guid.NewGuid().ToString("n");
+    var payloadJson = JsonSerializer.Serialize(new FolderPayload
+    {
+        Tabs = { new TabData { Title = "Notes" } },
+    });
+
+    // Sealed by hand under the era's own recipe — the "sowrite-box-v1" domain
+    // separator and the counter-less context — rather than by asking the current
+    // code to reproduce it. That is the point of the test: if production ever
+    // stops being able to rebuild this exact associated data, this has to fail,
+    // and it cannot do that if it is built from the same code it is checking.
+    var oldNonce = System.Security.Cryptography.RandomNumberGenerator.GetBytes(12);
+    var oldBox = new ProtectedBox
+    {
+        Version = ProtectedBox.UncountedVersion,
+        Kdf = oldKey.Kdf.Clone(),
+        Salt = Convert.ToBase64String(oldKey.Salt),
+        Nonce = Convert.ToBase64String(oldNonce),
+        Hint = "before the counter",
+    };
+
+    static byte[] LegacyAad(string domain, string context, ProtectedBox box)
+    {
+        var sb = new System.Text.StringBuilder();
+        void Append(string f) => sb.Append(f.Length).Append(':').Append(f).Append(';');
+        Append(domain);
+        Append(context);
+        Append(box.Kdf.MemoryKib.ToString());
+        Append(box.Kdf.Iterations.ToString());
+        Append(box.Kdf.Parallelism.ToString());
+        Append(box.Salt);
+        Append(box.Nonce);
+        Append(box.Hint ?? "");
+        return System.Text.Encoding.UTF8.GetBytes(sb.ToString());
+    }
+
+    {
+        var plain = System.Text.Encoding.UTF8.GetBytes(payloadJson);
+        var cipher = new byte[plain.Length];
+        var tag = new byte[16];
+        using var aes = new System.Security.Cryptography.AesGcm(oldKey.Key, 16);
+        aes.Encrypt(oldNonce, plain, cipher, tag,
+            LegacyAad("sowrite-box-v1", "vault:" + fileId, oldBox));
+
+        var blob = new byte[cipher.Length + 16];
+        cipher.CopyTo(blob, 0);
+        tag.CopyTo(blob, cipher.Length);
+        oldBox.Data = Convert.ToBase64String(blob);
+    }
+
+    var countlessPath = Path.Combine(store.RootDirectory, "Countless" + VaultStore.Extension);
+    File.WriteAllText(countlessPath,
+        $"{{\"v\":1,\"id\":\"{fileId}\",\"title\":\"Countless\","
+        + "\"modified\":\"2026-01-01T00:00:00Z\",\"protection\":"
+        + JsonSerializer.Serialize(oldBox) + "}");
+
+    // The absent counter is the whole point: present it would read back as the
+    // number it was sealed with and nothing would have broken.
+    Check("the file really has no save counter", !File.ReadAllText(countlessPath).Contains("\"n\""));
+
+    var countless = store.ReadFile(countlessPath);
+    Check("it reads back at counter zero", countless.SaveCounter == 0, $"{countless.SaveCounter}");
+    Check("a folder sealed before the counter still opens",
+        store.TryOpenProtected(countless, "counter-pass", out var countlessKey, out var countlessPayload)
+        && countlessPayload!.Tabs[0].Title == "Notes");
+    Check("and a wrong password is still refused",
+        !store.TryOpenProtected(store.ReadFile(countlessPath), "nope", out _, out _));
+
+    // Saving upgrades it to the counted format, and the old identity stops
+    // applying — the compatibility path is for reading, never for writing.
+    store.ApplyPayload(countless, countlessPayload!, countlessKey);
+    store.Save(countlessPath, countless);
+
+    var upgradedFile = store.ReadFile(countlessPath);
+    Check("saving upgrades it past the uncounted format",
+        upgradedFile.Protection!.Version == ProtectedBox.CurrentVersion,
+        $"{upgradedFile.Protection!.Version}");
+    Check("the save counter is now recorded", upgradedFile.SaveCounter == 1,
+        $"{upgradedFile.SaveCounter}");
+    Check("and it opens under the counted identity",
+        store.TryOpenProtected(upgradedFile, "counter-pass", out _, out var upgradedPayload)
+        && upgradedPayload!.Tabs[0].Title == "Notes");
+
+    // Rewriting the marker down to 1 does not shed the counter. One of the three
+    // recipes tried for a version-1 box is the current one, so the box still
+    // opens — but it opens under an identity that has the counter in it, which
+    // is the property that matters. Moving the number does not weaken anything;
+    // only a matching tag does.
+    var downgraded = store.ReadFile(countlessPath);
+    downgraded.Protection!.Version = ProtectedBox.UncountedVersion;
+    downgraded.SaveCounter = 0;
+    Check("rewriting the marker down does not let the counter be rewound",
+        !store.TryOpenProtected(downgraded, "counter-pass", out _, out _));
+
+    // And the counter is genuinely bound once the file is at the new format.
+    var rewound = store.ReadFile(countlessPath);
+    rewound.SaveCounter = 0;
+    Check("an upgraded file is bound to its counter",
+        !store.TryOpenProtected(rewound, "counter-pass", out _, out _));
+
+    // The middle era: the counter had joined the identity but the rename had not
+    // yet rewritten the domain separator. Also marked version 1, and it has to
+    // open too — a folder last saved in that window is just as locked out.
+    var midKey = SecretKey.Create("middle-pass", fast);
+    var midId = Guid.NewGuid().ToString("n");
+    var midNonce = System.Security.Cryptography.RandomNumberGenerator.GetBytes(12);
+    var midBox = new ProtectedBox
+    {
+        Version = ProtectedBox.UncountedVersion,
+        Kdf = midKey.Kdf.Clone(),
+        Salt = Convert.ToBase64String(midKey.Salt),
+        Nonce = Convert.ToBase64String(midNonce),
+    };
+    {
+        var plain = System.Text.Encoding.UTF8.GetBytes(payloadJson);
+        var cipher = new byte[plain.Length];
+        var tag = new byte[16];
+        using var aes = new System.Security.Cryptography.AesGcm(midKey.Key, 16);
+        aes.Encrypt(midNonce, plain, cipher, tag,
+            LegacyAad("sowrite-box-v1", $"vault:{midId}:7", midBox));
+
+        var blob = new byte[cipher.Length + 16];
+        cipher.CopyTo(blob, 0);
+        tag.CopyTo(blob, cipher.Length);
+        midBox.Data = Convert.ToBase64String(blob);
+    }
+
+    var midPath = Path.Combine(store.RootDirectory, "Middle" + VaultStore.Extension);
+    File.WriteAllText(midPath,
+        $"{{\"v\":1,\"id\":\"{midId}\",\"n\":7,\"title\":\"Middle\","
+        + "\"modified\":\"2026-01-01T00:00:00Z\",\"protection\":"
+        + JsonSerializer.Serialize(midBox) + "}");
+
+    var mid = store.ReadFile(midPath);
+    Check("it kept its counter", mid.SaveCounter == 7, $"{mid.SaveCounter}");
+    Check("a folder sealed under the old domain separator still opens",
+        store.TryOpenProtected(mid, "middle-pass", out _, out var midPayload)
+        && midPayload!.Tabs[0].Title == "Notes");
+    Check("and a wrong password is still refused there",
+        !store.TryOpenProtected(store.ReadFile(midPath), "nope", out _, out _));
+
+    // Its counter is bound, unlike the uncounted era's.
+    var midRewound = store.ReadFile(midPath);
+    midRewound.SaveCounter = 6;
+    Check("the old-domain box is still bound to its counter",
+        !store.TryOpenProtected(midRewound, "middle-pass", out _, out _));
+}
+
 // ---- 6d. A file that has gone backwards is noticed ----
 //
 // An older copy of a vault is valid: same key, opens cleanly, nothing inside it

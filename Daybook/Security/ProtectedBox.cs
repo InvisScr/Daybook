@@ -37,9 +37,23 @@ public sealed class ProtectedBox
 {
     /// <summary>
     /// The newest box format: ciphertext bound to its own envelope and to the
-    /// identity of the thing it protects, through GCM's associated data.
+    /// identity of the thing it protects, through GCM's associated data, with
+    /// the save counter part of that identity.
     /// </summary>
-    public const int CurrentVersion = 1;
+    public const int CurrentVersion = 2;
+
+    /// <summary>
+    /// The first bound format — and, awkwardly, three formats rather than one.
+    ///
+    /// Two changes to the associated data were made without moving this number:
+    /// the save counter joining a vault's identity, and the rename rewriting the
+    /// domain separator from "sowrite-box-v1" to "daybook-box-v1". A box marked
+    /// 1 may therefore have been sealed under any of the three, and nothing in
+    /// the file distinguishes them, so all three are tried when opening one.
+    /// See the note in <c>VaultCrypto.Decrypt</c>. Version 2 exists so that
+    /// ambiguity stops growing.
+    /// </summary>
+    public const int UncountedVersion = 1;
 
     /// <summary>
     /// Which format this box was written in. Absent — and so zero — in every

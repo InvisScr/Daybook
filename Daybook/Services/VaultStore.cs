@@ -98,7 +98,8 @@ public sealed class VaultStore
 
         if (!VaultCrypto.TryOpen(
                 file.Protection, password, BoxContext.Vault(file.Id, file.SaveCounter),
-                out var secret, out var json))
+                out var secret, out var json,
+                BoxContext.UncountedVault(file.Id)))
             return false;
 
         key = secret;

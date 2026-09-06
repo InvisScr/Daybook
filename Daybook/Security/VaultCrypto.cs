@@ -107,6 +107,22 @@ public static class VaultCrypto
     private const int KeyBytes = 32;
 
     /// <summary>
+    /// The domain separator that opens every associated-data string, so a box
+    /// from this application cannot be reinterpreted as one from somewhere else.
+    /// </summary>
+    private const string Domain = "daybook-box-v1";
+
+    /// <summary>
+    /// The same separator as it read before the application was renamed.
+    ///
+    /// It is cryptographic input, not a user-visible string, and the rename
+    /// replaced it along with the prose. Every box sealed before that carries a
+    /// tag computed over the old spelling, so it is the only thing that opens
+    /// them. Nothing is written under it.
+    /// </summary>
+    private const string LegacyDomain = "sowrite-box-v1";
+
+    /// <summary>
     /// Argon2id. Memory-hard by design, which is what makes offline guessing
     /// against a stolen vault file expensive.
     /// </summary>
@@ -143,10 +159,10 @@ public static class VaultCrypto
     /// hint containing the separator would otherwise let two different sets of
     /// fields produce the same associated data.
     /// </summary>
-    private static byte[] AssociatedData(string context, ProtectedBox box)
+    private static byte[] AssociatedData(string domain, string context, ProtectedBox box)
     {
         var sb = new StringBuilder();
-        Append(sb, "daybook-box-v1");
+        Append(sb, domain);
         Append(sb, context);
         Append(sb, box.Kdf.MemoryKib.ToString(CultureInfo.InvariantCulture));
         Append(sb, box.Kdf.Iterations.ToString(CultureInfo.InvariantCulture));
@@ -191,7 +207,7 @@ public static class VaultCrypto
         var tag = new byte[TagBytes];
 
         using var aes = new AesGcm(secret.Key, TagBytes);
-        aes.Encrypt(nonce, bytes, cipher, tag, AssociatedData(context, box));
+        aes.Encrypt(nonce, bytes, cipher, tag, AssociatedData(Domain, context, box));
         CryptographicOperations.ZeroMemory(bytes);
 
         // Tag is appended to the ciphertext so the pair travels as one blob.
@@ -207,7 +223,14 @@ public static class VaultCrypto
     /// Decrypts a box with an already-derived key, checking that it really is
     /// the box belonging to <paramref name="context"/>.
     /// </summary>
-    public static string Decrypt(SecretKey secret, ProtectedBox box, string context)
+    /// <param name="uncountedContext">
+    /// The identity this box would have been sealed under before the save
+    /// counter joined it — see <see cref="ProtectedBox.UncountedVersion"/>.
+    /// Null where the identity never changed, which is every context except a
+    /// vault's and a tracker's.
+    /// </param>
+    public static string Decrypt(
+        SecretKey secret, ProtectedBox box, string context, string? uncountedContext = null)
     {
         var nonce = DecodeOrThrow(box.Nonce, "nonce");
         var combined = DecodeOrThrow(box.Data, "ciphertext");
@@ -224,33 +247,67 @@ public static class VaultCrypto
         var cipherLen = combined.Length - TagBytes;
         var plain = new byte[cipherLen];
 
-        // Version zero is a file written before boxes were bound to anything,
-        // and opens without associated data. This is not a fallback: a bound box
-        // whose version was rewritten to zero lands here and fails the tag
-        // check, which is what stops the marker being used to strip the binding.
-        // Such a file is upgraded the next time it is saved.
-        var aad = box.Version >= ProtectedBox.CurrentVersion
-            ? AssociatedData(context, box)
-            : Array.Empty<byte>();
-
         using var aes = new AesGcm(secret.Key, TagBytes);
-        try
+
+        bool Opens(byte[] aad)
         {
-            aes.Decrypt(
-                nonce,
-                combined.AsSpan(0, cipherLen),
-                combined.AsSpan(cipherLen, TagBytes),
-                plain,
-                aad);
+            try
+            {
+                aes.Decrypt(
+                    nonce,
+                    combined.AsSpan(0, cipherLen),
+                    combined.AsSpan(cipherLen, TagBytes),
+                    plain,
+                    aad);
+                return true;
+            }
+            catch (AuthenticationTagMismatchException)
+            {
+                // AesGcm clears the destination on a failed tag, so the buffer
+                // is safe to hand to the next candidate.
+                return false;
+            }
         }
-        catch (AuthenticationTagMismatchException)
+
+        // Version zero predates the binding entirely and opens with no
+        // associated data. That is one exact recipe, not a permissive one: a
+        // bound box relabelled to zero fails here, which is what stops the
+        // marker being used to strip the binding.
+        var opened = box.Version switch
         {
-            throw new WrongPasswordException();
-        }
+            0 => Opens(Array.Empty<byte>()),
+            ProtectedBox.UncountedVersion => OpensAsUncounted(),
+            _ => Opens(AssociatedData(Domain, context, box)),
+        };
+
+        if (!opened) throw new WrongPasswordException();
 
         var text = Encoding.UTF8.GetString(plain);
         CryptographicOperations.ZeroMemory(plain);
         return text;
+
+        // Version one is the awkward one: three different recipes were written
+        // under that single marker, because neither the save counter joining the
+        // identity nor the rename rewriting the domain separator moved the
+        // version with it. Nothing in the file says which of the three it is, so
+        // the only way to read those files is to try each.
+        //
+        // Trying candidates costs nothing an attacker can use. Each is a full
+        // tag check under a key that still has to come from the right password,
+        // and all three are identities this application genuinely wrote. The one
+        // real effect is that a version-one vault box is bound to "one of these"
+        // rather than to exactly one — which is the weakness those files already
+        // had, and it ends the moment the file is saved and rewritten at the
+        // current version under a single recipe.
+        bool OpensAsUncounted() =>
+            // Newest first: since the rename, and with the counter bound in.
+            Opens(AssociatedData(Domain, context, box))
+            // Before the rename, counter already bound in.
+            || Opens(AssociatedData(LegacyDomain, context, box))
+            // Before the counter was part of a vault's or tracker's identity.
+            || (uncountedContext is not null
+                && uncountedContext != context
+                && Opens(AssociatedData(LegacyDomain, uncountedContext, box)));
     }
 
     /// <summary>
@@ -280,12 +337,13 @@ public static class VaultCrypto
     /// </summary>
     public static bool TryOpen(
         ProtectedBox box, string password, string context,
-        out SecretKey? secret, out string? plaintext)
+        out SecretKey? secret, out string? plaintext,
+        string? uncountedContext = null)
     {
         var candidate = SecretKey.ForBox(password, box);
         try
         {
-            plaintext = Decrypt(candidate, box, context);
+            plaintext = Decrypt(candidate, box, context, uncountedContext);
             secret = candidate;
             return true;
         }
@@ -325,6 +383,22 @@ public static class BoxContext
 
     public static string Tracker(string fileId, long saveCounter) =>
         $"tracker:{fileId}:{saveCounter.ToString(CultureInfo.InvariantCulture)}";
+
+    /// <summary>
+    /// What <see cref="Vault"/> returned before the save counter was part of a
+    /// file's identity, for boxes at <see cref="ProtectedBox.UncountedVersion"/>.
+    ///
+    /// The counter was folded into these two strings without the box version
+    /// moving with it, so files saved in that window were sealed under one
+    /// identity and afterwards looked up under another. A changed identity is
+    /// indistinguishable from a changed key, so those files reported an
+    /// incorrect password — for a password the user had typed correctly, on data
+    /// that was never damaged. Kept for reading only; nothing is written here.
+    /// </summary>
+    public static string UncountedVault(string fileId) => "vault:" + fileId;
+
+    /// <summary>The counter-less form of <see cref="Tracker"/>. See <see cref="UncountedVault"/>.</summary>
+    public static string UncountedTracker(string fileId) => "tracker:" + fileId;
 
     public static string Tab(string tabId) => "tab:" + tabId;
     public static string Document(string documentId) => "doc:" + documentId;
