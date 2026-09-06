@@ -1571,6 +1571,14 @@ var store = new VaultStore(root);
     var a = new VaultStore(from);
     a.CreateFolder("Alpha");
     a.CreateFolder("Beta");
+
+    // A tracker beside the vaults. The plan globbed "*.swv" for a long time
+    // after trackers arrived, so a relocation left every tracker behind at the
+    // old path without saying so — the whole history of whatever was being
+    // tracked, silently orphaned. This is the case that caught it.
+    var trackerPath = new TrackerStore(from).Create("Steps");
+    var trackerName = Path.GetFileName(trackerPath);
+
     File.WriteAllText(Path.Combine(from, "notes.txt"), "not a vault");
 
     var fromSettings = Path.Combine(from, "settings.json");
@@ -1578,7 +1586,9 @@ var store = new VaultStore(root);
     File.WriteAllText(fromSettings, """{"theme":"Dark"}""");
 
     var plan = StorageRelocator.Plan(from, to, fromSettings, toSettings);
-    Check("the plan counts only vault files", plan.Files.Count == 2, string.Join(",", plan.Files));
+    Check("the plan counts every managed file", plan.Files.Count == 3, string.Join(",", plan.Files));
+    Check("the plan includes the tracker", plan.Files.Contains(trackerName),
+        string.Join(",", plan.Files));
     Check("the plan includes the settings file", plan.MovesSettings);
     Check("nothing collides in an empty destination", !plan.HasCollisions);
     Check("a clean plan validates", StorageRelocator.Validate(plan, to, toSettings) is null);
@@ -1590,8 +1600,10 @@ var store = new VaultStore(root);
     Check("a clean move reports no failure",
         StorageRelocator.Move(plan, from, to, fromSettings, toSettings) is null);
     Check("both vaults arrived", new VaultStore(to).ListFolders().Count == 2);
-    Check("the source directory has no vaults left",
-        !Directory.EnumerateFiles(from, "*" + VaultStore.Extension).Any());
+    Check("the tracker arrived too", File.Exists(Path.Combine(to, trackerName)));
+    Check("the source directory has nothing managed left",
+        !Directory.EnumerateFiles(from)
+            .Any(f => VaultFileIo.IsManagedFileName(Path.GetFileName(f))));
     Check("the settings file arrived", File.Exists(toSettings) && !File.Exists(fromSettings));
     Check("an unrelated file is left alone", File.Exists(Path.Combine(from, "notes.txt")));
 

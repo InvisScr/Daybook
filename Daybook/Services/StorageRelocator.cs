@@ -40,7 +40,7 @@ public sealed record RelocationResult(RelocationStatus Status, string? Message)
 }
 
 /// <summary>What a relocation would do, so the user can be shown it before it happens.</summary>
-/// <param name="Files">Names of the vault files that would move.</param>
+/// <param name="Files">Names of the managed files that would move — see <see cref="VaultFileIo.IsManagedFileName"/>.</param>
 /// <param name="MovesSettings">Whether the settings file would move too.</param>
 /// <param name="Collisions">Names that already exist at the destination.</param>
 public sealed record RelocationPlan(
@@ -80,9 +80,17 @@ public static class StorageRelocator
 
         if (!AppPaths.SamePath(fromDirectory, toDirectory) && Directory.Exists(fromDirectory))
         {
-            foreach (var path in Directory.EnumerateFiles(fromDirectory, "*" + VaultStore.Extension))
+            foreach (var path in Directory.EnumerateFiles(fromDirectory))
             {
                 var name = Path.GetFileName(path);
+
+                // Everything this application manages, not just the folders. This
+                // globbed "*.swv" for as long as vaults were the only thing in the
+                // directory, and went on doing so after trackers and alarms moved
+                // in beside them — so relocating left them behind at the old path,
+                // silently, which is the one way this feature can lose data.
+                if (!VaultFileIo.IsManagedFileName(name)) continue;
+
                 files.Add(name);
 
                 if (File.Exists(Path.Combine(toDirectory, name))) collisions.Add(name);

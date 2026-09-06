@@ -708,7 +708,9 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         var parts = new List<string>();
 
         if (plan.Files.Count > 0)
-            parts.Add($"{plan.Files.Count} folder{(plan.Files.Count == 1 ? "" : "s")} "
+            // "Files" rather than "folders": the plan covers trackers and alarms
+            // as well, and counting them as folders misreported what was moving.
+            parts.Add($"{plan.Files.Count} file{(plan.Files.Count == 1 ? "" : "s")} "
                       + $"will move to {dataDirectory}.");
 
         if (plan.MovesSettings)
