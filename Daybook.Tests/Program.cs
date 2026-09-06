@@ -1189,13 +1189,13 @@ var store = new VaultStore(root);
     Check("a bare tilde expands", AppPaths.Expand("~") == home);
     Check("a tilde path expands", AppPaths.Expand("~/vaults") == Path.Combine(home, "vaults"));
     Check("a tilde mid-path is left alone", AppPaths.Expand("/opt/~/x") == "/opt/~/x");
-    Environment.SetEnvironmentVariable("SOWRITE_TEST_DIR", "/srv/vaults");
-    Check("$VAR expands", AppPaths.Expand("$SOWRITE_TEST_DIR/a") == "/srv/vaults/a");
-    Check("${VAR} expands", AppPaths.Expand("${SOWRITE_TEST_DIR}/a") == "/srv/vaults/a");
+    Environment.SetEnvironmentVariable("DAYBOOK_TEST_DIR", "/srv/vaults");
+    Check("$VAR expands", AppPaths.Expand("$DAYBOOK_TEST_DIR/a") == "/srv/vaults/a");
+    Check("${VAR} expands", AppPaths.Expand("${DAYBOOK_TEST_DIR}/a") == "/srv/vaults/a");
     // Collapsing an undefined variable to nothing would point the app at "/a"
     // and quietly create a second, empty vault directory.
     Check("an undefined variable is left as written",
-        AppPaths.Expand("$SOWRITE_NOT_SET/a") == "$SOWRITE_NOT_SET/a");
+        AppPaths.Expand("$DAYBOOK_NOT_SET/a") == "$DAYBOOK_NOT_SET/a");
     Check("a lone dollar is not a variable", AppPaths.Expand("/a/$/b") == "/a/$/b");
     Check("a trailing dollar is not a variable", AppPaths.Expand("/a/b$") == "/a/b$");
     // Names start with a letter or underscore, as in the shell, so a path
@@ -1211,14 +1211,14 @@ var store = new VaultStore(root);
     Check("~user is reported as unsupported", tildeUser is not null, tildeUser);
     AppPaths.Expand("~/vaults", out var tildeOk);
     Check("~/ is still fine", tildeOk is null, tildeOk);
-    Environment.SetEnvironmentVariable("SOWRITE_TEST_DIR", null);
+    Environment.SetEnvironmentVariable("DAYBOOK_TEST_DIR", null);
 
     // An unexpanded variable must not be taken literally. A desktop session
     // routinely lacks a variable that is set in a shell rc, and treating
     // "$MYVAULTS/data" as a relative path creates a directory actually named
     // "$MYVAULTS" under the app folder, reports it as a location the user
     // chose, and shows an empty folder list while their vaults sit elsewhere.
-    File.WriteAllText(pointer, """{"dataDirectory": "$SOWRITE_NOT_SET/data"}""");
+    File.WriteAllText(pointer, """{"dataDirectory": "$DAYBOOK_NOT_SET/data"}""");
     var unset = AppPaths.Resolve(app);
     Check("an unset variable falls back to the default",
         unset.DataDirectory == AppPaths.DefaultDataDirectory, unset.DataDirectory);
@@ -1226,7 +1226,7 @@ var store = new VaultStore(root);
         !unset.DataDirectoryIsConfigured);
     Check("an unset variable is explained", unset.PointerError is not null, unset.PointerError);
     Check("no directory named after the variable was invented",
-        !Directory.Exists(Path.Combine(app, "$SOWRITE_NOT_SET")));
+        !Directory.Exists(Path.Combine(app, "$DAYBOOK_NOT_SET")));
 
     // A directory whose NAME contains a dollar is a real path, not a variable
     // reference. It reaches WritePointer from the folder picker, and the pointer
@@ -1269,13 +1269,13 @@ var store = new VaultStore(root);
     }
 
     // A variable that IS set still works.
-    Environment.SetEnvironmentVariable("SOWRITE_TEST_ROOT", Path.Combine(root, "via-env"));
-    File.WriteAllText(pointer, """{"dataDirectory": "$SOWRITE_TEST_ROOT/data"}""");
+    Environment.SetEnvironmentVariable("DAYBOOK_TEST_ROOT", Path.Combine(root, "via-env"));
+    File.WriteAllText(pointer, """{"dataDirectory": "$DAYBOOK_TEST_ROOT/data"}""");
     var viaEnv = AppPaths.Resolve(app);
     Check("a set variable resolves",
         viaEnv.DataDirectory == Path.Combine(root, "via-env", "data"), viaEnv.DataDirectory);
     Check("a set variable is not an error", viaEnv.PointerError is null, viaEnv.PointerError);
-    Environment.SetEnvironmentVariable("SOWRITE_TEST_ROOT", null);
+    Environment.SetEnvironmentVariable("DAYBOOK_TEST_ROOT", null);
 
     File.Delete(pointer);
 

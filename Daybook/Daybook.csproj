@@ -3,10 +3,9 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
-    <!-- The project file and its directory are still named SoWrite, so both of
-         these would otherwise default to that. The assembly name in particular
-         is load-bearing: "avares://" URIs resolve against it, not the
-         namespace. -->
+    <!-- Both match the project file name and so would be the defaults anyway.
+         They are stated because the assembly name is load-bearing: "avares://"
+         URIs resolve against it, not the namespace. -->
     <AssemblyName>Daybook</AssemblyName>
     <RootNamespace>Daybook</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>

@@ -15,8 +15,8 @@ variant zooms past the ray tips. It rebuilds the rounded tile afterwards rather
 than leaving the crop full-bleed: without that the silhouette changes and it
 stops reading as the same icon as the one on the window.
 
-Requires Pillow. Writes both assets/icons (the source set) and SoWrite/Assets
-(the two the application embeds). Keep unrelated files out of SoWrite/Assets —
+Requires Pillow. Writes both assets/icons (the source set) and Daybook/Assets
+(the two the application embeds). Keep unrelated files out of Daybook/Assets —
 the csproj includes that directory wholesale as AvaloniaResource, so anything
 sitting there is compiled into the binary.
 """
@@ -109,7 +109,7 @@ def write_ico(path, entries):
 
 def main():
     icons = REPO / "assets" / "icons"
-    embedded = REPO / "SoWrite" / "Assets"
+    embedded = REPO / "Daybook" / "Assets"
 
     print("full-artwork PNGs:")
     for n in PNG_SIZES:

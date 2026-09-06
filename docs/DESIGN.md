@@ -10,7 +10,7 @@ Wine.
 ## Running
 
 ```bash
-dotnet run --project SoWrite
+dotnet run --project Daybook
 ```
 
 ## How it is organised
@@ -104,12 +104,12 @@ hand-edited file falls back to defaults rather than refusing to start.
 | **Window placement** | Saved automatically on close — position, size, maximized state, and therefore which monitor. |
 
 The built-in themes are defined in
-[ThemeManager.cs](../SoWrite/Services/ThemeManager.cs); adding one is a single
+[ThemeManager.cs](../Daybook/Services/ThemeManager.cs); adding one is a single
 palette entry. Every **built-in** theme is checked by the test suite for 7:1
 contrast on body text and 3:1 on muted text.
 
 The editor's text size is pushed into the application's resources the same way a
-palette is ([TypographyManager.cs](../SoWrite/Services/TypographyManager.cs)), so
+palette is ([TypographyManager.cs](../Daybook/Services/TypographyManager.cs)), so
 the slider resizes the real editor and saves the new size as you drag it. It is
 clamped on load as well as in the slider, so a hand-edited
 `"editorFontSize": 0` cannot produce an editor with invisible text.
@@ -117,7 +117,7 @@ clamped on load as well as in the slider, so a hand-edited
 > **FluentTheme overrides text colour on focus and hover**, with values
 > hardcoded per light/dark variant rather than taken from any palette — a
 > focused editor went pure white regardless of the theme. `TextBox:focus` and
-> `TextBox:pointerover` in [App.axaml](../SoWrite/App.axaml) put the palette back.
+> `TextBox:pointerover` in [App.axaml](../Daybook/App.axaml) put the palette back.
 > Both are load-bearing and both are covered by tests: the editor needs the
 > focus rule, the plain fields need the hover one.
 
@@ -441,7 +441,7 @@ No vault or settings file is touched before you confirm.
   the previous space or line start to the next space or line end, excluding the
   spaces. This is deliberately coarser than a normal word-select, which stops at
   punctuation and would bisect a password like `Y*jSz]&Aa}h@h2`. The Select word
-  menu item does the same thing. See [TextTokens.cs](../SoWrite/Text/TextTokens.cs).
+  menu item does the same thing. See [TextTokens.cs](../Daybook/Text/TextTokens.cs).
 - **Export** writes an unencrypted `.txt`/`.md` copy outside the vault (with a
   confirmation, since it leaves the encrypted store).
 - **The tab strip scrolls with the mouse wheel** when there are more tabs than
@@ -474,11 +474,11 @@ class.
 Two console harnesses, both exit non-zero on failure:
 
 ```bash
-dotnet run --project SoWrite.Tests     # crypto + storage round trips
-dotnet run --project SoWrite.UiTests   # drives the real UI headlessly
+dotnet run --project Daybook.Tests     # crypto + storage round trips
+dotnet run --project Daybook.UiTests   # drives the real UI headlessly
 ```
 
-`SoWrite.Tests` covers encryption round trips, wrong-password and
+`Daybook.Tests` covers encryption round trips, wrong-password and
 tamper rejection, nonce freshness, generator recipes, and the nesting rules —
 including asserting that secrets never appear in the file on disk. Renaming a
 protected folder gets its own checks, since it is a read-modify-write of a file
@@ -516,7 +516,7 @@ failing part-way puts every file back.
 > changes back to the UI thread. `Documents` is bound to a ListBox and must only
 > be mutated there. Decrypt off-thread, apply on-thread.
 
-`SoWrite.UiTests` runs the actual Avalonia views headlessly: it creates a
+`Daybook.UiTests` runs the actual Avalonia views headlessly: it creates a
 folder, adds documents, does a replace-all, renames a document by clicking its
 title, protects and locks and unlocks at both document and tab level, closes the
 folder, and re-reads the vault from disk. It drives the Storage section too:
@@ -578,7 +578,7 @@ centred fit leaves the far corner showing the page colour.
 ## Project layout
 
 ```
-SoWrite/
+Daybook/
   Security/      Argon2id + AES-GCM, SecretKey, password generator
   Text/          Whitespace-delimited token boundaries (double-click select)
   Models/        Serializable vault shapes (VaultFile, tabs, documents),

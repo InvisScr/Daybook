@@ -5,4 +5,4 @@ obj/
 .idea/
 
 # Rendered frames from the UI test harness
-SoWrite.UiTests/**/shots/
+Daybook.UiTests/**/shots/

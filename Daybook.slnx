@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="Daybook.Tests/Daybook.Tests.csproj" />
+  <Project Path="Daybook.UiTests/Daybook.UiTests.csproj" />
+  <Project Path="Daybook/Daybook.csproj" />
+</Solution>

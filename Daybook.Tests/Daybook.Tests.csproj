@@ -8,7 +8,7 @@
     <RootNamespace>Daybook.Tests</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="..\SoWrite\SoWrite.csproj" />
+    <ProjectReference Include="..\Daybook\Daybook.csproj" />
   </ItemGroup>
   <ItemGroup>
     <!-- Theme palettes live in the app project and use Avalonia colour types. -->

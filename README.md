@@ -9,7 +9,7 @@ modes share one window, picked from the rail on the left:
   hour and weekday distributions, and a month grid.
 
 ```bash
-dotnet run --project SoWrite
+dotnet run --project Daybook
 ```
 
 ## Notes
@@ -122,17 +122,17 @@ a window.
 ## Tests
 
 ```bash
-dotnet run --project SoWrite.Tests     # crypto, storage, stats — ~495 checks
-dotnet run --project SoWrite.UiTests   # drives the real UI headlessly
+dotnet run --project Daybook.Tests     # crypto, storage, stats — ~495 checks
+dotnet run --project Daybook.UiTests   # drives the real UI headlessly
 ```
 
 Both exit non-zero on failure. The UI harness writes a PNG of every screen to
-`SoWrite.UiTests/bin/Debug/net10.0/shots/`, clearing the previous run first.
+`Daybook.UiTests/bin/Debug/net10.0/shots/`, clearing the previous run first.
 
 ## Layout
 
 ```
-SoWrite/
+Daybook/
   Security/      Argon2id + AES-GCM, SecretKey, password generator
   Text/          Whitespace-delimited token boundaries
   Models/        Vault and tracker shapes, settings, custom themes
@@ -143,9 +143,10 @@ assets/icons/   Icon master and the sizes generated from it
 tools/          gen_icons.py regenerates the icon set from the master
 ```
 
-The directories are still named SoWrite while the application is called
-Daybook: the assemblies were renamed and the folders were not. So the project
-is built with `--project SoWrite`, and what it produces is `Daybook.dll`.
+The application was once called SoWrite. That name survives in exactly one
+place — `AppPaths.LegacyDirectoryName` — because an existing install keeps its
+vaults under `~/.local/share/SoWrite/`, and first launch moves them across. It
+has to keep saying SoWrite to find them.
 
 ## Known gaps
 
