@@ -139,7 +139,13 @@ SoWrite/
   Services/      Storage, backups, tracker, themes, tray, window placement
   ViewModels/    Shell, startup, folder/tab/document, tracker, dialogs
   Views/         Avalonia XAML; App.axaml holds the default palette
+assets/icons/   Icon master and the sizes generated from it
+tools/          gen_icons.py regenerates the icon set from the master
 ```
+
+The directories are still named SoWrite while the application is called
+Daybook: the assemblies were renamed and the folders were not. So the project
+is built with `--project SoWrite`, and what it produces is `Daybook.dll`.
 
 ## Known gaps
 
