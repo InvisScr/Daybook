@@ -15,6 +15,16 @@ dotnet run --project Daybook
 
 ## How it is organised
 
+Three modes share one window, picked from the rail: **Notes**, **Tracker** and
+**Alarms**. A mode is a whole side of the application rather than a screen
+within one, and each keeps its own screen while another is showing, so stepping
+across to check something does not close what you were working on.
+
+`AppMode` is persisted as a **number**, so its members are appended and never
+reordered — and the clamp that guards that number is written against the last
+mode that exists rather than a literal, because getting it wrong there does not
+fail to compile, it silently pins the application to Notes on every launch.
+
 You start on a **folder list** — just titles, nothing decrypted. Opening a
 folder gets you **tabs**, and each tab holds a **collapsed one-line listing of
 its documents**. Closing the folder saves, locks everything, and returns you to
@@ -229,6 +239,123 @@ opening somewhere unreachable.
 > restored but the compositor decides placement; the position is honoured under
 > X11/XWayland. Nothing is lost either way — the saved coordinates are simply
 > ignored.
+
+## Alarms
+
+An alarm is a time, a date, and a choice of how it should announce itself. Only
+one-off alarms exist today; repeats are the obvious next thing to want, and the
+file format is shaped so they arrive as a new schedule *kind* rather than a new
+format.
+
+### Why the alarms file is the one thing not encrypted
+
+`alarms.json` sits beside the vaults, in the clear. That is a deliberate trade
+and the reason is simple: an alarm has to be readable the moment the application
+starts, before any password has been typed, or it cannot go off on a machine
+that has just booted. An alarm clock that only works after you have
+authenticated is not an alarm clock.
+
+The cost is that the **name you give an alarm is plain text on disk**, unlike
+everything else Daybook stores. The Alarms screen and the README both say so.
+
+It is still written `0600`, and it is registered with `VaultFileIo` as a file
+the application manages. That registration matters more than it looks: the
+directory hardening treats a file it does not recognise as evidence the
+directory belongs to the user and leaves the permissions alone — so one
+unregistered plain-text file would have switched off owner-only mode for **every
+encrypted folder sitting next to it**. Trackers fell into that trap once
+already. The set-aside `alarms.json.bad` counts as ours for the same reason.
+
+### Rang, late, and missed
+
+The whole feature turns on one persisted value: `lastSeen`, a heartbeat written
+on every scheduler tick and flushed again on exit. Comparing it against the
+clock says whether anything was awake when an alarm came due.
+
+| `now - lastSeen` | `now - due` | Outcome |
+|---|---|---|
+| within 90s, and the alarm is not older than the heartbeat | any | **Rang** — the app was here. Sounds. |
+| stale | ≤ wake grace | **Late** — sounds, and names the time it was meant to be. |
+| stale | > wake grace | **Missed** — listed on the Alarms screen, silently. |
+
+The wake grace defaults to ten minutes and lives on the Alarms screen rather
+than in the settings dialog, because it is a rule about alarms. Zero disables
+late ringing.
+
+**Nothing asks the operating system why it was away.** A quit process, a
+suspended machine and a starved dispatcher are indistinguishable from outside
+and want the same answer, and asking `logind` would mean a DBus dependency to
+learn nothing that changes the outcome.
+
+Two consequences worth stating:
+
+- The **first tick happens at `Start()`**, not after the first interval. That
+  tick is the entire reason for starting: waiting would let an alarm two minutes
+  late — still worth a noise — age past the wake grace and be filed as missed.
+- The scheduler never sleeps longer than **sixty seconds**, however distant the
+  next alarm. The cap is about the heartbeat, not the alarms: sleeping six hours
+  would leave `lastSeen` six hours stale, and everything due in between would
+  then look as though the machine had been asleep.
+
+An alarm is spent once it has an outcome. Without that check the same overdue
+alarm would be found again on every tick and ring forever. Editing its time
+re-arms it — an alarm given a new time is a live alarm again, and leaving the
+old outcome on it would mean the new time silently never arrives.
+
+### The three channels
+
+Each alarm picks its own, because they fail differently: a sound is useless in a
+meeting, a notification is easy to miss, and the banner is only seen if the
+window is up. Each is attempted independently and none can stop the others.
+
+**Sound** shells out, the way `ShellService` hands a path to `xdg-open` —
+Avalonia has no audio, and a media stack is a lot of dependency for one short
+file. The player is chosen **by file extension**, not by taking the first one
+installed:
+
+| Extension | Players, best first |
+|---|---|
+| `.wav` | `paplay`, `pw-play`, `aplay`, `ffplay` |
+| `.ogg` `.oga` `.opus` `.flac` | `paplay`, `pw-play`, `ffplay` |
+| `.mp3` `.m4a` `.aac` | `ffplay` only |
+
+Returning "nothing can play this" is a real answer. `aplay` handed an `.ogg`
+writes noise or nothing and exits happily, so falling back to any-player-at-all
+would fail in the one way that matters: silently, at the moment the alarm was
+needed, looking exactly like an alarm that was never set. The check runs when
+the file is chosen, while there is still time to pick another.
+
+**Notifications** use `notify-send` rather than DBus. A DBus client would be a
+new dependency in an application whose only other subprocess is `xdg-open`, and
+it buys exactly one thing not used here: buttons on the notification itself.
+When an alarm can be snoozed from the popup, that is the moment to reach for it.
+The label is the user's own words, so it goes in the argument list as a single
+entry behind a `--` terminator — a label of `-u critical` is text, not two more
+flags.
+
+**The banner** lives in the window's chrome, above the mode's content, not on
+the Alarms screen. An alarm set on the Alarms screen almost always goes off
+while you are somewhere else, and one you could only see by switching modes
+would be no alarm at all. It is not a dialog either — it must not stop you
+working. It also carries any channel that failed, so an alarm whose only sound
+file has since been deleted says so rather than looking like it never ran.
+
+The tray gets **Dismiss alarm**, enabled only while one is ringing: a noise that
+started with the window hidden should not require restoring the whole
+application to stop. A ringing alarm also takes over the tray tooltip — handed
+over inside the existing one-minute label refresh rather than written by a
+second writer, which would have had the timer wipe the alarm message within
+sixty seconds.
+
+### Forward compatibility
+
+Both `Alarm` and `AlarmSchedule` carry `[JsonExtensionData]`. A build that meets
+a `"weekly"` alarm refuses to fire it — refusing to guess is the only safe
+reading of a schedule it cannot work out — but it must also hand back every
+field it did not understand when it saves. Stripping them would leave a
+repeating alarm sitting in the list looking perfectly fine and never going off
+again. There is a test that writes a weekly alarm by hand, edits something
+unrelated, saves, and asserts the days it repeats on are still in the file.
 
 ## Picking up where you left off
 
@@ -490,6 +617,37 @@ resolution and its fallbacks, path containment and comparison, and relocation �
 that a colliding destination is refused before anything moves, and that a move
 failing part-way puts every file back.
 
+Alarms get four blocks. The **scheduler** is pure — no clock, no timer, no files
+— so every boundary is asserted at the exact second rather than waited for:
+equality is due, one second early is not, and the wake grace is fed from the
+constant under test rather than a literal so changing the default cannot quietly
+invalidate the assertions. The one that earns its keep is *an alarm is only ever
+handed out once*: without it a spent alarm would be found again on every tick
+and ring forever. The **store** covers the round trip, hostile JSON, the
+set-aside of an unreadable file, and forward compatibility. The **service** is
+driven across a simulated close and relaunch through a real file on disk. And
+delivery goes through an injected `IAlarmDelivery`, which is what makes *a
+missed alarm makes no sound* an assertion rather than a hope — the harness
+counts what would have reached the user, and for a missed alarm the count must
+be zero.
+
+> **A test that only checks the classification would pass a service that
+> dropped a ringing alarm on the floor.** Both the scheduler's verdict and the
+> delivery attempt are asserted, separately.
+
+In `Daybook.UiTests` the banner is checked **from Notes**, and its screenshot is
+taken there, because showing while you are in another mode is the entire reason
+it lives in the window's chrome. Every edit on an alarm card is checked twice:
+once on the view model and once by opening a fresh `AlarmStore` and reading the
+file back, because an alarm that was set and lost to a crash is the failure this
+feature cannot absorb.
+
+> **`XDG_DATA_HOME` is redirected once for the whole harness**, and the argument
+> to `AppPaths.Resolve` moves the *pointer file*, not the data. Three alarm
+> blocks therefore shared one `alarms.json`, and the missed-alarm test was
+> reading the previous block's alarm and reporting "rang" — correctly. Each
+> block now clears the file first.
+
 > **The default location has to be absolute.** On Unix
 > `Environment.GetFolderPath` returns an empty string for an XDG directory that
 > does not exist yet — which a fresh account's `~/.local/share` does not. The
@@ -581,12 +739,14 @@ centred fit leaves the far corner showing the page colour.
 Daybook/
   Security/      Argon2id + AES-GCM, SecretKey, password generator
   Text/          Whitespace-delimited token boundaries (double-click select)
-  Models/        Serializable vault shapes (VaultFile, tabs, documents),
-                 settings and custom themes
+  Models/        Serializable vault, tracker and alarm shapes, settings and
+                 custom themes
   Services/      VaultStore (file I/O), AppPaths (where everything is stored),
-                 StorageRelocator (moving it), settings, themes, contrast maths,
+                 StorageRelocator (moving it), AlarmScheduler/AlarmService,
+                 SoundService, NotifyService, settings, themes, contrast maths,
                  window placement, clipboard, file manager, save dialog
-  ViewModels/    Shell, startup, folder/tab/document, find-replace, dialogs
+  ViewModels/    Shell, startup, folder/tab/document, alarms, find-replace,
+                 dialogs
   Views/         Avalonia XAML; App.axaml holds the default palette
 ```
 
@@ -598,5 +758,12 @@ Daybook/
   test platform, so the harness calls `CheckIdle()` directly. The idle decision,
   save, lock and once-per-stretch guard are all covered; only the timer's
   delivery is untested.
+- **Alarms depend on external commands**: `notify-send` for notifications, and
+  one of `paplay`/`pw-play`/`aplay`/`ffplay` for sound. A missing one is
+  reported in the banner rather than failing quietly, but no automated test can
+  confirm a sound was audible — the player choice, the argument building and the
+  rang/late/missed decision are all covered; the noise itself is hand-checked.
+- **Alarms are one-off.** Repeats are not implemented; the schedule kind exists
+  so they can be added without a format break.
 - Plain text only: no bold/italic or fonts.
 - No search across documents; find/replace works within the open document.

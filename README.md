@@ -1,12 +1,14 @@
 # Daybook
 
-A small desktop suite for Linux, built with C# and Avalonia — no Wine. Two
+A small desktop suite for Linux, built with C# and Avalonia — no Wine. Three
 modes share one window, picked from the rail on the left:
 
 - **Notes** — a plain-text word processor that doubles as a copy/paste password
   keeper, with optional per-item encryption.
 - **Tracker** — a habit and event log: one click to record, with statistics,
   hour and weekday distributions, and a month grid.
+- **Alarms** — go off at a time and date, with a sound, a desktop notification,
+  a banner, or any combination.
 
 ```bash
 dotnet run --project Daybook
@@ -71,6 +73,46 @@ Each tracker is a `.swt` file beside the vaults, using the same envelope — sam
 atomic saves, same `0600`, same optional Argon2 protection. The title stays
 readable outside the encryption so the list can name a locked tracker.
 
+## Alarms
+
+Set a time and a date, pick what it should do, and that is the alarm. Each one
+chooses its own channels independently — **a sound**, **a desktop
+notification**, **a banner inside Daybook** — because they fail in different
+ways and suit different moments. The sound is any file you point at, previewed
+from the card so you find out it is the wrong one now rather than at seven in
+the morning.
+
+Alarms are edited where they sit. There is no dialog and no open-it-first step:
+a card expands in place, and every change is written to disk as you make it.
+
+The alarms run from launch in **whatever mode the window is in**, so one set
+here goes off while you are writing a note. That is why the banner sits in the
+window's chrome above the mode rather than on the Alarms screen.
+
+**If Daybook was closed or the machine was asleep** when an alarm came due, what
+happens depends on how overdue it is:
+
+| How late | What happens |
+|---|---|
+| Daybook was running through the moment | It rings. |
+| Daybook was away, but it is less than the **wake grace** overdue (10 minutes by default) | It rings, and says the time it was meant to be. |
+| Daybook was away and it is older than that | It is listed on the Alarms screen, **silently**. |
+
+A lid opened at 07:05 on a 07:00 alarm should make a noise; one opened at 09:00
+should not. The grace is set on the Alarms screen — it is a rule about alarms —
+and `0` turns late ringing off entirely.
+
+Nothing asks the operating system whether it was suspended. A closed
+application, a sleeping machine and a dispatcher that never got a turn look
+identical from outside and want the same answer, so the decision comes from
+comparing three timestamps: the alarm's time, the clock, and a heartbeat written
+on every tick.
+
+Alarms live in **`alarms.json` beside the vaults, in the clear** — the one store
+Daybook does not encrypt. An alarm has to be readable before any password has
+been typed, or it cannot go off on a machine that has just started up. The name
+you give an alarm is therefore plain text on disk.
+
 ## Shortcuts
 
 | Key | Action |
@@ -98,7 +140,7 @@ saves as soon as you change it.
 
 | What | Default location |
 |---|---|
-| Folders (`.swv`) and trackers (`.swt`) | `~/.local/share/Daybook/Folders/` |
+| Folders (`.swv`), trackers (`.swt`) and alarms (`alarms.json`) | `~/.local/share/Daybook/Folders/` |
 | Preferences and custom themes | `~/.config/Daybook/settings.json` |
 
 Both honour the XDG variables, and both directories are created owner-only —
@@ -119,6 +161,11 @@ goal countdown — so an entry always lands in the history you meant. A protecte
 tracker is listed but inert: logging into it needs its password, and that needs
 a window.
 
+It also carries **Show alarms** and **Dismiss alarm** — the latter enabled only
+while one is ringing, so a noise that started with the window hidden can be
+stopped without bringing the whole application back. A ringing alarm takes over
+the icon's tooltip until it is dismissed.
+
 ## Tests
 
 ```bash
@@ -135,9 +182,10 @@ Both exit non-zero on failure. The UI harness writes a PNG of every screen to
 Daybook/
   Security/      Argon2id + AES-GCM, SecretKey, password generator
   Text/          Whitespace-delimited token boundaries
-  Models/        Vault and tracker shapes, settings, custom themes
-  Services/      Storage, backups, tracker, themes, tray, window placement
-  ViewModels/    Shell, startup, folder/tab/document, tracker, dialogs
+  Models/        Vault, tracker and alarm shapes, settings, custom themes
+  Services/      Storage, backups, tracker, alarms, sound, notifications,
+                 themes, tray, window placement
+  ViewModels/    Shell, startup, folder/tab/document, tracker, alarms, dialogs
   Views/         Avalonia XAML; App.axaml holds the default palette
 assets/icons/   Icon master and the sizes generated from it
 tools/          gen_icons.py regenerates the icon set from the master
@@ -155,6 +203,13 @@ has to keep saying SoWrite to find them.
   that is not an audit, and the code is new.
 - The native export save dialog and the idle timer's own tick are exercised by
   hand; the headless harness cannot reach either.
+- Alarms need `notify-send` for notifications and one of `paplay`, `pw-play`,
+  `aplay` or `ffplay` for sound. Missing ones are reported in the banner rather
+  than failing quietly, but no automated test can confirm a sound was audible.
+- Alarms are **one-off** — a time and a date. Repeats are not implemented, but
+  the file format carries a schedule kind so they can arrive without breaking
+  it, and a build that meets a kind it cannot read refuses to fire it rather
+  than guessing.
 
 Every design decision, and the reasoning and bugs behind it, is written up in
 [docs/DESIGN.md](docs/DESIGN.md).

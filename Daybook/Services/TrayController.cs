@@ -30,6 +30,7 @@ public sealed class TrayController
 
     private TrayIcon? _icon;
     private NativeMenuItem? _logItem;
+    private NativeMenuItem? _dismissItem;
     private IDisposable? _minimiseToTray;
 
     /// <summary>
@@ -113,6 +114,14 @@ public sealed class TrayController
         _labelTimer.Tick += (_, _) => RefreshLogLabel();
         _labelTimer.Start();
 
+        // An alarm cannot wait out the minute timer. Waking on the change is
+        // what lets the tooltip and the Dismiss item appear as it rings, which
+        // is the only moment they are any use.
+        _model.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(MainViewModel.AlarmBannerText)) RefreshLogLabel();
+        };
+
         RefreshLogLabel();
         return true;
     }
@@ -163,18 +172,36 @@ public sealed class TrayController
             await _model.ShowTrackerFromTrayAsync();
         });
 
+        var alarms = new NativeMenuItem("Show alarms");
+        alarms.Click += (_, _) => Dispatcher.UIThread.Post(async () =>
+        {
+            Show();
+            await _model.ShowAlarmsFromTrayAsync();
+        });
+
         // Brings the window back without changing which mode it is in, for when
         // it was only tucked out of the way.
         var window = new NativeMenuItem("Show window");
         window.Click += (_, _) => Dispatcher.UIThread.Post(Show);
+
+        // Silences a ringing alarm without restoring the window. Without this
+        // an alarm that went off while Daybook was hidden could only be stopped
+        // by bringing the whole application back, which is a lot to ask of
+        // someone who just wants the noise to end.
+        _dismissItem = new NativeMenuItem("Dismiss alarm") { IsEnabled = false };
+        _dismissItem.Click += (_, _) => Dispatcher.UIThread.Post(() =>
+        {
+            _model.DismissAlarm();
+            RefreshLogLabel();
+        });
 
         var quit = new NativeMenuItem("Quit Daybook");
         quit.Click += (_, _) => Dispatcher.UIThread.Post(Quit);
 
         return new NativeMenu
         {
-            Items = { _logItem, new NativeMenuItemSeparator(), notes, tracker, window,
-                      new NativeMenuItemSeparator(), quit },
+            Items = { _logItem, new NativeMenuItemSeparator(), notes, tracker, alarms, window,
+                      _dismissItem, new NativeMenuItemSeparator(), quit },
         };
     }
 
@@ -216,6 +243,20 @@ public sealed class TrayController
     /// </summary>
     private void RefreshLogLabel()
     {
+        // A ringing alarm owns the tooltip while it is ringing.
+        //
+        // This method is on a one-minute timer and already writes ToolTipText,
+        // so an alarm that set its own message would have it wiped within sixty
+        // seconds. Keeping one writer is simpler than two racing: the alarm text
+        // is shown here instead of the log status, and goes away when the alarm
+        // is dismissed.
+        var ringing = _model.AlarmBannerText;
+
+        if (_dismissItem is not null) _dismissItem.IsEnabled = ringing is not null;
+
+        if (_icon is not null && ringing is not null)
+            _icon.ToolTipText = $"Daybook — {ringing}";
+
         if (_logItem is null) return;
 
         var targets = _model.QuickLogTargets();
