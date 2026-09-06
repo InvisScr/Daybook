@@ -5379,6 +5379,153 @@ if (entry is not null)
     alarmWindow.Close();
 }
 
+// ---- Alarms: an alarm that goes off while you are somewhere else ----
+{
+    // XDG_DATA_HOME is redirected once for the whole harness, so every block
+    // here shares one vault directory — AppPaths.Resolve's argument moves the
+    // pointer file, not the data. The alarms file has to be cleared, or this
+    // block reads the previous one's alarm and quietly tests nothing.
+    var sharedAlarms = Path.Combine(AppPaths.DefaultDataDirectory, "alarms.json");
+    if (File.Exists(sharedAlarms)) File.Delete(sharedAlarms);
+
+    var ringHome = Path.Combine(dataHome, "alarms-ringing");
+    var ringPaths = AppPaths.Resolve(ringHome);
+    var ringVm = new MainViewModel(new SettingsService(ringPaths.SettingsFile), ringPaths);
+    var ringWindow = new Daybook.Views.MainWindow { DataContext = ringVm };
+    ringWindow.Show();
+    Pump();
+
+    var now = new DateTimeOffset(2026, 9, 6, 7, 0, 0, TimeSpan.Zero);
+    var service = ringVm.Alarms;
+    service.Clock = () => now;
+
+    // Due a second ago, with the heartbeat a second before that: the shape of
+    // an alarm coming due while the application is sitting there running.
+    service.Data.Alarms.Add(new Alarm
+    {
+        Label = "Take pills",
+        Schedule = new AlarmSchedule { At = now.AddSeconds(-1) },
+        // No sound and no notification: this test is about the banner, and the
+        // harness should not be spawning audio players or popping toasts.
+        Delivery = new AlarmDelivery { PlaySound = false, Notify = false, Banner = true },
+    });
+    service.Data.LastSeen = now.AddSeconds(-2);
+
+    Check("the test starts on notes, not on the alarms screen",
+        ringVm.Mode == AppMode.Notes);
+
+    // DispatcherTimer never fires headless, so the tick is driven directly.
+    service.Tick(now);
+    Pump();
+
+    Check("an alarm going off shows the banner", ringVm.HasAlarmBanner);
+    Check("and the banner names the alarm",
+        ringVm.AlarmBannerText?.Contains("Take pills") == true, ringVm.AlarmBannerText);
+
+    var ringBanner = ringWindow.GetVisualDescendants().OfType<Border>()
+        .FirstOrDefault(b => b.Name == "AlarmBanner");
+    Check("the banner is in the visual tree", ringBanner is not null && ringBanner.IsVisible);
+
+    // The entire reason the banner is in the window's chrome rather than on the
+    // alarms screen: you were in notes, and you still saw it.
+    Check("while notes is still the mode on screen", ringVm.Mode == AppMode.Notes);
+    Check("and notes is still what is showing", ringVm.Current is StartupViewModel);
+
+    Capture(ringWindow, "alarms-banner-in-notes");
+
+    Check("the alarm is recorded as having rung",
+        service.Data.Alarms[0].Outcome == AlarmOutcome.Rang, service.Data.Alarms[0].Outcome);
+
+    ringVm.DismissAlarmCommand.Execute(null);
+    Pump();
+
+    Check("dismissing clears the banner", !ringVm.HasAlarmBanner);
+    Check("and the banner leaves the tree",
+        ringBanner is not null && !ringBanner.IsVisible);
+    Check("and the alarm is marked acknowledged", service.Data.Alarms[0].Acknowledged);
+    Check("which reached the disk",
+        new AlarmStore(ringVm.Paths.DataDirectory).Current.Alarms[0].Acknowledged);
+
+    // A second tick must not ring it all over again.
+    service.Tick(now.AddMinutes(1));
+    Pump();
+    Check("it does not go off a second time", !ringVm.HasAlarmBanner);
+
+    ringWindow.Close();
+}
+
+// ---- Alarms: what was missed is listed, and nothing is heard ----
+{
+    // XDG_DATA_HOME is redirected once for the whole harness, so every block
+    // here shares one vault directory — AppPaths.Resolve's argument moves the
+    // pointer file, not the data. The alarms file has to be cleared, or this
+    // block reads the previous one's alarm and quietly tests nothing.
+    var sharedAlarms = Path.Combine(AppPaths.DefaultDataDirectory, "alarms.json");
+    if (File.Exists(sharedAlarms)) File.Delete(sharedAlarms);
+
+    var missedHome = Path.Combine(dataHome, "alarms-missed");
+    var missedPaths = AppPaths.Resolve(missedHome);
+
+    var due = new DateTimeOffset(2026, 9, 6, 7, 0, 0, TimeSpan.Zero);
+
+    // Seeded straight into the file, then opened fresh: the application was not
+    // running when this came due, which is the whole point.
+    var seeded = new AlarmStore(missedPaths.DataDirectory);
+    seeded.Current.Alarms.Add(new Alarm
+    {
+        Label = "Long gone",
+        Schedule = new AlarmSchedule { At = due },
+        Delivery = new AlarmDelivery { PlaySound = true, Notify = true, Banner = true },
+    });
+    seeded.Current.LastSeen = due.AddHours(-6);
+    Check("the missed-alarm fixture was written", seeded.Save());
+
+    var missedVm = new MainViewModel(new SettingsService(missedPaths.SettingsFile), missedPaths);
+    var missedWindow = new Daybook.Views.MainWindow { DataContext = missedVm };
+    missedWindow.Show();
+    Pump();
+
+    missedVm.Alarms.Clock = () => due.AddHours(3);
+    missedVm.Alarms.Start();
+    Pump();
+
+    // Every channel was asked for, and every one of them must stay quiet.
+    Check("a missed alarm shows no banner", !missedVm.HasAlarmBanner);
+    Check("and plays no sound", !SoundService.IsPlaying);
+    Check("but it is recorded as missed",
+        missedVm.Alarms.Data.Alarms[0].Outcome == AlarmOutcome.Missed,
+        missedVm.Alarms.Data.Alarms[0].Outcome);
+
+    Finish(missedVm.ShowAlarmsFromTrayAsync(), "the alarms screen opens");
+    Pump();
+
+    var missedScreen = missedVm.Current as AlarmsViewModel;
+    Check("the alarms screen knows something was missed",
+        missedScreen is not null && missedScreen.HasMissed);
+    Check("and says so in the singular",
+        missedScreen?.MissedText.StartsWith("One alarm") == true, missedScreen?.MissedText);
+
+    var missedCard = missedWindow.GetVisualDescendants().OfType<Border>()
+        .FirstOrDefault(b => b.Name == "AlarmsMissed");
+    Check("the missed strip renders", missedCard is not null && missedCard.IsVisible);
+
+    Check("the card reports the time it was due, not when it was found",
+        missedScreen?.Alarms[0].StateText.Contains("was due at") == true,
+        missedScreen?.Alarms[0].StateText);
+
+    Capture(missedWindow, "alarms-missed");
+
+    missedScreen!.DismissAllMissedCommand.Execute(null);
+    Pump();
+
+    Check("dismissing clears the missed strip", !missedScreen.HasMissed);
+    Check("without deleting the alarm", missedScreen.Alarms.Count == 1);
+    Check("and it stays dismissed on disk",
+        new AlarmStore(missedPaths.DataDirectory).Current.Alarms[0].Acknowledged);
+
+    missedWindow.Close();
+}
+
 // ---- Alarms: the mode is remembered, and its setting is not clobbered ----
 {
     var restoreHome = Path.Combine(dataHome, "alarms-restore");
