@@ -3505,6 +3505,41 @@ if (!OperatingSystem.IsWindows())
         SoundService.Play(gone) is not null, SoundService.Play(gone));
 }
 
+// ---- Alarms: a label is text, never options ----
+{
+    // The label is whatever the user typed. Anything that treats it as part of
+    // a command line lets a label decide how notify-send behaves.
+    var hostile = "-u critical; rm -rf ~";
+    var notifyArgs = NotifyService.BuildArguments(hostile, "was due at 07:00", null);
+
+    Check("the label arrives whole, as one argument",
+        notifyArgs.Count(a => a == hostile) == 1, string.Join(" | ", notifyArgs));
+    Check("it is not split on its spaces",
+        !notifyArgs.Any(a => a == "rm" || a == "-rf" || a == "~"), string.Join(" | ", notifyArgs));
+
+    // Everything after the terminator is positional whatever it starts with.
+    var end = notifyArgs.ToList().IndexOf("--");
+    Check("the options are terminated before the user's text begins", end >= 0);
+    Check("and the label comes after the terminator",
+        end >= 0 && notifyArgs.Skip(end + 1).Contains(hostile));
+    Check("nothing after the terminator is read as an option by us",
+        end >= 0 && notifyArgs.Skip(end + 1).Count() == 2);
+
+    // A body is user-shaped too — an alarm label can end up in either.
+    var flagBody = NotifyService.BuildArguments("Wake", "--expire-time=0", null);
+    Check("a body that looks like a flag is still just a body",
+        flagBody.Skip(flagBody.ToList().IndexOf("--") + 1).Contains("--expire-time=0"));
+
+    // The icon is optional, and its absence must not shift the layout.
+    var withIcon = NotifyService.BuildArguments("Wake", "now", "/tmp/icon.png");
+    Check("an icon is passed as its own argument",
+        withIcon.ToList().IndexOf("/tmp/icon.png") == withIcon.ToList().IndexOf("-i") + 1);
+    Check("and leaving it out simply omits the flag", !notifyArgs.Contains("-i"));
+
+    Check("the alarm is marked urgent enough to stay on screen",
+        notifyArgs.ToList().IndexOf("critical") == notifyArgs.ToList().IndexOf("-u") + 1);
+}
+
 Directory.Delete(root, true);
 Console.WriteLine(failures == 0 ? "\nALL PASSED" : $"\n{failures} FAILURE(S)");
 return failures == 0 ? 0 : 1;
