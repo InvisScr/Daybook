@@ -5446,6 +5446,60 @@ if (entry is not null)
     alarmsScreen.WakeGraceMinutes = 10;
     Pump();
 
+    // ---- Clearing the wake-grace box, which is how you start retyping it ----
+    //
+    // Driven through the control, not the view model. Emptying the box sets
+    // NumericUpDown.Value to null, and the failure is in *converting* that null
+    // across the binding — assigning the view-model property directly never
+    // touches the binding and so cannot reproduce it at all. The tracker's goal
+    // fields were bitten by exactly this.
+    {
+        var graceBox = alarmWindow.GetVisualDescendants().OfType<NumericUpDown>()
+            .FirstOrDefault(n => n.Name == "WakeGrace");
+        Check("the wake-grace box is on the list screen", graceBox is not null);
+
+        if (graceBox is not null)
+        {
+            graceBox.Value = null;
+            Pump();
+
+            // The real signal, not a guessed style class: a failed binding
+            // conversion surfaces through DataValidationErrors, which is what
+            // draws the message under the field.
+            Check("clearing the wake grace raises no binding error",
+                !DataValidationErrors.GetHasErrors(graceBox));
+            Check("and the box stays empty to type into",
+                graceBox.Value is null && alarmsScreen.WakeGraceMinutes is null);
+
+            // A blank is not a number, so it must not be saved as one — and
+            // zero here is a real setting meaning "never ring a late alarm".
+            Check("an unfinished edit does not change the setting",
+                new SettingsService(alarmPaths.SettingsFile).Current.AlarmWakeGraceMinutes == 10,
+                $"{new SettingsService(alarmPaths.SettingsFile).Current.AlarmWakeGraceMinutes}");
+
+            // Leaving the field settles it back to what is actually stored,
+            // rather than to zero the way an empty goal field settles.
+            alarmsScreen.CommitWakeGrace();
+            Pump();
+            Check("leaving an empty box puts the stored value back",
+                alarmsScreen.WakeGraceMinutes == 10, $"{alarmsScreen.WakeGraceMinutes}");
+            Check("and the box shows it", graceBox.Value == 10, graceBox.Value?.ToString());
+
+            // Whole minutes only, corrected in the box rather than truncated
+            // behind it — a field reading 7.5 that saved 7 would be lying.
+            graceBox.Value = 7.5m;
+            Pump();
+            Check("a fractional wake grace is corrected rather than silently truncated",
+                graceBox.Value == 7 && alarmsScreen.WakeGraceMinutes == 7,
+                graceBox.Value?.ToString());
+            Check("and the whole number is what got saved",
+                new SettingsService(alarmPaths.SettingsFile).Current.AlarmWakeGraceMinutes == 7);
+
+            graceBox.Value = 10;
+            Pump();
+        }
+    }
+
     // Nothing may run off the right-hand edge. The explanatory paragraph did
     // exactly that: a ScrollViewer offering unbounded width means TextWrapping
     // has nothing to wrap against, and the sentence simply left the window.

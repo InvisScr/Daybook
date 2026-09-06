@@ -86,17 +86,53 @@ public partial class AlarmsViewModel : ViewModelBase
     ///
     /// On this screen rather than in the settings dialog: it is a rule about
     /// alarms, and it belongs beside the things it governs. Zero means never.
+    ///
+    /// Nullable decimal to match <c>NumericUpDown.Value</c> exactly, the same
+    /// way the tracker's goal fields are. Clearing the box — the ordinary first
+    /// step of typing a new number — sets the value to null, and binding that
+    /// to anything narrower throws an InvalidCastException that Avalonia
+    /// renders as a validation error under the field. Both the nullability and
+    /// the decimal matter: an int fails the same way.
     /// </summary>
-    [ObservableProperty] private int _wakeGraceMinutes;
+    [ObservableProperty] private decimal? _wakeGraceMinutes;
 
-    partial void OnWakeGraceMinutesChanged(int value)
+    partial void OnWakeGraceMinutesChanged(decimal? value)
     {
-        _writeWakeGrace(value);
+        // A blank box is left blank while it is being typed in rather than
+        // snapping back under the cursor, and nothing is written for it: a
+        // half-finished edit must not choose a setting. CommitWakeGrace settles
+        // the box when the field is left.
+        if (value is not { } minutes) return;
 
-        // Read back, because the settings service clamps it. Showing 5000 in a
-        // box that saved 1440 would be a lie about what the app will do.
+        // Whole minutes only, and corrected in the box rather than truncated
+        // behind it — a field reading 7.5 that saved 7 would be lying.
+        var whole = decimal.Truncate(minutes);
+        if (whole != minutes)
+        {
+            WakeGraceMinutes = whole;
+            return;
+        }
+
+        _writeWakeGrace((int)Math.Clamp(whole, 0, 24 * 60));
+
+        // Read back, because the settings service clamps it too. Showing 5000
+        // in a box that saved 1440 would be a lie about what the app will do.
         var stored = _readWakeGrace();
-        if (stored != value) WakeGraceMinutes = stored;
+        if (stored != whole) WakeGraceMinutes = stored;
+    }
+
+    /// <summary>
+    /// Settles the box when the field is left.
+    ///
+    /// What goes back into an emptied box is the stored setting, not zero.
+    /// Blank never changed anything, and zero here is a real, consequential
+    /// choice — "never ring a late alarm" — which an unfinished edit has no
+    /// business making. This is where it differs from the tracker's goal
+    /// fields, where an empty box genuinely does mean no goal.
+    /// </summary>
+    public void CommitWakeGrace()
+    {
+        if (WakeGraceMinutes is null) WakeGraceMinutes = _readWakeGrace();
     }
 
     public void Refresh()

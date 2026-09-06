@@ -137,9 +137,11 @@
                     <StackPanel Spacing="8">
                         <StackPanel Orientation="Horizontal" Spacing="10">
                             <TextBlock Text="Ring late alarms within" VerticalAlignment="Center" />
-                            <NumericUpDown Value="{Binding WakeGraceMinutes}" Name="WakeGrace"
+                            <NumericUpDown Value="{Binding WakeGraceMinutes, Mode=TwoWay}"
+                                           Name="WakeGrace"
                                            Minimum="0" Maximum="1440" Increment="5"
-                                           FormatString="0" Width="120" />
+                                           FormatString="0" Width="120"
+                                           LostFocus="OnWakeGraceLostFocus" />
                             <TextBlock Text="minutes of waking" VerticalAlignment="Center" />
                         </StackPanel>
                         <!-- Capped rather than left to fill the window: this is
