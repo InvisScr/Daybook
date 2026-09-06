@@ -5523,6 +5523,63 @@ if (entry is not null)
     Check("and it stays dismissed on disk",
         new AlarmStore(missedPaths.DataDirectory).Current.Alarms[0].Acknowledged);
 
+    // ---- A late alarm rings, and says which moment it means ----
+    {
+        var lateStore = new AlarmStore(missedPaths.DataDirectory);
+        lateStore.Current.Alarms.Clear();
+        lateStore.Current.Alarms.Add(new Alarm
+        {
+            Label = "Take pills",
+            Schedule = new AlarmSchedule { At = due },
+            Delivery = new AlarmDelivery { PlaySound = false, Notify = false, Banner = true },
+        });
+        // Nothing running for hours, but the alarm is only three minutes
+        // overdue: the resumed laptop, inside the ten-minute wake grace.
+        lateStore.Current.LastSeen = due.AddHours(-6);
+        lateStore.Save();
+
+        var lateVm = new MainViewModel(new SettingsService(missedPaths.SettingsFile), missedPaths);
+        lateVm.Alarms.Clock = () => due.AddMinutes(3);
+        lateVm.Alarms.Start();
+        Pump();
+
+        Check("an alarm three minutes overdue still rings after an absence",
+            lateVm.HasAlarmBanner, lateVm.AlarmBannerText);
+        Check("it is recorded as late rather than missed",
+            lateVm.Alarms.Data.Alarms[0].Outcome == AlarmOutcome.Late,
+            lateVm.Alarms.Data.Alarms[0].Outcome);
+
+        // A noise arriving three minutes after the moment has to explain
+        // itself, or it reads as an alarm going off at the wrong time.
+        Check("and the banner names the time it was meant to be",
+            lateVm.AlarmBannerText?.Contains("due at", StringComparison.OrdinalIgnoreCase) == true
+            && lateVm.AlarmBannerText.Contains("Take pills")
+            // The alarm's own time, rendered locally — not the moment it was found.
+            && lateVm.AlarmBannerText.Contains(due.ToLocalTime().ToString("h:mm tt")),
+            lateVm.AlarmBannerText);
+
+        // Zero means never — the same alarm, the same absence, no noise.
+        var offStore = new AlarmStore(missedPaths.DataDirectory);
+        offStore.Current.Alarms[0].Rearm();
+        offStore.Current.LastSeen = due.AddHours(-6);
+        offStore.Save();
+
+        var offSettings = new SettingsService(missedPaths.SettingsFile);
+        offSettings.Current.AlarmWakeGraceMinutes = 0;
+        offSettings.Save();
+
+        var offVm = new MainViewModel(offSettings, missedPaths);
+        offVm.Alarms.Clock = () => due.AddMinutes(3);
+        offVm.Alarms.Start();
+        Pump();
+
+        Check("with the wake grace off, the same alarm stays silent",
+            !offVm.HasAlarmBanner, offVm.AlarmBannerText);
+        Check("and is filed as missed instead",
+            offVm.Alarms.Data.Alarms[0].Outcome == AlarmOutcome.Missed,
+            offVm.Alarms.Data.Alarms[0].Outcome);
+    }
+
     missedWindow.Close();
 }
 
