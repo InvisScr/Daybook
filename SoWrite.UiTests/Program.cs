@@ -195,6 +195,54 @@ Pump();
 
 Check("startup screen is showing", vm.Current is StartupViewModel);
 
+// The tray builds its icon from an avares:// URI that no view mentions, so a
+// headless run never reaches it and nothing else here would notice it going
+// stale. The URI is keyed on the *assembly* name rather than the namespace,
+// which means renaming either the assembly or the asset breaks it at runtime
+// while still compiling perfectly.
+//
+// TrayController.LoadIcon is called rather than the URI being repeated here: a
+// copy of the string would go on passing after the real one was changed.
+var trayIconLoads = false;
+
+try
+{
+    trayIconLoads = TrayController.LoadIcon() is not null;
+}
+catch (Exception)
+{
+    // Left false; the check below reports it.
+}
+
+Check("the tray icon loads", trayIconLoads);
+
+// The other two are reached through XAML by the window and the startup view,
+// so these only pin down that they are embedded under the names those expect.
+foreach (var asset in new[]
+{
+    "daybook-icon-128.png",  // the wordmark's
+    "daybook.ico",           // the window's
+})
+{
+    var opens = false;
+
+    try
+    {
+        using var stream = Avalonia.Platform.AssetLoader.Open(
+            new Uri($"avares://Daybook/Assets/{asset}"));
+
+        // Reading a byte rather than trusting Length: an asset that resolves to
+        // an empty stream would satisfy the URI and still fail to decode.
+        opens = stream.ReadByte() >= 0;
+    }
+    catch (Exception)
+    {
+        // Left false; the check below reports it.
+    }
+
+    Check($"{asset} is embedded and opens", opens);
+}
+
 // ---- The clock on the mode rail ----
 //
 // On the rail rather than in a status bar because it has to be readable in

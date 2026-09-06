@@ -122,9 +122,22 @@ public sealed class TrayController
         if (_icon is not null) _icon.IsVisible = false;
     }
 
-    private static WindowIcon LoadIcon()
+    /// <summary>
+    /// The cropped variant, not the full artwork. The panel scales whatever it
+    /// is given down to its own height — around 22 to 24 pixels on most — and
+    /// at that size the sun's rays are thinner than a pixel and resolve into
+    /// coloured noise around the letter. The variant zooms past them so the B
+    /// stays legible, and keeps the rounded-square silhouette so it is still
+    /// recognisably the same icon as the one on the window.
+    /// </summary>
+    /// <remarks>
+    /// Internal so the harness can call this one rather than re-stating the URI
+    /// and testing its own copy of it.
+    /// </remarks>
+    internal static WindowIcon LoadIcon()
     {
-        using var stream = AssetLoader.Open(new Uri("avares://Daybook/Assets/daybook-icon-128.png"));
+        using var stream = AssetLoader.Open(
+            new Uri("avares://Daybook/Assets/daybook-icon-small-128.png"));
         return new WindowIcon(stream);
     }
 
