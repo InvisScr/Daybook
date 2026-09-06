@@ -3460,6 +3460,51 @@ if (!OperatingSystem.IsWindows())
     }
 }
 
+// ---- Alarms: choosing something that can actually play the file ----
+{
+    var all = new[] { "paplay", "pw-play", "aplay", "ffplay" };
+
+    Check("a wav prefers the sound server over raw ALSA",
+        SoundService.ChoosePlayer("x.wav", all) == "paplay");
+    Check("an ogg goes to the sound server too",
+        SoundService.ChoosePlayer("x.ogg", all) == "paplay");
+    Check("pw-play stands in when paplay is absent",
+        SoundService.ChoosePlayer("x.oga", new[] { "pw-play", "aplay" }) == "pw-play");
+
+    // The one that matters. aplay handed an ogg produces noise or nothing and
+    // exits happily, so an alarm would fail in the one way nobody notices:
+    // silently, at the moment it was needed.
+    Check("an ogg is never handed to aplay, which cannot play it",
+        SoundService.ChoosePlayer("x.ogg", new[] { "aplay" }) is null,
+        SoundService.ChoosePlayer("x.ogg", new[] { "aplay" }));
+    Check("nor is a flac", SoundService.ChoosePlayer("x.flac", new[] { "aplay" }) is null);
+
+    // Only ffplay decodes mp3; paplay being present is not an answer.
+    Check("an mp3 needs ffplay specifically",
+        SoundService.ChoosePlayer("x.mp3", new[] { "paplay", "pw-play", "aplay" }) is null);
+    Check("and finds it when it is there",
+        SoundService.ChoosePlayer("x.mp3", all) == "ffplay");
+
+    Check("aplay is still right for a wav when it is all there is",
+        SoundService.ChoosePlayer("x.wav", new[] { "aplay" }) == "aplay");
+
+    Check("an unknown extension plays on nothing",
+        SoundService.ChoosePlayer("x.txt", all) is null);
+    Check("a file with no extension plays on nothing",
+        SoundService.ChoosePlayer("noises", all) is null);
+    Check("nothing installed means nothing chosen",
+        SoundService.ChoosePlayer("x.wav", Array.Empty<string>()) is null);
+
+    // Case is the filesystem's business, not ours.
+    Check("extensions are matched case-insensitively",
+        SoundService.ChoosePlayer("X.WAV", all) == "paplay");
+
+    // Refusing to play is reported, never silent — the whole point.
+    var gone = Path.Combine(root, "no-such-sound.ogg");
+    Check("a sound file that has gone missing is reported",
+        SoundService.Play(gone) is not null, SoundService.Play(gone));
+}
+
 Directory.Delete(root, true);
 Console.WriteLine(failures == 0 ? "\nALL PASSED" : $"\n{failures} FAILURE(S)");
 return failures == 0 ? 0 : 1;
