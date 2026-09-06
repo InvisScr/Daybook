@@ -2892,9 +2892,25 @@ if (entry is not null)
 
     // A nonce of the wrong length: what a truncated or hand-edited file looks
     // like, and what used to reach AesGcm as an unhandled ArgumentException.
-    var dmgRaw = File.ReadAllText(dmgPath);
-    var dmgGoodNonce = dmgStore.ReadFile(dmgPath).Protection!.Nonce;
-    File.WriteAllText(dmgPath, dmgRaw.Replace(dmgGoodNonce, Convert.ToBase64String(new byte[5])));
+    //
+    // Edited through the JSON tree rather than by string-replacing the base64.
+    // A search-and-replace on the nonce silently found nothing whenever the
+    // random nonce happened to contain a '+': System.Text.Json's default
+    // encoder writes that as +, so the needle never appeared in the file
+    // text. Roughly one nonce in five contains one, and the "damage" quietly
+    // became a no-op — the vault then unlocked and the test read a null error.
+    var dmgShortNonce = Convert.ToBase64String(new byte[5]);
+    var dmgTree = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(dmgPath))!;
+    var dmgProtectionNode = dmgTree["protection"];
+    Check("the probe vault is protected before it is damaged", dmgProtectionNode is not null);
+    if (dmgProtectionNode is not null)
+        dmgProtectionNode["nonce"] = dmgShortNonce;
+    File.WriteAllText(dmgPath, dmgTree.ToJsonString());
+
+    // Damage confirmed against the file, not assumed. Every check below is
+    // meaningless if the vault on disk is still intact.
+    Check("the damage reached the file",
+        dmgStore.ReadFile(dmgPath).Protection?.Nonce == dmgShortNonce);
 
     var dmgEntry = dmgStore.ListFolders().First(f => f.Title == "Damaged probe");
     var dmgTask = FolderViewModel.OpenAsync(dmgStore, vm, dmgEntry);
@@ -2911,8 +2927,11 @@ if (entry is not null)
 
         Check("the damage is reported rather than thrown",
             dmgDialog.Error is not null && dmgDialog.Error.Contains("damaged"), dmgDialog.Error);
+        // No bare `!` on Error: a null here is a check that failed, not a run
+        // that should abort. Dereferencing it threw a NullReferenceException
+        // out of the harness and skipped every test after this one.
         Check("and it says no password will help",
-            dmgDialog.Error!.Contains("No password will open it"), dmgDialog.Error);
+            dmgDialog.Error?.Contains("No password will open it") == true, dmgDialog.Error);
 
         // Not cleared, unlike a wrong password: there is nothing to try again.
         Check("the typed password is left alone", dmgDialog.Password == "probe-pass",
