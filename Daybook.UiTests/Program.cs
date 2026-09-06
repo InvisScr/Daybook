@@ -5189,6 +5189,127 @@ if (entry is not null)
         $"{sessionSettings.Current.LastTrackerIndex}");
 }
 
+// ---- Alarms: the third mode ----
+{
+    var alarmHome = Path.Combine(dataHome, "alarms-mode");
+    var alarmPaths = AppPaths.Resolve(alarmHome);
+    var alarmVm = new MainViewModel(new SettingsService(alarmPaths.SettingsFile), alarmPaths);
+    var alarmWindow = new Daybook.Views.MainWindow { DataContext = alarmVm };
+    alarmWindow.Show();
+    Pump();
+
+    Button? Rail(string name) => alarmWindow.GetVisualDescendants().OfType<Button>()
+        .FirstOrDefault(b => b.Name == name);
+
+    var railAlarms = Rail("AlarmsMode");
+    var railNotes2 = Rail("NotesMode");
+    var railTracker2 = Rail("TrackerMode");
+
+    Check("the rail offers alarms alongside the other two",
+        railAlarms is not null && railNotes2 is not null && railTracker2 is not null);
+    Check("alarms is not the mode on launch",
+        !alarmVm.IsAlarmsMode && !railAlarms!.Classes.Contains("active"));
+
+    // Through the rail's own command, not by calling the shell.
+    railAlarms!.Command!.Execute(null);
+    PumpUntil(() => alarmVm.Current is AlarmsViewModel, "the alarms screen opens");
+
+    Check("switching moves the mode", alarmVm.Mode == AppMode.Alarms && alarmVm.IsAlarmsMode);
+    Check("and the switcher follows", railAlarms.Classes.Contains("active")
+        && !railNotes2!.Classes.Contains("active")
+        && !railTracker2!.Classes.Contains("active"));
+    Check("the other two modes report themselves as not current",
+        !alarmVm.IsNotesMode && !alarmVm.IsTrackerMode);
+
+    var alarmsScreen = alarmVm.Current as AlarmsViewModel;
+    Check("the alarms screen is showing", alarmsScreen is not null);
+    Check("a fresh install has no alarms", alarmsScreen is not null && !alarmsScreen.HasAlarms);
+    Check("and nothing went wrong reading a file that is not there",
+        alarmsScreen is not null && !alarmsScreen.HasLoadError);
+
+    var emptyState = alarmWindow.GetVisualDescendants().OfType<Border>()
+        .FirstOrDefault(b => b.Name == "AlarmsEmptyState");
+    Check("the empty state renders", emptyState is not null && emptyState.IsVisible);
+
+    Check("and no alarms file is created until one is asked for",
+        !File.Exists(Path.Combine(alarmVm.Paths.DataDirectory, "alarms.json")),
+        alarmVm.Paths.DataDirectory);
+
+    Check("no alarm is ringing on a quiet launch", !alarmVm.HasAlarmBanner);
+    var banner = alarmWindow.GetVisualDescendants().OfType<Border>()
+        .FirstOrDefault(b => b.Name == "AlarmBanner");
+    Check("the banner exists but is out of the way", banner is not null && !banner.IsVisible);
+
+    Capture(alarmWindow, "alarms-empty");
+
+    // Switching away and back must land on the same screen rather than
+    // rebuilding it, the way the other two modes keep their place.
+    railNotes2!.Command!.Execute(null);
+    PumpUntil(() => alarmVm.Mode == AppMode.Notes, "back to notes");
+    railAlarms.Command!.Execute(null);
+    PumpUntil(() => alarmVm.Mode == AppMode.Alarms, "back to alarms");
+    Check("returning to alarms keeps the same screen",
+        ReferenceEquals(alarmVm.Current, alarmsScreen), alarmVm.Current?.GetType().Name);
+
+    alarmWindow.Close();
+}
+
+// ---- Alarms: the mode is remembered, and its setting is not clobbered ----
+{
+    var restoreHome = Path.Combine(dataHome, "alarms-restore");
+    var restorePaths = AppPaths.Resolve(restoreHome);
+    var restoreSettings = new SettingsService(restorePaths.SettingsFile);
+
+    Check("the wake grace starts at ten minutes",
+        restoreSettings.Current.AlarmWakeGraceMinutes == 10
+        && restoreSettings.AlarmWakeGrace == TimeSpan.FromMinutes(10));
+
+    var closing = new MainViewModel(restoreSettings, restorePaths);
+    Finish(closing.ShowAlarmsFromTrayAsync(), "the tray opens the alarms");
+    Check("the tray reaches the alarms too", closing.Mode == AppMode.Alarms);
+    closing.OnApplicationExit();
+
+    Check("closing in alarms remembers alarms",
+        restoreSettings.Current.LastMode == (int)AppMode.Alarms,
+        $"{restoreSettings.Current.LastMode}");
+
+    // The clamp in SettingsService is bounded by the modes that exist. Getting
+    // it wrong does not fail to compile — it silently pins the app to notes.
+    var reread = new SettingsService(restorePaths.SettingsFile);
+    Check("and the remembered mode survives normalisation",
+        reread.Current.LastMode == (int)AppMode.Alarms, $"{reread.Current.LastMode}");
+
+    var restored = new MainViewModel(reread, restorePaths);
+    Finish(restored.RestoreSessionAsync(), "the alarms screen restores");
+    Check("relaunching lands back on the alarms",
+        restored.Current is AlarmsViewModel, restored.Current?.GetType().Name);
+
+    // The wake grace lives on the alarms screen, not in the settings dialog,
+    // which builds a fresh AppSettings from its own fields. Anything the dialog
+    // does not know about is reset the moment it saves — so this checks the one
+    // preference that is deliberately not in there survives a visit to it.
+    reread.Current.AlarmWakeGraceMinutes = 25;
+    reread.Save();
+
+    var settingsVisit = restored.ShowSettingsAsync();
+    Pump();
+    Check("the settings dialog opens", restored.Dialog is SettingsViewModel);
+    if (restored.Dialog is SettingsViewModel openSettings)
+    {
+        // Touch something, which is what triggers the instant-apply save.
+        openSettings.IdleLockMinutes = 7;
+        Pump();
+        openSettings.Cancel();
+    }
+    PumpUntilComplete(settingsVisit, "the settings dialog closes");
+
+    Check("opening settings does not reset the alarm wake grace",
+        reread.Current.AlarmWakeGraceMinutes == 25,
+        $"{reread.Current.AlarmWakeGraceMinutes}");
+    Check("while the preference that was changed did take",
+        reread.Current.IdleLockMinutes == 7, $"{reread.Current.IdleLockMinutes}");
+}
+
 Directory.Delete(dataHome, true);
 
 Console.WriteLine(errors.Count == 0

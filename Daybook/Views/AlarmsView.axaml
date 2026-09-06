@@ -1,0 +1,45 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Daybook.ViewModels"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d" d:DesignWidth="1100" d:DesignHeight="700"
+             x:Class="Daybook.Views.AlarmsView"
+             x:DataType="vm:AlarmsViewModel">
+
+    <Grid RowDefinitions="Auto,*,Auto" Background="{DynamicResource AppBackground}">
+
+        <StackPanel Grid.Row="0" Margin="40,36,40,20" Spacing="18">
+            <TextBlock Text="Alarms" Classes="h1" VerticalAlignment="Center" />
+        </StackPanel>
+
+        <ScrollViewer Grid.Row="1" Padding="40,0,40,20">
+            <StackPanel Spacing="10">
+
+                <!-- The alarms file could not be read. Shown rather than
+                     swallowed: the old one has been kept, and the user is the
+                     only one who can decide what to do with it. -->
+                <Border Classes="card" IsVisible="{Binding HasLoadError}" Padding="20"
+                        Name="AlarmsLoadError">
+                    <TextBlock Text="{Binding LoadError}" TextWrapping="Wrap"
+                               Foreground="{DynamicResource AppDanger}" />
+                </Border>
+
+                <Border Classes="card" IsVisible="{Binding !HasAlarms}" Padding="26"
+                        Name="AlarmsEmptyState">
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="No alarms yet" Classes="h2" />
+                        <TextBlock Classes="muted" TextWrapping="Wrap"
+                                   Text="An alarm goes off at a time and date you pick, and can play a sound, show a desktop notification, or both." />
+                    </StackPanel>
+                </Border>
+
+            </StackPanel>
+        </ScrollViewer>
+
+        <Border Grid.Row="2" Name="StatusBar" Padding="40,10"
+                IsVisible="{Binding StatusMessage, Converter={x:Static ObjectConverters.IsNotNull}}">
+            <TextBlock Name="StatusText" Text="{Binding StatusMessage}" Classes="muted" />
+        </Border>
+    </Grid>
+</UserControl>

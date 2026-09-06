@@ -145,7 +145,14 @@ public sealed class SettingsService
                 AppSettings.MinDocumentListWidth, AppSettings.MaxDocumentListWidth)
             : AppSettings.DefaultDocumentListWidth;
 
-        Current.LastMode = Math.Clamp(Current.LastMode, 0, 1);
+        // Bounded by the modes that exist. Forgetting to widen this when one is
+        // added does not fail to compile — it silently pins the app back to
+        // notes on every launch.
+        Current.LastMode = Math.Clamp(Current.LastMode, 0, (int)AppMode.Alarms);
+
+        // 0 is meaningful (never ring a late alarm). A day is already far past
+        // the point where a noise is a reminder rather than a surprise.
+        Current.AlarmWakeGraceMinutes = Math.Clamp(Current.AlarmWakeGraceMinutes, 0, 24 * 60);
         if (Current.LastFolderIndex < -1) Current.LastFolderIndex = -1;
         if (Current.LastTrackerIndex < -1) Current.LastTrackerIndex = -1;
 
@@ -158,4 +165,7 @@ public sealed class SettingsService
 
     /// <summary>Idle timeout as the <see cref="TimeSpan"/> the folder view model wants.</summary>
     public TimeSpan IdleTimeout => TimeSpan.FromMinutes(Current.IdleLockMinutes);
+
+    /// <summary>Wake grace as the <see cref="TimeSpan"/> the alarm scheduler wants.</summary>
+    public TimeSpan AlarmWakeGrace => TimeSpan.FromMinutes(Current.AlarmWakeGraceMinutes);
 }

@@ -16,4 +16,11 @@ public enum AppMode
 
     /// <summary>The log tracker.</summary>
     Tracker,
+
+    /// <summary>
+    /// Alarms and reminders. Appended rather than inserted: the current mode is
+    /// persisted as a number, so reordering these would reopen the wrong side of
+    /// the application for everyone who already has a settings file.
+    /// </summary>
+    Alarms,
 }

@@ -59,7 +59,17 @@ public partial class App : Application
 
             // After the native window exists, so a protected folder or tracker
             // can safely put its unlock dialog on screen during restoration.
-            window.Opened += async (_, _) => await viewModel.RestoreSessionAsync();
+            window.Opened += async (_, _) =>
+            {
+                await viewModel.RestoreSessionAsync();
+
+                // Started whatever mode the window opened in, because an alarm
+                // is not a feature of one screen: it has to be running while
+                // you are in notes. Starting also ticks immediately, which is
+                // what catches anything that came due while the application was
+                // closed or the machine asleep.
+                viewModel.Alarms.Start();
+            };
 
             // After MainWindow is set: the tray menu's actions reach into the
             // shell, and the file dialogs the shell opens hang off this window.

@@ -135,6 +135,7 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     /// </summary>
     private ViewModelBase? _notesScreen;
     private ViewModelBase? _trackerScreen;
+    private ViewModelBase? _alarmsScreen;
 
     /// <summary>
     /// Puts a screen into a mode, showing it only if that mode is the one on
@@ -156,6 +157,13 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         OnPropertyChanged(nameof(OpenTracker));
 
         if (Mode == AppMode.Tracker) Current = screen;
+    }
+
+    private void ShowInAlarms(ViewModelBase screen)
+    {
+        _alarmsScreen = screen;
+
+        if (Mode == AppMode.Alarms) Current = screen;
     }
 
     private void ShowStartup()
@@ -281,11 +289,13 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
 
     public bool IsNotesMode => Mode == AppMode.Notes;
     public bool IsTrackerMode => Mode == AppMode.Tracker;
+    public bool IsAlarmsMode => Mode == AppMode.Alarms;
 
     partial void OnModeChanged(AppMode value)
     {
         OnPropertyChanged(nameof(IsNotesMode));
         OnPropertyChanged(nameof(IsTrackerMode));
+        OnPropertyChanged(nameof(IsAlarmsMode));
     }
 
     [RelayCommand]
@@ -293,6 +303,9 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
 
     [RelayCommand]
     private Task ShowTracker() => SwitchToAsync(AppMode.Tracker);
+
+    [RelayCommand]
+    private Task ShowAlarms() => SwitchToAsync(AppMode.Alarms);
 
     /// <summary>
     /// Moves to another mode, keeping your place in the one being left.
@@ -313,15 +326,22 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         // only when its mode is the one on screen.
         Mode = target;
 
-        if (target == AppMode.Tracker)
+        switch (target)
         {
-            if (_trackerScreen is null) ShowTrackerList();
-            else Current = _trackerScreen;
-        }
-        else
-        {
-            if (_notesScreen is null) ShowStartup();
-            else Current = _notesScreen;
+            case AppMode.Tracker:
+                if (_trackerScreen is null) ShowTrackerList();
+                else Current = _trackerScreen;
+                break;
+
+            case AppMode.Alarms:
+                if (_alarmsScreen is null) ShowAlarmsList();
+                else Current = _alarmsScreen;
+                break;
+
+            default:
+                if (_notesScreen is null) ShowStartup();
+                else Current = _notesScreen;
+                break;
         }
 
         return Task.CompletedTask;
@@ -393,6 +413,116 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
 
         ShowInTracker(tracker);
     }
+
+    // ---- Alarms -----------------------------------------------------------
+
+    /// <summary>
+    /// The alarm runner. Built on first use rather than in the constructor:
+    /// creating it reads the alarms file, and the shell is constructed before
+    /// the storage location has been reconciled.
+    /// </summary>
+    private AlarmService? _alarms;
+
+    /// <summary>
+    /// Starts the alarms, whatever mode the window opens in.
+    ///
+    /// This is what makes an alarm an alarm rather than a feature of a screen:
+    /// it has to be running while you are in notes, and it has to catch up on
+    /// anything that came due while the application was closed. Called from the
+    /// shell at startup.
+    /// </summary>
+    public AlarmService Alarms
+    {
+        get
+        {
+            if (_alarms is not null) return _alarms;
+
+            _alarms = new AlarmService(
+                new AlarmStore(_paths.DataDirectory),
+                new ShellAlarmDelivery(this),
+                () => _settings.AlarmWakeGrace);
+
+            return _alarms;
+        }
+    }
+
+    /// <summary>Shows the alarms screen. The alarms side has one screen and no list-then-open step.</summary>
+    private void ShowAlarmsList() => ShowInAlarms(new AlarmsViewModel(Alarms));
+
+    /// <summary>
+    /// What a ringing alarm says, or null when none is. Lives on the shell
+    /// rather than the alarms screen because an alarm set from the alarms screen
+    /// almost always goes off while you are somewhere else — the banner has to
+    /// be part of the window, not of one mode's content.
+    /// </summary>
+    [ObservableProperty] private string? _alarmBannerText;
+
+    public bool HasAlarmBanner => AlarmBannerText is not null;
+
+    partial void OnAlarmBannerTextChanged(string? value) => OnPropertyChanged(nameof(HasAlarmBanner));
+
+    /// <summary>The alarms currently asking for attention, so dismissing can mark them all.</summary>
+    private readonly List<Alarm> _ringing = new();
+
+    /// <summary>
+    /// Announces an alarm through whichever channels it asked for.
+    ///
+    /// Each channel is attempted independently and none can stop the others: a
+    /// machine with no notification daemon must still make a noise, and a
+    /// missing sound file must still show the banner. What must never happen is
+    /// an alarm going off with nothing to show for it, so a channel that failed
+    /// is reported in the banner rather than swallowed.
+    /// </summary>
+    internal void DeliverAlarm(Alarm alarm, bool late)
+    {
+        var trouble = new List<string>();
+
+        if (alarm.Delivery.PlaySound && SoundService.Play(alarm.Delivery.SoundFile) is { } soundProblem)
+            trouble.Add(soundProblem);
+
+        var when = late && alarm.FiredAt is { } at
+            ? $"Was due at {at.ToLocalTime():h:mm tt}."
+            : "";
+
+        if (alarm.Delivery.Notify && NotifyService.Send(alarm.Label, when) is { } notifyProblem)
+            trouble.Add(notifyProblem);
+
+        _ringing.Add(alarm);
+
+        // The banner carries the failures even when the alarm did not ask for
+        // one. An alarm whose only channel was a sound that would not play has
+        // to say so somewhere, or it looks exactly like an alarm that never ran.
+        if (alarm.Delivery.Banner || trouble.Count > 0)
+        {
+            var text = _ringing.Count > 1
+                ? $"{_ringing.Count} alarms"
+                : string.IsNullOrEmpty(when) ? alarm.Label : $"{alarm.Label} — {when.TrimEnd('.')}";
+
+            AlarmBannerText = trouble.Count > 0 ? $"{text}  ({string.Join(" ", trouble)})" : text;
+        }
+    }
+
+    /// <summary>
+    /// Silences and acknowledges everything that is ringing. Wired to the banner
+    /// and to the tray, since an alarm can go off with the window hidden and
+    /// there would otherwise be no way to stop the sound but to restore it.
+    /// </summary>
+    [RelayCommand]
+    public void DismissAlarm()
+    {
+        SoundService.Stop();
+
+        foreach (var alarm in _ringing)
+            alarm.Acknowledged = true;
+
+        _ringing.Clear();
+        AlarmBannerText = null;
+
+        _alarms?.Save();
+    }
+
+    /// <summary>Brings the alarms up, for the tray menu.</summary>
+    public Task ShowAlarmsFromTrayAsync() => SwitchToAsync(AppMode.Alarms);
 
     /// <summary>Mirrors <see cref="OpenStore"/> — see the note there about creation.</summary>
     private static TrackerStore OpenTrackerStore(AppPaths paths) =>
@@ -489,6 +619,12 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     {
         if (_sessionRestored) return;
         _sessionRestored = true;
+
+        if (_settings.Current.LastMode == (int)AppMode.Alarms)
+        {
+            await SwitchToAsync(AppMode.Alarms);
+            return;
+        }
 
         if (_settings.Current.LastMode == (int)AppMode.Tracker)
         {
@@ -809,6 +945,13 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         // remembered while the window is already closing.
         tracker?.Dispose();
         _settings.Save();
+
+        // The heartbeat, last. Without it the gap between the final tick and
+        // the next launch reads as up to a minute of the machine being asleep,
+        // which could turn an alarm due in that window from one that rings into
+        // one that is merely listed.
+        _alarms?.Flush();
+        _alarms?.Dispose();
 
         // After the close above, so the last edits are in the files being
         // copied. The throttle would otherwise leave a session's final changes

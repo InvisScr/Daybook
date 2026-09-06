@@ -77,6 +77,17 @@
                             <TextBlock Text="Tracker" FontSize="11" HorizontalAlignment="Center" />
                         </StackPanel>
                     </Button>
+
+                    <Button Classes="mode" Name="AlarmsMode"
+                            Classes.active="{Binding IsAlarmsMode}"
+                            Command="{Binding ShowAlarmsCommand}"
+                            HorizontalAlignment="Stretch" Padding="0,10"
+                            ToolTip.Tip="Alarms and reminders">
+                        <StackPanel Spacing="3">
+                            <TextBlock Text="⏰" FontSize="18" HorizontalAlignment="Center" />
+                            <TextBlock Text="Alarms" FontSize="11" HorizontalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
                 </StackPanel>
 
                     <!-- Two lines, because "12:34 AM" on one does not fit 64px
@@ -97,8 +108,33 @@
                 </DockPanel>
             </Border>
 
-            <!-- The active mode's screen, resolved through ViewLocator. -->
-            <ContentControl Grid.Column="1" Content="{Binding Current}" />
+            <Grid Grid.Column="1" RowDefinitions="Auto,*">
+                <!-- A ringing alarm, above whatever mode is on screen.
+                     Deliberately part of the window rather than of the alarms
+                     screen: an alarm set on the alarms screen almost always
+                     goes off while you are somewhere else, and one that could
+                     only be seen by switching modes would be no alarm at all.
+                     Not a dialog either — it must not stop you working. -->
+                <Border Grid.Row="0" Name="AlarmBanner"
+                        IsVisible="{Binding HasAlarmBanner}"
+                        Background="{DynamicResource AppAccentSolid}"
+                        Padding="16,10">
+                    <DockPanel LastChildFill="True">
+                        <Button DockPanel.Dock="Right" Name="DismissAlarm"
+                                Command="{Binding DismissAlarmCommand}"
+                                Content="Dismiss" Margin="12,0,0,0" />
+                        <TextBlock Name="AlarmBannerText"
+                                   Text="{Binding AlarmBannerText}"
+                                   VerticalAlignment="Center"
+                                   TextWrapping="Wrap"
+                                   FontWeight="SemiBold"
+                                   Foreground="#FFFFFF" />
+                    </DockPanel>
+                </Border>
+
+                <!-- The active mode's screen, resolved through ViewLocator. -->
+                <ContentControl Grid.Row="1" Content="{Binding Current}" />
+            </Grid>
         </Grid>
 
         <!-- Modal overlay. Clicking the backdrop dismisses the dialog. -->

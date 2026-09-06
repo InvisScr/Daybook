@@ -79,10 +79,23 @@ public sealed class AppSettings
     [JsonPropertyName("mirrorDirectory")] public string? MirrorDirectory { get; set; }
 
     /// <summary>
-    /// Last top-level screen: 0 for notes, 1 for tracker. Numeric so session
-    /// state never copies a user-visible title into the preferences file.
+    /// Last top-level screen: 0 for notes, 1 for tracker, 2 for alarms. Numeric
+    /// so session state never copies a user-visible title into the preferences
+    /// file.
     /// </summary>
     [JsonPropertyName("lastMode")] public int LastMode { get; set; }
+
+    /// <summary>
+    /// How overdue an alarm may be and still ring when the application wakes or
+    /// is relaunched, in minutes. Zero never rings a late alarm.
+    ///
+    /// This is what separates a lid opened at 07:05 on a 07:00 alarm — which
+    /// should still make a noise — from one opened at 09:00, which should not.
+    /// Anything past this is listed silently instead, because a sound for
+    /// something that mattered two hours ago is a startle, not a reminder.
+    /// </summary>
+    [JsonPropertyName("alarmWakeGraceMinutes")]
+    public int AlarmWakeGraceMinutes { get; set; } = 10;
 
     /// <summary>
     /// Position in the visible folder list to reopen, or -1 for the folder
