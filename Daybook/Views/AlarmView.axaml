@@ -147,15 +147,56 @@
                                 Command="{Binding ChooseSoundCommand}" />
                         <Button Content="Default" Classes="flat"
                                 Command="{Binding ClearSoundCommand}" />
-                        <Button Content="▶ Preview" Classes="flat"
+                        <Button Content="▶ Preview" Classes="flat" Name="PreviewSound"
                                 Command="{Binding PreviewSoundCommand}" />
-                        <Button Content="Stop" Classes="flat"
+                        <Button Content="Stop" Classes="flat" Name="StopPreview"
                                 Command="{Binding StopPreviewCommand}" />
+                        <!-- Which ring is playing, beside the buttons that
+                             started it. A count and not a clock: repeats hang
+                             off the player exiting, so how long is left in the
+                             file is not something Daybook knows. -->
+                        <TextBlock Text="{Binding PreviewProgress}" Classes="muted"
+                                   Name="PreviewProgress" VerticalAlignment="Center"
+                                   IsVisible="{Binding PreviewProgress, Converter={x:Static ObjectConverters.IsNotNull}}" />
                     </StackPanel>
                     <TextBlock Text="{Binding SoundProblem}"
                                Foreground="{DynamicResource AppDanger}"
                                TextWrapping="Wrap"
                                IsVisible="{Binding SoundProblem, Converter={x:Static ObjectConverters.IsNotNull}}" />
+
+                    <!-- How long it keeps going. One picker rather than several
+                         limits that all apply at once: "five times or two
+                         minutes, whichever comes first" is two rules about one
+                         noise, and a screen stating both describes something
+                         nobody asked for. -->
+                    <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,4,0,0">
+                        <ComboBox ItemsSource="{Binding RepeatModes}"
+                                  SelectedItem="{Binding RepeatMode}"
+                                  Name="RepeatMode" MinWidth="210" />
+
+                        <NumericUpDown Value="{Binding RepeatTimes, Mode=TwoWay}"
+                                       Name="RepeatTimes"
+                                       Minimum="1" Maximum="99" Increment="1"
+                                       FormatString="0" Width="110"
+                                       IsVisible="{Binding ShowsRepeatTimes}"
+                                       LostFocus="OnRepeatBoxLostFocus" />
+                        <TextBlock Text="times" VerticalAlignment="Center"
+                                   IsVisible="{Binding ShowsRepeatTimes}" />
+
+                        <NumericUpDown Value="{Binding RepeatFor, Mode=TwoWay}"
+                                       Name="RepeatFor"
+                                       Minimum="1" Maximum="3600" Increment="1"
+                                       FormatString="0" Width="110"
+                                       IsVisible="{Binding ShowsRepeatFor}"
+                                       LostFocus="OnRepeatBoxLostFocus" />
+                        <ComboBox SelectedIndex="{Binding RepeatUnitIndex, Mode=TwoWay}"
+                                  Name="RepeatUnit" MinWidth="110"
+                                  IsVisible="{Binding ShowsRepeatFor}">
+                            <ComboBoxItem Content="seconds" />
+                            <ComboBoxItem Content="minutes" />
+                        </ComboBox>
+                    </StackPanel>
+                    <TextBlock Text="{Binding RepeatText}" Classes="muted" Name="RepeatText" />
                 </StackPanel>
 
                 <!-- Deleting is done from inside the alarm, where you can see

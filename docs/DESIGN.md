@@ -369,6 +369,49 @@ would fail in the one way that matters: silently, at the moment the alarm was
 needed, looking exactly like an alarm that was never set. The check runs when
 the file is chosen, while there is still time to pick another.
 
+**How long the sound goes on** is the alarm's own choice, out of four: once, a
+counted number of times, for a stretch of time, or until it is dismissed. One
+picker rather than several limits that all apply at once — "five times or two
+minutes, whichever comes first" is two rules about one noise, and a screen
+stating both describes something nobody asked for. A timed repeat is cut off
+part-way through its last play rather than allowed to finish, because a
+two-minute limit that runs to two minutes and six seconds is not a limit.
+
+The repeat hangs off **the player process exiting**, never off a timer set from
+the file's length. That is the whole reason it works everywhere: nothing in
+Daybook can measure how long an `.oga` is without `ffprobe` or `soxi`, neither of
+which is implied by the players it relies on — and none of that matters, because
+"it stopped" is the only fact a repeat needs. The same limitation is why the
+progress shown while one plays is a count of rings and not a countdown of
+seconds: "Ring 2 of 5" is something this application knows exactly, and "8
+seconds left" is not.
+
+Two consequences of hanging it off the process:
+
+- **A run carries a token, bumped before anything is killed.** Killing a player
+  makes it exit, and an exit is the signal that starts the next repeat, so an
+  outgoing player's death must not be read as its sound ending naturally. The
+  case this really guards is one alarm's sound replacing another's, where a new
+  repeat rule is installed before the old player has finished dying.
+- **A play that ends almost instantly did not play.** Three of those in a row
+  mean the sound device is the problem rather than the file, and "until
+  dismissed" answers each one by starting another — which is not an alarm
+  ringing but a process spawned in a tight loop. Three rather than one, because
+  a first play cut short by a busy machine is ordinary, and an alarm that gave up
+  on its own first stumble would be worse than the fault it was avoiding.
+
+`AlarmDelivery` gained `[JsonExtensionData]` at the same time, which it had
+always lacked. Without it a build older than repeating would have dropped every
+repeat field on its first save, leaving an alarm set to ring until dismissed
+ringing once, with nothing on screen to say it had changed — the same failure the
+schedule was protected from on day one. A repeat mode this build cannot read
+plays the sound **once**, which is the opposite reading to an unknown schedule
+kind and deliberately so: an unreadable schedule means "I cannot work out when
+this alarm is" and the safe answer is silence, whereas an unreadable repeat mode
+means only "I cannot work out how long to keep making this noise" and the alarm
+itself is still perfectly legible. Refusing there would silence an alarm over a
+detail of its sound.
+
 **Notifications** use `notify-send` rather than DBus. A DBus client would be a
 new dependency in an application whose only other subprocess is `xdg-open`, and
 it buys exactly one thing not used here: buttons on the notification itself.
@@ -805,8 +848,11 @@ Daybook/
 - **Alarms depend on external commands**: `notify-send` for notifications, and
   one of `paplay`/`pw-play`/`aplay`/`ffplay` for sound. A missing one is
   reported in the banner rather than failing quietly, but no automated test can
-  confirm a sound was audible — the player choice, the argument building and the
-  rang/late/missed decision are all covered; the noise itself is hand-checked.
+  confirm a sound was audible — the player choice, the argument building, the
+  rang/late/missed decision and the repeat wiring are all covered; whether the
+  noise reached the room is hand-checked. The repeat test plays a generated
+  half-second of silence through a real player and counts the rings, so it says
+  nothing about audibility, only about the chaining.
 - **Alarms are one-off.** Repeats are not implemented; the schedule kind exists
   so they can be added without a format break.
 - Plain text only: no bold/italic or fonts.

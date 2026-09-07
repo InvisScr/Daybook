@@ -50,6 +50,33 @@ public sealed class AlarmSchedule
 }
 
 /// <summary>
+/// How long a ringing alarm keeps making its noise.
+///
+/// A discriminator rather than a pair of numbers that both apply, for the reason
+/// <see cref="AlarmSchedule.Kind"/> is one: "five times or two minutes,
+/// whichever comes first" is two rules about one behaviour, and a screen that
+/// has to state both of them describes something nobody asked for.
+/// </summary>
+public static class AlarmRepeat
+{
+    /// <summary>Plays through once and stops. What alarms did before this existed.</summary>
+    public const string Once = "once";
+
+    /// <summary>Starts again the moment it ends, until the alarm is dismissed.</summary>
+    public const string UntilDismissed = "until-dismissed";
+
+    /// <summary>A fixed number of plays, counted.</summary>
+    public const string Times = "times";
+
+    /// <summary>
+    /// Plays until a stretch of time is up. The last play is cut off part-way
+    /// rather than allowed to finish: a two-minute limit that runs to two
+    /// minutes and six seconds is not a limit.
+    /// </summary>
+    public const string Duration = "duration";
+}
+
+/// <summary>
 /// How an alarm announces itself. Each channel is separate because they fail
 /// separately and suit different moments: a sound is useless in a meeting, a
 /// desktop notification is easy to miss, and the in-app banner is only seen if
@@ -67,6 +94,43 @@ public sealed class AlarmDelivery
     /// this can point at anything on the machine.
     /// </summary>
     [JsonPropertyName("soundFile")] public string? SoundFile { get; set; }
+
+    /// <summary>
+    /// One of <see cref="AlarmRepeat"/>. A mode this build does not recognise
+    /// plays the sound <em>once</em> rather than being refused outright.
+    ///
+    /// Note that this is the opposite reading to <see cref="AlarmSchedule.Kind"/>,
+    /// and deliberately so. An unreadable schedule means "I cannot work out when
+    /// this alarm is", and the safe answer is to do nothing and say so. An
+    /// unreadable repeat mode means only "I cannot work out how long to keep
+    /// making this noise", and the alarm itself is still perfectly legible — so
+    /// the safe answer is to ring it the plainest way there is. Refusing here
+    /// would silence an alarm over a detail of its sound.
+    /// </summary>
+    [JsonPropertyName("repeat")] public string Repeat { get; set; } = AlarmRepeat.Once;
+
+    /// <summary>How many plays, for <see cref="AlarmRepeat.Times"/>.</summary>
+    [JsonPropertyName("repeatTimes")] public int? RepeatTimes { get; set; }
+
+    /// <summary>
+    /// How long to keep playing, for <see cref="AlarmRepeat.Duration"/>.
+    ///
+    /// Seconds on disk even though the screen offers minutes as well, because a
+    /// number and a separate unit are two fields that can disagree, and a file
+    /// saying <c>120</c> needs no help to be read. The screen shows it back in
+    /// minutes when it divides evenly, which covers every value anyone types.
+    /// </summary>
+    [JsonPropertyName("repeatSeconds")] public int? RepeatSeconds { get; set; }
+
+    /// <inheritdoc cref="AlarmSchedule.Extra"/>
+    /// <remarks>
+    /// Added when repeating arrived, and overdue: this class had none, so a
+    /// build older than that one would have quietly dropped every field above
+    /// on the first save — leaving an alarm that had been set to ring until
+    /// dismissed ringing once, with nothing on screen to say it had changed.
+    /// That is the same failure the schedule was protected from on day one.
+    /// </remarks>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
 }
 
 /// <summary>What became of an alarm once its time arrived.</summary>

@@ -36,4 +36,15 @@ public partial class AlarmView : UserControl
     /// </summary>
     private void OnTitleLostFocus(object? sender, RoutedEventArgs e) =>
         Vm?.CommitRenameCommand.Execute(null);
+
+    /// <summary>
+    /// Settles the repeat boxes once they are left, so neither sits blank.
+    ///
+    /// Only on the way out: clearing the field is the ordinary first step of
+    /// typing a new number, and refilling it under the cursor would make it
+    /// impossible to type into. The same arrangement as the wake grace and the
+    /// tracker's goal fields.
+    /// </summary>
+    private void OnRepeatBoxLostFocus(object? sender, RoutedEventArgs e) =>
+        Vm?.CommitRepeatBoxes();
 }

@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Daybook.Models;
@@ -27,7 +30,18 @@ namespace Daybook.ViewModels;
 /// the file as it is made, so an alarm set and then lost to a crash — the one
 /// failure this feature cannot absorb — is not possible.
 /// </summary>
-public partial class AlarmViewModel : ViewModelBase
+/// <summary>
+/// One entry in the repeat picker. A small type rather than four loose strings
+/// so the stored key and the words on screen travel together and cannot be
+/// paired up wrongly; <see cref="ToString"/> is what the ComboBox shows, which
+/// saves an item template for a list of four short phrases.
+/// </summary>
+public sealed record AlarmRepeatChoice(string Key, string Text)
+{
+    public override string ToString() => Text;
+}
+
+public partial class AlarmViewModel : ViewModelBase, IDisposable
 {
     private readonly AlarmService _alarms;
     private readonly IDialogHost _host;
@@ -74,7 +88,117 @@ public partial class AlarmViewModel : ViewModelBase
         _date = at.Date;
         _time = at.TimeOfDay;
 
+        // Matched by key rather than by position, so a file holding a mode this
+        // build does not know falls back to the first entry — which is "Once",
+        // the same thing SoundRepeat does with it.
+        _repeatMode = RepeatModes.FirstOrDefault(c => c.Key == alarm.Delivery.Repeat) ?? RepeatModes[0];
+        _repeatTimes = alarm.Delivery.RepeatTimes ?? 3;
+
+        // Read back in the units it was most likely typed in: a limit set as two
+        // minutes should not return as 120 seconds and look like someone else's
+        // setting. Every value a person actually types round-trips.
+        var seconds = alarm.Delivery.RepeatSeconds ?? 60;
+        var inMinutes = seconds >= 60 && seconds % 60 == 0;
+        _repeatUnitIndex = inMinutes ? 1 : 0;
+        _repeatFor = inMinutes ? seconds / 60 : seconds;
+
         _loading = false;
+    }
+
+    // ---- How long it keeps ringing ---------------------------------------
+
+    /// <summary>The four ways a sound can go on, in the order they escalate.</summary>
+    public static IReadOnlyList<AlarmRepeatChoice> RepeatModes { get; } = new[]
+    {
+        new AlarmRepeatChoice(AlarmRepeat.Once, "Play once"),
+        new AlarmRepeatChoice(AlarmRepeat.Times, "Play a number of times"),
+        new AlarmRepeatChoice(AlarmRepeat.Duration, "Play for a length of time"),
+        new AlarmRepeatChoice(AlarmRepeat.UntilDismissed, "Play until dismissed"),
+    };
+
+    [ObservableProperty] private AlarmRepeatChoice _repeatMode;
+
+    // Nullable decimals to match NumericUpDown.Value exactly, the same way the
+    // wake grace and the tracker's goal fields are. Clearing the box — the
+    // ordinary first step of typing a new number — sets the value to null, and
+    // binding that to anything narrower throws a cast error that Avalonia draws
+    // as a validation warning under the field. An int fails the same way.
+    [ObservableProperty] private decimal? _repeatTimes;
+    [ObservableProperty] private decimal? _repeatFor;
+
+    /// <summary>
+    /// The unit beside the length: 0 seconds, 1 minutes. An index because that
+    /// is what <c>ComboBox.SelectedIndex</c> is, and a bool bound to it silently
+    /// binds to nothing.
+    /// </summary>
+    [ObservableProperty] private int _repeatUnitIndex;
+
+    private bool RepeatInMinutes => RepeatUnitIndex == 1;
+
+    /// <summary>Which extra field the chosen mode needs, if any.</summary>
+    public bool ShowsRepeatTimes => RepeatMode.Key == AlarmRepeat.Times;
+
+    public bool ShowsRepeatFor => RepeatMode.Key == AlarmRepeat.Duration;
+
+    /// <summary>The whole setting in one line, in the voice the rest of the screen uses.</summary>
+    public string RepeatText => SoundRepeat.Describe(Alarm.Delivery);
+
+    partial void OnRepeatModeChanged(AlarmRepeatChoice value)
+    {
+        OnPropertyChanged(nameof(ShowsRepeatTimes));
+        OnPropertyChanged(nameof(ShowsRepeatFor));
+
+        CommitDelivery(d => d.Repeat = value.Key);
+    }
+
+    partial void OnRepeatTimesChanged(decimal? value) => CommitRepeatNumbers();
+
+    partial void OnRepeatForChanged(decimal? value) => CommitRepeatNumbers();
+
+    partial void OnRepeatUnitIndexChanged(int value) => CommitRepeatNumbers();
+
+    /// <summary>
+    /// Writes both numbers through, ignoring a box mid-edit.
+    ///
+    /// A blank box is left blank rather than snapping back under the cursor, and
+    /// nothing is written for it — the same rule the wake grace follows.
+    /// <see cref="CommitRepeatBoxes"/> settles them when the fields are left.
+    /// </summary>
+    private void CommitRepeatNumbers()
+    {
+        if (_loading) return;
+
+        if (RepeatTimes is { } times)
+            Alarm.Delivery.RepeatTimes = (int)Math.Clamp(decimal.Truncate(times), 1, SoundRepeat.MaxTimes);
+
+        if (RepeatFor is { } length)
+        {
+            var each = RepeatInMinutes ? 60 : 1;
+            var seconds = (int)decimal.Truncate(length) * each;
+
+            Alarm.Delivery.RepeatSeconds =
+                (int)Math.Clamp(seconds, 1, SoundRepeat.MaxDuration.TotalSeconds);
+        }
+
+        CommitDelivery(_ => { });
+    }
+
+    /// <summary>
+    /// Settles the repeat boxes when they are left, so neither sits blank.
+    ///
+    /// What goes back is the stored value, not zero or one: blank never changed
+    /// anything, and an unfinished edit has no business choosing how long an
+    /// alarm rings for.
+    /// </summary>
+    public void CommitRepeatBoxes()
+    {
+        if (RepeatTimes is null) RepeatTimes = Alarm.Delivery.RepeatTimes ?? 3;
+
+        if (RepeatFor is null)
+        {
+            var seconds = Alarm.Delivery.RepeatSeconds ?? 60;
+            RepeatFor = RepeatInMinutes ? Math.Max(1, seconds / 60) : seconds;
+        }
     }
 
     // ---- The header ------------------------------------------------------
@@ -107,6 +231,7 @@ public partial class AlarmViewModel : ViewModelBase
     {
         OnPropertyChanged(nameof(SummaryText));
         OnPropertyChanged(nameof(SoundText));
+        OnPropertyChanged(nameof(RepeatText));
         OnPropertyChanged(nameof(IsMissed));
         OnPropertyChanged(nameof(IsUnsupported));
     }
@@ -283,16 +408,105 @@ public partial class AlarmViewModel : ViewModelBase
         Commit();
     }
 
+    // ---- Preview ---------------------------------------------------------
+
     /// <summary>
-    /// Plays the sound now. The only way to find out whether the file you chose
-    /// is the one you meant, at a volume you can live with, without waiting for
-    /// the alarm.
+    /// Which ring is playing — "Ring 2 of 5", or "Ring 2" where no total can be
+    /// known. Null when nothing is playing.
+    ///
+    /// A count rather than a clock, because a clock is not available: repeating
+    /// is driven by the player exiting, and nothing here measures how long the
+    /// file is, so "8 seconds left" would be a number this application cannot
+    /// honestly produce. How many times it has rung, it knows exactly.
+    /// </summary>
+    [ObservableProperty] private string? _previewProgress;
+
+    public bool IsPreviewing => _listening;
+
+    /// <summary>
+    /// Whether the preview is listening to <see cref="SoundService"/>.
+    ///
+    /// Subscribed only while previewing, and dropped the moment it ends. Those
+    /// events are static, so a screen that subscribed on construction would be
+    /// held alive by them for the rest of the session — one dead alarm screen
+    /// for every alarm ever opened.
+    /// </summary>
+    private bool _listening;
+
+    /// <summary>
+    /// Plays the sound now, exactly as the alarm would, repeats included. The
+    /// only way to find out whether the file you chose is the one you meant, at
+    /// a volume and a length you can live with, without waiting for the alarm.
     /// </summary>
     [RelayCommand]
-    private void PreviewSound() => SoundProblem = SoundService.Play(Alarm.Delivery.SoundFile);
+    private void PreviewSound()
+    {
+        Listen();
+
+        SoundProblem = SoundService.Play(Alarm.Delivery);
+
+        // Nothing was heard, so nothing will report an ending either.
+        if (SoundProblem is not null) Silence();
+    }
 
     [RelayCommand]
-    private static void StopPreview() => SoundService.Stop();
+    private void StopPreview()
+    {
+        SoundService.Stop();
+        Silence();
+    }
+
+    private void Listen()
+    {
+        if (_listening) return;
+
+        SoundService.PlayStarted += OnPlayStarted;
+        SoundService.PlayEnded += OnPlayEnded;
+        _listening = true;
+
+        OnPropertyChanged(nameof(IsPreviewing));
+    }
+
+    private void Silence()
+    {
+        if (_listening)
+        {
+            SoundService.PlayStarted -= OnPlayStarted;
+            SoundService.PlayEnded -= OnPlayEnded;
+            _listening = false;
+        }
+
+        PreviewProgress = null;
+        OnPropertyChanged(nameof(IsPreviewing));
+    }
+
+    // Both of these arrive on a thread pool thread — repeats are driven by the
+    // player process exiting — so neither may touch a bound property directly.
+    private void OnPlayStarted(int number) => OnUiThread(() =>
+        PreviewProgress = SoundRepeat.ProgressText(Alarm.Delivery, number));
+
+    private void OnPlayEnded() => OnUiThread(Silence);
+
+    private static void OnUiThread(Action work)
+    {
+        if (Dispatcher.UIThread.CheckAccess()) work();
+        else Dispatcher.UIThread.Post(work);
+    }
+
+    /// <summary>
+    /// Called when the screen is left, from the one place that replaces it.
+    ///
+    /// Stops a preview still going and lets go of the sound service's static
+    /// events. A preview set to play until dismissed would otherwise carry on
+    /// into whatever you opened next, with nothing on screen offering to stop
+    /// it — and the handlers would hold this screen in memory for good.
+    /// </summary>
+    public void Dispose()
+    {
+        if (_listening) SoundService.Stop();
+
+        Silence();
+    }
 
     [RelayCommand]
     private async Task OpenSettings() => await _host.ShowSettingsAsync();

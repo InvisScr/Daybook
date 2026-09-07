@@ -161,6 +161,14 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
 
     private void ShowInAlarms(ViewModelBase screen)
     {
+        // An open alarm holds the sound service's static events while it is
+        // previewing, so the screen it is replaced by is where that has to be
+        // let go. Every way out of an open alarm — Back, deletion — comes
+        // through here, which is the reason to do it here rather than in the
+        // handlers.
+        if (!ReferenceEquals(_alarmsScreen, screen) && _alarmsScreen is AlarmViewModel leaving)
+            leaving.Dispose();
+
         _alarmsScreen = screen;
 
         if (Mode == AppMode.Alarms) Current = screen;
@@ -529,7 +537,7 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     {
         var trouble = new List<string>();
 
-        if (alarm.Delivery.PlaySound && SoundService.Play(alarm.Delivery.SoundFile) is { } soundProblem)
+        if (alarm.Delivery.PlaySound && SoundService.Play(alarm.Delivery) is { } soundProblem)
             trouble.Add(soundProblem);
 
         var when = late && alarm.FiredAt is { } at

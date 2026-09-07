@@ -3118,6 +3118,75 @@ if (!OperatingSystem.IsWindows())
     Check("while the edit that was made did land", raw.Contains("Gym (renamed here)"));
 }
 
+// ---- Alarms: how the sound behaves survives a save, both ways ----
+{
+    var repDir = Path.Combine(root, "alarms-repeat");
+    Directory.CreateDirectory(repDir);
+    var repFile = Path.Combine(repDir, "alarms.json");
+
+    // The delivery block is where the repeat settings live, and until they
+    // arrived this class carried no extension data at all. A field inside it
+    // that this build does not know is the case that used to be lost.
+    File.WriteAllText(repFile, """
+    {
+      "alarms": [
+        {
+          "id": "loud1",
+          "label": "Wake up",
+          "schedule": { "kind": "once", "at": "2026-09-07T07:00:00+10:00" },
+          "delivery": {
+            "sound": true, "notify": true, "banner": true,
+            "repeat": "until-dismissed",
+            "fadeIn": 3
+          }
+        }
+      ]
+    }
+    """);
+
+    var repStore = new AlarmStore(repDir);
+    var loud = repStore.Current.Alarms[0];
+
+    Check("a repeat mode is read back off the disk",
+        loud.Delivery.Repeat == AlarmRepeat.UntilDismissed, loud.Delivery.Repeat);
+    Check("and the sound it describes goes on until stopped",
+        SoundRepeat.NeedsStopping(loud.Delivery));
+
+    // Editing the repeat is the ordinary thing to do to this alarm, and it must
+    // not cost the fields a later version put beside it.
+    loud.Delivery.Repeat = AlarmRepeat.Times;
+    loud.Delivery.RepeatTimes = 4;
+    Check("it saves", repStore.Save());
+
+    var repRaw = File.ReadAllText(repFile);
+    Check("a delivery field this build has never heard of survived the save",
+        repRaw.Contains("\"fadeIn\""), repRaw);
+
+    var repBack = new AlarmStore(repDir).Current.Alarms[0];
+    Check("and the change that was made round trips",
+        repBack.Delivery.Repeat == AlarmRepeat.Times && repBack.Delivery.RepeatTimes == 4,
+        $"{repBack.Delivery.Repeat} {repBack.Delivery.RepeatTimes}");
+
+    // An alarm written before any of this existed says nothing about repeating,
+    // and has to keep behaving exactly as it did.
+    File.WriteAllText(repFile, """
+    {
+      "alarms": [
+        {
+          "id": "old1", "label": "Bins",
+          "schedule": { "kind": "once", "at": "2026-09-07T07:00:00+10:00" },
+          "delivery": { "sound": true, "notify": true, "banner": true }
+        }
+      ]
+    }
+    """);
+
+    var old = new AlarmStore(repDir).Current.Alarms[0];
+    Check("an alarm from before repeating existed still plays once",
+        old.Delivery.Repeat == AlarmRepeat.Once
+        && !SoundRepeat.ShouldPlayAgain(old.Delivery, 1, TimeSpan.Zero));
+}
+
 // ---- Alarms: the file is ours, so it must not unharden the directory ----
 if (!OperatingSystem.IsWindows())
 {
@@ -3500,9 +3569,218 @@ if (!OperatingSystem.IsWindows())
         SoundService.ChoosePlayer("X.WAV", all) == "paplay");
 
     // Refusing to play is reported, never silent — the whole point.
-    var gone = Path.Combine(root, "no-such-sound.ogg");
+    var gone = new AlarmDelivery { SoundFile = Path.Combine(root, "no-such-sound.ogg") };
     Check("a sound file that has gone missing is reported",
         SoundService.Play(gone) is not null, SoundService.Play(gone));
+}
+
+// ---- Alarms: how long the sound keeps going ----
+{
+    // Repeating is decided purely, so every boundary can be asserted at the
+    // exact play rather than by listening to a speaker for two minutes.
+
+    var once = new AlarmDelivery { Repeat = AlarmRepeat.Once };
+    Check("a sound that plays once does not play twice",
+        !SoundRepeat.ShouldPlayAgain(once, 1, TimeSpan.Zero));
+    Check("and says so in words", SoundRepeat.Describe(once) == "Plays once",
+        SoundRepeat.Describe(once));
+
+    var five = new AlarmDelivery { Repeat = AlarmRepeat.Times, RepeatTimes = 5 };
+    Check("five times keeps going after the fourth",
+        SoundRepeat.ShouldPlayAgain(five, 4, TimeSpan.FromMinutes(9)));
+    Check("and stops after the fifth — five means five",
+        !SoundRepeat.ShouldPlayAgain(five, 5, TimeSpan.Zero));
+    Check("a counted repeat counts on screen",
+        SoundRepeat.ProgressText(five, 2) == "Ring 2 of 5", SoundRepeat.ProgressText(five, 2));
+
+    // A count is the only honest progress: nothing measures the file's length,
+    // so the two modes with no knowable total count up instead of down.
+    var until = new AlarmDelivery { Repeat = AlarmRepeat.UntilDismissed };
+    Check("until dismissed never stops on its own",
+        SoundRepeat.ShouldPlayAgain(until, 5000, TimeSpan.FromHours(9)));
+    Check("and it needs something to stop it", SoundRepeat.NeedsStopping(until));
+    Check("its counter has no total to count towards",
+        SoundRepeat.ProgressText(until, 4) == "Ring 4", SoundRepeat.ProgressText(until, 4));
+    Check("and the first ring is not announced at all",
+        SoundRepeat.ProgressText(until, 1) is null);
+
+    var timed = new AlarmDelivery { Repeat = AlarmRepeat.Duration, RepeatSeconds = 120 };
+    Check("a timed repeat keeps going inside its limit",
+        SoundRepeat.ShouldPlayAgain(timed, 12, TimeSpan.FromSeconds(119)));
+    Check("and starts no new ring once the limit is up",
+        !SoundRepeat.ShouldPlayAgain(timed, 12, TimeSpan.FromSeconds(120)));
+    Check("the limit is armed as a cut-off", SoundRepeat.Limit(timed) == TimeSpan.FromSeconds(120));
+    Check("but only for the mode that has one",
+        SoundRepeat.Limit(five) == TimeSpan.Zero && SoundRepeat.Limit(until) == TimeSpan.Zero);
+    Check("and it reads back in the units it was typed in",
+        SoundRepeat.Describe(timed) == "Repeats for 2 minutes", SoundRepeat.Describe(timed));
+
+    var odd = new AlarmDelivery { Repeat = AlarmRepeat.Duration, RepeatSeconds = 90 };
+    Check("a length that is not whole minutes stays in seconds",
+        SoundRepeat.Describe(odd) == "Repeats for 90 seconds", SoundRepeat.Describe(odd));
+
+    // Every path has to leave at least one noise behind. A delivery that said
+    // "sound: yes" and made none looks exactly like an alarm never set.
+    var nonsense = new[]
+    {
+        new AlarmDelivery { Repeat = AlarmRepeat.Times, RepeatTimes = 0 },
+        new AlarmDelivery { Repeat = AlarmRepeat.Times, RepeatTimes = null },
+        new AlarmDelivery { Repeat = AlarmRepeat.Duration, RepeatSeconds = 0 },
+        new AlarmDelivery { Repeat = AlarmRepeat.Duration, RepeatSeconds = null },
+    };
+    Check("a nonsensical repeat still rings once, never zero times",
+        nonsense.All(d => !SoundRepeat.ShouldPlayAgain(d, 1, TimeSpan.Zero)));
+
+    // Deliberately the opposite reading to an unknown schedule kind: an
+    // unreadable repeat mode must not silence a perfectly legible alarm.
+    var future = new AlarmDelivery { Repeat = "fibonacci", RepeatTimes = 40 };
+    Check("a repeat mode from a later version rings once rather than not at all",
+        !SoundRepeat.ShouldPlayAgain(future, 1, TimeSpan.Zero)
+        && SoundRepeat.Describe(future) == "Plays once");
+
+    // A hand-edited file asking for two million rings is until-dismissed
+    // wearing a disguise, with nothing on screen saying so.
+    var greedy = new AlarmDelivery { Repeat = AlarmRepeat.Times, RepeatTimes = 2_000_000 };
+    Check("an absurd count is clamped to something the screen can state",
+        SoundRepeat.Times(greedy) == SoundRepeat.MaxTimes, $"{SoundRepeat.Times(greedy)}");
+    Check("and an absurd length is clamped too",
+        SoundRepeat.Limit(new AlarmDelivery { Repeat = AlarmRepeat.Duration, RepeatSeconds = 999_999 })
+            == SoundRepeat.MaxDuration);
+
+    Check("three plays that ended instantly is a broken sound device, not a repeat",
+        SoundRepeat.LooksLikeAFault(3) && !SoundRepeat.LooksLikeAFault(2));
+}
+
+// ---- Alarms: the repeat really does chain, and Stop really does stop it ----
+//
+// Everything above is the decision; this is the machinery. Repeating hangs off
+// the player process exiting, and none of the pure tests can tell whether that
+// wiring is connected — so this plays a real (silent) file through a real
+// player and counts what happens.
+{
+    var soundDir = Path.Combine(root, "sound-loop");
+    Directory.CreateDirectory(soundDir);
+    var quiet = Path.Combine(soundDir, "quiet.wav");
+
+    // Half a second of silence: long enough not to look like the broken-device
+    // fault, short enough that three of them do not slow the harness down.
+    WriteSilentWav(quiet, TimeSpan.FromMilliseconds(500));
+
+    if (SoundService.ChoosePlayerFor(quiet) is null)
+    {
+        // Reported rather than skipped in silence: a harness that quietly runs
+        // fewer tests on one machine than another is how a green run stops
+        // meaning anything.
+        Check("no audio player here, so the repeat wiring goes untested", true,
+            "install paplay, pw-play, aplay or ffplay to cover it");
+    }
+    else
+    {
+        var starts = 0;
+        var ended = new ManualResetEventSlim(false);
+
+        void CountStart(int n) => Interlocked.Increment(ref starts);
+        void NoteEnd() => ended.Set();
+
+        SoundService.PlayStarted += CountStart;
+        SoundService.PlayEnded += NoteEnd;
+
+        try
+        {
+            // Three times means three plays, and then silence on its own.
+            var thrice = new AlarmDelivery { SoundFile = quiet, Repeat = AlarmRepeat.Times, RepeatTimes = 3 };
+
+            Check("a repeating sound starts without complaint", SoundService.Play(thrice) is null);
+            Check("and it stops by itself once it has had its three",
+                ended.Wait(TimeSpan.FromSeconds(15)));
+            Check("having played exactly three times", starts == 3, $"{starts}");
+            Check("and nothing is left playing", !SoundService.IsPlaying);
+
+            // The subtle one. Killing a player makes it exit, and an exit is
+            // exactly the signal that starts the next repeat — so a Dismiss that
+            // did not invalidate the run would be answered by another ring.
+            starts = 0;
+            ended.Reset();
+
+            var forever = new AlarmDelivery
+            {
+                SoundFile = quiet,
+                Repeat = AlarmRepeat.UntilDismissed,
+            };
+
+            Check("an unbounded sound starts", SoundService.Play(forever) is null);
+
+            // Long enough to be well into the second or third ring.
+            Thread.Sleep(TimeSpan.FromMilliseconds(1400));
+            Check("and it is still going when nothing has stopped it", SoundService.IsPlaying);
+
+            var beforeStop = starts;
+            SoundService.Stop();
+
+            Check("stopping it is announced", ended.Wait(TimeSpan.FromSeconds(5)));
+
+            // The whole point: no ring may begin after the stop.
+            Thread.Sleep(TimeSpan.FromMilliseconds(1200));
+            Check("and no further ring begins after it — the kill is not mistaken for an ending",
+                starts == beforeStop, $"{beforeStop} then {starts}");
+            Check("nothing is playing afterwards", !SoundService.IsPlaying);
+
+            // A second alarm going off while the first is still ringing replaces
+            // it. This is the case the run token exists for, and the one place
+            // its absence shows: the outgoing player is killed, its exit arrives
+            // *after* the new run has been set up, and a handler that only asked
+            // "is there a repeat rule?" would find the new one and answer by
+            // starting another ring of the old sound. Two alarms, one dismissed,
+            // both still audible.
+            var other = Path.Combine(soundDir, "other.wav");
+            WriteSilentWav(other, TimeSpan.FromMilliseconds(500));
+
+            starts = 0;
+            ended.Reset();
+
+            SoundService.Play(new AlarmDelivery
+            {
+                SoundFile = quiet,
+                Repeat = AlarmRepeat.UntilDismissed,
+            });
+
+            Thread.Sleep(TimeSpan.FromMilliseconds(700));
+
+            // Counted from here, so the assertion is about the replacement's own
+            // rings and not about how many the displaced sound got through.
+            var beforeReplace = starts;
+            ended.Reset();
+
+            // Replaces it, with no Stop in between — the way a second alarm
+            // going off does it.
+            SoundService.Play(new AlarmDelivery
+            {
+                SoundFile = other,
+                Repeat = AlarmRepeat.Times,
+                RepeatTimes = 2,
+            });
+
+            // Replacing a sound is not the room going quiet. The alarm screen
+            // drops its ring counter on that signal and re-subscribes on nothing,
+            // so previewing twice in a row would show no count the second time.
+            Check("taking over from a sound is not announced as one finishing",
+                !ended.IsSet);
+
+            Check("the replacement runs to its own end", ended.Wait(TimeSpan.FromSeconds(15)));
+            Check("and nothing is left playing underneath it", !SoundService.IsPlaying);
+
+            // Exactly two: a third would be the displaced sound answering its
+            // own kill, which is what the run token is there to prevent.
+            Check("having rung the number of times it asked for, and no more",
+                starts - beforeReplace == 2, $"{starts - beforeReplace}");
+        }
+        finally
+        {
+            SoundService.PlayStarted -= CountStart;
+            SoundService.PlayEnded -= NoteEnd;
+            SoundService.Stop();
+        }
+    }
 }
 
 // ---- Alarms: a label is text, never options ----
@@ -3551,6 +3829,46 @@ static DateTimeOffset When(int year, int month, int day, int hour, int minute) =
 // point rather than the statistic.
 static bool Near(double? actual, double expected) =>
     actual is { } value && Math.Abs(value - expected) < 1e-9;
+
+/// <summary>
+/// A WAV of nothing at all, for testing the repeat wiring without filling the
+/// room. Written by hand rather than shipped, because a binary asset in the
+/// repository for half a second of silence is a poor trade — and .wav is the one
+/// format every player on the list can be trusted with.
+/// </summary>
+static void WriteSilentWav(string path, TimeSpan length)
+{
+    const int rate = 8000;              // 8 kHz, 8-bit, mono: the smallest thing
+    const short channels = 1;           // every one of these players accepts.
+    const short bits = 8;
+
+    var samples = (int)(rate * length.TotalSeconds);
+    var data = new byte[samples];
+
+    // 8-bit PCM is unsigned, so silence is the midpoint and not zero. Zero here
+    // would be a hard negative rail — a click, then quiet.
+    Array.Fill(data, (byte)128);
+
+    using var file = File.Create(path);
+    using var w = new BinaryWriter(file);
+
+    w.Write("RIFF"u8.ToArray());
+    w.Write(36 + data.Length);
+    w.Write("WAVE"u8.ToArray());
+
+    w.Write("fmt "u8.ToArray());
+    w.Write(16);                        // PCM header length
+    w.Write((short)1);                  // PCM, uncompressed
+    w.Write(channels);
+    w.Write(rate);
+    w.Write(rate * channels * bits / 8);
+    w.Write((short)(channels * bits / 8));
+    w.Write(bits);
+
+    w.Write("data"u8.ToArray());
+    w.Write(data.Length);
+    w.Write(data);
+}
 
 /// <summary>Records what would have reached the user, so silence can be asserted.</summary>
 sealed class CountingDelivery(List<(string Label, bool Late)> log) : IAlarmDelivery

@@ -82,6 +82,11 @@ ways and suit different moments. The sound is any file you point at, previewed
 from the card so you find out it is the wrong one now rather than at seven in
 the morning.
 
+**How long it keeps sounding** is up to each alarm: once, a set number of times,
+for a set length of time, or until you dismiss it. The preview follows the same
+setting and counts the rings as it goes, so an alarm meant to be hard to sleep
+through can be tried out before you rely on it.
+
 Alarms are listed the way folders and trackers are — one row each, carrying the
 time, the name, a summary of when it next goes off, and the switch that arms it,
 so an alarm can be turned off without opening anything. Clicking a row opens

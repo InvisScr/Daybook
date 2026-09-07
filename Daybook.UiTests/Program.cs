@@ -5530,8 +5530,76 @@ if (entry is not null)
     Check("and it is the one that was clicked",
         ReferenceEquals((alarmVm.Current as AlarmViewModel)?.Alarm, card.Alarm));
 
-    // ---- Deleting, from inside the alarm, through the real confirmation ----
     var openAlarm = (AlarmViewModel)alarmVm.Current!;
+
+    // ---- How long it rings for, set on the open alarm ----
+    {
+        Check("an alarm starts out playing its sound once",
+            openAlarm.RepeatText == "Plays once", openAlarm.RepeatText);
+        Check("so neither extra field is asked for",
+            !openAlarm.ShowsRepeatTimes && !openAlarm.ShowsRepeatFor);
+
+        // Picking a mode reveals only the field that mode needs, and writes
+        // straight through the way every other edit on this screen does.
+        openAlarm.RepeatMode = AlarmViewModel.RepeatModes.First(m => m.Key == AlarmRepeat.Times);
+        openAlarm.RepeatTimes = 4;
+        Pump();
+
+        Check("choosing a counted repeat asks how many",
+            openAlarm.ShowsRepeatTimes && !openAlarm.ShowsRepeatFor);
+        Check("and it says so in words", openAlarm.RepeatText == "Repeats 4 times",
+            openAlarm.RepeatText);
+        Check("and it reached the file without being accepted",
+            new AlarmStore(alarmVm.Paths.DataDirectory).Current.Alarms[0].Delivery.RepeatTimes == 4);
+
+        // The trap every numeric field in this mode has fallen into: clearing
+        // the box is the first step of typing, and must neither be written nor
+        // refilled under the cursor.
+        openAlarm.RepeatTimes = null;
+        Pump();
+        Check("emptying the box does not write a count",
+            new AlarmStore(alarmVm.Paths.DataDirectory).Current.Alarms[0].Delivery.RepeatTimes == 4);
+        Check("and it is left empty to type into", openAlarm.RepeatTimes is null);
+
+        openAlarm.CommitRepeatBoxes();
+        Check("leaving the field settles it back to what is stored",
+            openAlarm.RepeatTimes == 4, $"{openAlarm.RepeatTimes}");
+
+        // A length is stored in seconds but read back in the unit it was typed
+        // in, so two minutes does not return as 120 seconds.
+        openAlarm.RepeatMode = AlarmViewModel.RepeatModes.First(m => m.Key == AlarmRepeat.Duration);
+        openAlarm.RepeatUnitIndex = 1;
+        openAlarm.RepeatFor = 2;
+        Pump();
+
+        Check("choosing a timed repeat asks how long instead",
+            openAlarm.ShowsRepeatFor && !openAlarm.ShowsRepeatTimes);
+        Check("two minutes is stored as seconds",
+            new AlarmStore(alarmVm.Paths.DataDirectory).Current.Alarms[0].Delivery.RepeatSeconds == 120);
+        Check("and reads back as minutes", openAlarm.RepeatText == "Repeats for 2 minutes",
+            openAlarm.RepeatText);
+
+        // Asserted on the control and not on the view model, because the view
+        // model was right the first time this was written and the box on screen
+        // was still empty — a one-way binding to SelectedIndex showing nothing
+        // at all, next to a line of text confidently saying "2 minutes".
+        var unitBox = alarmWindow.GetVisualDescendants().OfType<ComboBox>()
+            .First(c => c.Name == "RepeatUnit");
+
+        Check("the unit box shows the unit, rather than sitting blank",
+            unitBox.SelectedIndex == 1
+            && (unitBox.SelectedItem as ComboBoxItem)?.Content as string == "minutes",
+            $"{unitBox.SelectedIndex} / {(unitBox.SelectedItem as ComboBoxItem)?.Content}");
+
+        Capture(alarmWindow, "alarm-repeat");
+
+        // Back to once, so the deletion tests below start where they expect to.
+        openAlarm.RepeatMode = AlarmViewModel.RepeatModes.First(m => m.Key == AlarmRepeat.Once);
+        Pump();
+        Check("and it can be put back to playing once", openAlarm.RepeatText == "Plays once");
+    }
+
+    // ---- Deleting, from inside the alarm, through the real confirmation ----
     var deleteTask = openAlarm.DeleteCommand.ExecuteAsync(null);
     Pump();
     Check("deleting asks first", alarmVm.Dialog is ConfirmViewModel);
