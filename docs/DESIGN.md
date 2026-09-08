@@ -458,15 +458,47 @@ rather than extras:
 - **Switching it back on rolls it forward.** Re-arming an alarm whose time is an
   hour behind us puts an overdue alarm in the list, and the next tick rings it —
   the switch would make a noise instead of setting an alarm. A dateless one moves
-  to the next time the clock reads that. A **dated** one does not: it was asked
-  for on a particular day, and quietly moving it to another would be answering a
-  different question, so that one really does ring at once.
+  to the next time the clock reads that. A **dated** one cannot: it was asked for
+  on a particular day, and quietly moving it to another would be answering a
+  different question. So that switch **refuses** — see below.
 - **Editing a spent alarm's time switches it back on too.** Reusing yesterday's
   alarm by giving it a new time is the obvious thing to do with it, and the
   result has to be armed — an alarm that looks set, is set, and never goes off is
   the worst of the three states it could be in. Only for a *spent* one: an alarm
   switched off by hand was switched off deliberately, and adjusting its time is
   not a request to have it back.
+
+### A day that has gone cannot be armed
+
+The switch on a dated one-off whose day is behind us **winds back and says
+“That day has passed — pick a new date.”** — on the row and on the open alarm
+alike, from one string, because two screens refusing for the same reason should
+not word it two ways.
+
+Allowing it was the obvious thing and it was wrong in a way that took running the
+code to see. I described the consequence as "it rings immediately"; it does not.
+The alarm is a week overdue, so it is far past the wake grace, so it is
+classified **missed** — which is the silent path — and the missed rule switches
+it off again. Measured end to end:
+
+```
+re-enabled a week later:  At=9/13 7:00 AM   (not rolled, by design)
+next tick:                rang=0  outcome=missed  enabled=False
+row reads:                Sunday 13 Sep · Missed — was due at 7:00 AM
+```
+
+So the switch appeared to do nothing at all, and left behind a missed report
+about a day that had already been dealt with. Refusing is both quieter and more
+honest, and it points at the one control that fixes it — the date picker is on
+the same screen, and choosing a day ahead re-arms the alarm on its own.
+
+**The wind-back has to be posted to the dispatcher, never done inline.** Avalonia
+will not let a bound control be written back during its own update, so setting
+the property from inside the change notification is silently swallowed: the view
+model and the alarm both go false while the switch sits there in the on position
+— which is the exact "this does nothing" appearance the refusal exists to remove.
+Asserting on the view model passed the whole time; only driving the real
+`ToggleSwitch` caught it.
 
 The row also had to stop leading with `Off`. That check ran before the outcome,
 so the moment an alarm switched itself off on ringing, `Missed — was due at 7:00

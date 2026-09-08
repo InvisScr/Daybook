@@ -182,7 +182,18 @@ public partial class AlarmsViewModel : ViewModelBase
     /// deliberately does not re-sort: a list that reordered itself under the
     /// pointer would move the next row you meant to click.
     /// </summary>
-    private void OnCardChanged()
+    private void OnCardChanged(AlarmCardViewModel card)
+    {
+        // Null on an ordinary flick, which is what clears a refusal still on
+        // screen from the last one. Save outranks it below: a failure to write is
+        // the worse news, and the reason nothing took effect at all.
+        StatusMessage = card.Refusal;
+
+        Store();
+    }
+
+    /// <summary>Writes the file and re-reads the counts, reporting a failure to write.</summary>
+    private void Store()
     {
         if (!_alarms.Save())
             StatusMessage = "The alarm could not be saved. Check the storage location in Settings.";
@@ -240,7 +251,7 @@ public partial class AlarmsViewModel : ViewModelBase
         foreach (var card in Alarms.Where(c => c.IsMissed))
             card.Alarm.ClearMissedReport();
 
-        OnCardChanged();
+        Store();
         Refresh();
     }
 

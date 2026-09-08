@@ -4185,6 +4185,41 @@ if (!OperatingSystem.IsWindows())
             && ahead.At == When(2026, 9, 6, 7, 0), $"{ahead.At}");
     }
 
+    // ---- A dated one-off whose day has gone cannot be armed ----
+    //
+    // The other side of RollForward declining to move a dated alarm. Arming one
+    // anyway is what the switch used to do, and the result was worse than a
+    // wrong noise: the next tick classified it — silently, being long past the
+    // wake grace — as missed, which switched it off again. The switch appeared
+    // to do nothing at all.
+    {
+        var gone = new AlarmSchedule { At = When(2026, 9, 6, 7, 0), OnDate = true };
+
+        Check("a day that has gone is refused rather than armed",
+            AlarmOccurrence.DayHasPassed(gone, When(2026, 9, 13, 7, 0)));
+
+        Check("the day itself is still fair game right up to the moment",
+            !AlarmOccurrence.DayHasPassed(gone, When(2026, 9, 6, 6, 59)));
+
+        // A dateless one is never refused — it has somewhere to go, and
+        // RollForward takes it there.
+        var dateless = new AlarmSchedule { At = When(2026, 9, 6, 7, 0), OnDate = false };
+
+        Check("while one with no day chosen is never refused, having a next time",
+            !AlarmOccurrence.DayHasPassed(dateless, When(2026, 9, 13, 7, 0)));
+
+        // Nor is a repeat, whose rule always has a next occurrence.
+        var daily = new AlarmSchedule
+        {
+            Kind = AlarmSchedule.DailyKind,
+            TimeOfDay = new TimeSpan(7, 0, 0),
+            Anchor = When(2026, 9, 1, 0, 0),
+        };
+
+        Check("and neither is a repeat, which is never out of days",
+            !AlarmOccurrence.DayHasPassed(daily, When(2026, 9, 13, 7, 0)));
+    }
+
     // ---- A repeating alarm, all the way through the service ----
     //
     // Classification is tested on its own above; this is the wiring. The service

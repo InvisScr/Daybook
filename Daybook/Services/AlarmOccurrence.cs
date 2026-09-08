@@ -230,6 +230,28 @@ public static class AlarmOccurrence
         return true;
     }
 
+    /// <summary>
+    /// True for a one-off whose chosen day is behind us — an alarm that cannot
+    /// be armed as it stands, and has to be given a new date first.
+    /// </summary>
+    ///
+    /// <remarks>
+    /// The companion to <see cref="RollForward"/>, and the case it deliberately
+    /// declines to handle. A dateless alarm can always be moved to the next time
+    /// the clock reads its time; a dated one cannot, because the date is the
+    /// whole request.
+    ///
+    /// Switching one on used to be allowed, and the next tick then classified it
+    /// — silently, since it was long past the wake grace — as missed, which
+    /// switched it off again. The switch appeared to do nothing at all, and left
+    /// a missed report about a day that had already been dealt with.
+    /// </remarks>
+    public static bool DayHasPassed(AlarmSchedule schedule, DateTimeOffset now) =>
+        schedule.Kind == AlarmSchedule.OnceKind
+        && schedule.OnDate == true
+        && schedule.At is { } at
+        && at <= now;
+
     /// <summary>The later of two moments, ignoring an absent one.</summary>
     private static DateTimeOffset Later(DateTimeOffset moment, DateTimeOffset? floor) =>
         floor is { } f && f > moment ? f : moment;

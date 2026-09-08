@@ -88,7 +88,9 @@ picker appears; the day you pick is kept if you switch it off again.
 A one-off **switches itself off once it has gone off** — otherwise a 7:00 alarm
 that had already rung sat in the list looking exactly like a daily 7:00 waiting
 for tomorrow. Switching it back on, or giving it a new time, arms it again and
-moves it ahead of the clock rather than ringing on the spot.
+moves it ahead of the clock rather than ringing on the spot. One set for a
+*particular* day cannot move like that, so its switch says so — **“That day has
+passed — pick a new date.”** — and picking one arms it.
 
 Each one
 chooses its own channels independently — **a sound**, **a desktop

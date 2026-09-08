@@ -5474,6 +5474,77 @@ if (entry is not null)
         Pump();
     }
 
+    // ---- A day that has gone: the switch refuses, and says what to change ----
+    //
+    // Driven through the control rather than the view model, because winding the
+    // switch back is the behaviour — a check on the model alone would pass with
+    // the switch left sitting in the on position, which is the state that made
+    // this look broken in the first place.
+    {
+        var alarm = alarmsScreen.Alarms[0].Alarm;
+        var gone = DateTimeOffset.Now.AddDays(-7);
+
+        alarm.Schedule.At = gone;
+        alarm.Schedule.OnDate = true;
+        alarm.Outcome = AlarmOutcome.Rang;
+        alarm.FiredAt = gone;
+        alarm.IsEnabled = false;
+        alarmsScreen.Refresh();
+        Pump();
+
+        var stale = alarmsScreen.Alarms[0];
+        var staleSwitch = alarmWindow.GetVisualDescendants().OfType<ToggleSwitch>()
+            .FirstOrDefault(t => ReferenceEquals(t.DataContext, stale));
+
+        Check("the stale alarm's row has a switch, and it is off",
+            staleSwitch is { IsChecked: false });
+
+        staleSwitch!.IsChecked = true;
+        Pump();
+
+        Check("the switch winds back rather than arming a day that has gone",
+            staleSwitch.IsChecked == false && !stale.IsEnabled, $"{staleSwitch.IsChecked}");
+        Check("and the alarm is still off on disk",
+            !new AlarmStore(alarmVm.Paths.DataDirectory).Current.Alarms[0].IsEnabled);
+        Check("while the screen names the field to change",
+            alarmsScreen.StatusMessage == AlarmSummary.DayPassed, alarmsScreen.StatusMessage);
+
+        // The whole reason for refusing. Letting it through armed an alarm a
+        // week overdue, and the next tick filed it as missed — silently, being
+        // far past the wake grace — and switched it off again. A switch that
+        // did nothing, and a missed report about a day already dealt with.
+        alarmVm.Alarms.Tick(DateTimeOffset.Now);
+        Pump();
+
+        Check("and no phantom missed report follows on the next tick",
+            !new AlarmStore(alarmVm.Paths.DataDirectory).Current.Alarms[0].HasMissedReport,
+            $"{new AlarmStore(alarmVm.Paths.DataDirectory).Current.Alarms[0].MissedAt}");
+
+        // An ordinary flick afterwards clears the message, or the list would
+        // keep telling you about a refusal you have already dealt with.
+        alarm.Schedule.OnDate = false;
+        alarm.Schedule.At = AlarmOccurrence.NextTimeOfDay(new TimeSpan(6, 45, 0), DateTimeOffset.Now);
+        alarm.Rearm();
+        alarmsScreen.Refresh();
+        Pump();
+
+        var freed = alarmsScreen.Alarms[0];
+        var freedSwitch = alarmWindow.GetVisualDescendants().OfType<ToggleSwitch>()
+            .FirstOrDefault(t => ReferenceEquals(t.DataContext, freed));
+
+        freedSwitch!.IsChecked = true;
+        Pump();
+
+        Check("with a day it can reach, the same switch arms it",
+            freed.IsEnabled && new AlarmStore(alarmVm.Paths.DataDirectory).Current.Alarms[0].IsEnabled);
+        Check("and the refusal is taken off the screen",
+            alarmsScreen.StatusMessage is null, alarmsScreen.StatusMessage);
+
+        // Refresh rebuilt the rows, so the handle taken before this block points
+        // at a card no longer in the list — and RowFor would find nothing.
+        card = alarmsScreen.Alarms[0];
+    }
+
     // The wake grace lives on the list and is clamped by the settings service.
     alarmsScreen.WakeGraceMinutes = 25;
     Pump();
@@ -5694,6 +5765,46 @@ if (entry is not null)
             Pump();
 
             Capture(alarmWindow, "alarm-date-off");
+
+            // ---- And the same refusal on the open alarm's own switch ----
+            //
+            // A second implementation of one rule, which is exactly the pair
+            // that drifts. Driven through the control here too: the swallowed
+            // wind-back was invisible to the view model.
+            {
+                openAlarm.UsesDate = true;
+                openAlarm.Date = DateTimeOffset.Now.Date.AddDays(-3);
+                Pump();
+
+                openAlarm.Alarm.Outcome = AlarmOutcome.Rang;
+                openAlarm.Alarm.IsEnabled = false;
+                openAlarm.IsEnabled = false;
+                Pump();
+
+                var ownSwitch = alarmWindow.GetVisualDescendants().OfType<ToggleSwitch>()
+                    .First(t => t.Name == "AlarmEnabled");
+
+                ownSwitch.IsChecked = true;
+                Pump();
+
+                Check("the open alarm's switch refuses a day that has gone too",
+                    ownSwitch.IsChecked == false && !openAlarm.IsEnabled
+                    && !openAlarm.Alarm.IsEnabled, $"{ownSwitch.IsChecked}");
+                Check("saying the same thing the list says",
+                    openAlarm.StatusMessage == AlarmSummary.DayPassed, openAlarm.StatusMessage);
+
+                // Picking a day it can reach is the way out, and it arms the
+                // alarm on its own — the whole point of naming the date field.
+                openAlarm.Date = DateTimeOffset.Now.Date.AddDays(3);
+                Pump();
+
+                Check("and choosing a day ahead arms it without touching the switch",
+                    openAlarm.IsEnabled && openAlarm.Alarm.IsEnabled);
+
+                openAlarm.UsesDate = false;
+                openAlarm.Time = new TimeSpan(6, 45, 0);
+                Pump();
+            }
         }
 
         // ---- Every day ----

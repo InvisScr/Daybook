@@ -28,6 +28,13 @@ public static class AlarmSummary
             ? alarm.Schedule.At
             : AlarmOccurrence.Next(alarm.Schedule, DateTimeOffset.Now);
 
+    /// <summary>
+    /// Why a switch would not stay on: the day this alarm was set for is behind
+    /// us. One string for both screens, since the list's switch and the open
+    /// alarm's switch refuse for the same reason and should say so the same way.
+    /// </summary>
+    public const string DayPassed = "That day has passed — pick a new date.";
+
     /// <summary>The time, which is the one thing you look at an alarm to read.</summary>
     public static string TimeText(Alarm alarm)
     {

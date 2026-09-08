@@ -1,6 +1,8 @@
 using System;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Daybook.Models;
+using Daybook.Services;
 
 namespace Daybook.ViewModels;
 
@@ -16,17 +18,24 @@ namespace Daybook.ViewModels;
 /// </summary>
 public partial class AlarmCardViewModel : ObservableObject
 {
-    private readonly Action _changed;
+    private readonly Action<AlarmCardViewModel> _changed;
 
     /// <summary>Suppresses the write-through while the constructor seeds the row.</summary>
     private bool _loading = true;
+
+    /// <summary>Suppresses it again while the switch is being wound back.</summary>
+    private bool _reverting;
 
     public Alarm Alarm { get; }
 
     [ObservableProperty] private bool _isEnabled;
 
-    /// <param name="changed">Called after the switch is used, to save the file.</param>
-    public AlarmCardViewModel(Alarm alarm, Action changed)
+    /// <param name="changed">
+    /// Called after the switch is used, to save the file. Carries the row, since
+    /// a switch that refused has something to say and the list is where it is
+    /// shown.
+    /// </param>
+    public AlarmCardViewModel(Alarm alarm, Action<AlarmCardViewModel> changed)
     {
         Alarm = alarm;
         _changed = changed;
@@ -55,10 +64,35 @@ public partial class AlarmCardViewModel : ObservableObject
     /// </summary>
     public bool IsMissed => Alarm.HasMissedReport;
 
+    /// <summary>
+    /// Why the switch would not stay on, or null. Read by the list, which is
+    /// where a refusal is shown — the row itself has one line and it is spoken
+    /// for.
+    /// </summary>
+    public string? Refusal { get; private set; }
+
     partial void OnIsEnabledChanged(bool value)
     {
-        if (_loading) return;
+        if (_loading || _reverting) return;
 
+        // A day that has gone cannot be armed, so the switch winds back and says
+        // why. Letting it through instead meant the next tick filed the alarm as
+        // missed — silently, being long past the wake grace — and switched it off
+        // again: a switch that appeared to do nothing, and left a missed report
+        // about a day already dealt with.
+        if (value && AlarmOccurrence.DayHasPassed(Alarm.Schedule, DateTimeOffset.Now))
+        {
+            Alarm.IsEnabled = false;
+            Refusal = AlarmSummary.DayPassed;
+
+            Refresh();
+            _changed(this);
+
+            WindBack();
+            return;
+        }
+
+        Refusal = null;
         Alarm.IsEnabled = value;
 
         // Switching one back on is asking it to go off again, so a spent one
@@ -68,12 +102,33 @@ public partial class AlarmCardViewModel : ObservableObject
         if (value && Alarm.IsSpent)
         {
             Alarm.Rearm();
-            Services.AlarmOccurrence.RollForward(Alarm.Schedule, DateTimeOffset.Now);
+            AlarmOccurrence.RollForward(Alarm.Schedule, DateTimeOffset.Now);
         }
 
         Refresh();
-        _changed();
+        _changed(this);
     }
+
+    /// <summary>
+    /// Puts the switch back to off after a refusal, once the binding that turned
+    /// it on has finished.
+    ///
+    /// **Always posted, never run inline.** Avalonia will not let a bound
+    /// control be written back during its own update, so setting the property
+    /// here from inside the change notification is silently swallowed: the view
+    /// model and the alarm both go false and the switch stays sitting in the on
+    /// position — which is precisely the "this switch does nothing" appearance
+    /// the refusal exists to remove. Only the screenshot-level check caught it;
+    /// asserting on the view model passed the whole time.
+    /// </summary>
+    private void WindBack() => Dispatcher.UIThread.Post(() =>
+    {
+        // Guarded, or the wind-back runs the ordinary path and clears the
+        // refusal it was posted to explain.
+        _reverting = true;
+        IsEnabled = false;
+        _reverting = false;
+    });
 
     /// <summary>What the summary line last said, so a tick can tell whether it has moved.</summary>
     private string? _shown;

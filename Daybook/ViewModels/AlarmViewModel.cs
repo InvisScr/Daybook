@@ -458,9 +458,35 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
 
     // ---- Edits, each written straight through ----------------------------
 
+    /// <summary>Suppresses the write-through while the switch is wound back.</summary>
+    private bool _reverting;
+
     partial void OnIsEnabledChanged(bool value)
     {
-        if (_loading) return;
+        if (_loading || _reverting) return;
+
+        // A day that has gone cannot be armed. The date picker is right here, so
+        // saying which thing to change is the whole of the fix — the alternative
+        // was letting it through and having the next tick file it as missed,
+        // silently, and switch it off again.
+        if (value && AlarmOccurrence.DayHasPassed(Alarm.Schedule, DateTimeOffset.Now))
+        {
+            Alarm.IsEnabled = false;
+            StatusMessage = AlarmSummary.DayPassed;
+
+            // Always posted, never inline: Avalonia will not let a bound control
+            // be written back during its own update, so setting this here is
+            // swallowed and the switch stays on while everything behind it says
+            // off — the exact appearance the refusal exists to remove.
+            Dispatcher.UIThread.Post(() =>
+            {
+                _reverting = true;
+                IsEnabled = false;
+                _reverting = false;
+            });
+
+            return;
+        }
 
         Alarm.IsEnabled = value;
 
