@@ -5416,8 +5416,13 @@ if (entry is not null)
 
     Check("the row shows the time", rowTexts.Contains(card.TimeText), card.TimeText);
     Check("and the name", rowTexts.Contains(card.Label), card.Label);
+    // Today or tomorrow depending on the hour the suite runs at: with no date
+    // given, the alarm is the next time the clock reads 6:45, which is today if
+    // that is still ahead. This used to say "Tomorrow" flatly, which was pinning
+    // the old always-tomorrow default rather than the row's rendering.
     Check("and a summary of when it goes off",
-        rowTexts.Contains(card.SummaryText) && card.SummaryText.Contains("Tomorrow"),
+        rowTexts.Contains(card.SummaryText)
+        && (card.SummaryText.Contains("Today") || card.SummaryText.Contains("Tomorrow")),
         card.SummaryText);
 
     // ---- The switch is on the row, and is not a way in ----
@@ -5548,6 +5553,62 @@ if (entry is not null)
             openAlarm.RepeatKind.Key == AlarmSchedule.OnceKind);
         Check("so it has a date, and no days or interval",
             openAlarm.ShowsDate && !openAlarm.ShowsWeekdays && !openAlarm.ShowsInterval);
+
+        // ---- The date is optional, and means "the next one" when left out ----
+        {
+            // Pin a day well ahead, then take it away again.
+            openAlarm.Date = DateTimeOffset.Now.Date.AddDays(5);
+            openAlarm.Time = new TimeSpan(6, 45, 0);
+            Pump();
+
+            Check("choosing a day uses that day",
+                Stored(dataDir).Schedule.At!.Value.ToLocalTime().Date
+                    == DateTime.Now.Date.AddDays(5),
+                $"{Stored(dataDir).Schedule.At}");
+            Check("and the screen knows a day was chosen", openAlarm.HasDate);
+
+            // A DatePicker cannot be un-picked, so there is a control for it.
+            var clearDate = alarmWindow.GetVisualDescendants().OfType<Button>()
+                .FirstOrDefault(b => b.Name == "ClearDate");
+            Check("a chosen day can be taken back off", clearDate is not null
+                && clearDate.IsEffectivelyVisible);
+
+            clearDate!.Command!.Execute(clearDate.CommandParameter);
+            Pump();
+
+            Check("clearing it leaves no day chosen", !openAlarm.HasDate);
+
+            // The whole point: no date means the next time the clock reads that.
+            var expected = AlarmOccurrence.NextTimeOfDay(new TimeSpan(6, 45, 0), DateTimeOffset.Now);
+            Check("and the alarm moves to the next 6:45 rather than staying five days out",
+                Stored(dataDir).Schedule.At == expected,
+                $"{Stored(dataDir).Schedule.At} vs {expected}");
+            Check("which is today or tomorrow, never further",
+                (Stored(dataDir).Schedule.At!.Value.ToLocalTime().Date - DateTime.Now.Date).TotalDays <= 1);
+
+            // The hint replaces the clear button, so the screen always says
+            // which of the two it is doing.
+            var hint = alarmWindow.GetVisualDescendants().OfType<TextBlock>()
+                .FirstOrDefault(t => t.Name == "DateHint");
+            Check("and the screen says so where the day used to be",
+                hint is not null && hint.IsEffectivelyVisible, $"{hint?.Text}");
+            Check("while the button to clear it has gone",
+                clearDate.IsEffectivelyVisible == false);
+
+            // Changing the time with no date re-resolves rather than keeping a
+            // stale day.
+            openAlarm.Time = new TimeSpan(23, 30, 0);
+            Pump();
+            Check("changing the time with no day picked moves to the next of that",
+                Stored(dataDir).Schedule.At
+                    == AlarmOccurrence.NextTimeOfDay(new TimeSpan(23, 30, 0), DateTimeOffset.Now),
+                $"{Stored(dataDir).Schedule.At}");
+
+            openAlarm.Time = new TimeSpan(6, 45, 0);
+            Pump();
+
+            Capture(alarmWindow, "alarm-date-optional");
+        }
 
         // ---- Every day ----
         openAlarm.RepeatKind = AlarmViewModel.RepeatKinds.First(k => k.Key == AlarmSchedule.DailyKind);

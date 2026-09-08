@@ -185,6 +185,27 @@ public static class AlarmOccurrence
         return count;
     }
 
+    /// <summary>
+    /// The next moment the clock reads this time — today if it is still ahead,
+    /// otherwise tomorrow.
+    ///
+    /// What a one-off alarm means when no date is given, which is what most of
+    /// them mean: "wake me at seven" is the next seven o'clock, and picking the
+    /// date is a chore you only want when it is not.
+    ///
+    /// A time exactly equal to now counts as passed and lands tomorrow. Setting
+    /// an alarm for the moment you are setting it is not asking for it to go off
+    /// while your hand is still on the control.
+    /// </summary>
+    public static DateTimeOffset NextTimeOfDay(TimeSpan timeOfDay, DateTimeOffset now)
+    {
+        var today = AtWallClock(now.ToLocalTime().Date, timeOfDay);
+
+        return today > now
+            ? today
+            : AtWallClock(now.ToLocalTime().Date.AddDays(1), timeOfDay);
+    }
+
     /// <summary>The later of two moments, ignoring an absent one.</summary>
     private static DateTimeOffset Later(DateTimeOffset moment, DateTimeOffset? floor) =>
         floor is { } f && f > moment ? f : moment;

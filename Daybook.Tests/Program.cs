@@ -3851,6 +3851,50 @@ if (!OperatingSystem.IsWindows())
     }
 }
 
+// ---- Alarms: a one-off with no date means the next time the clock reads that ----
+{
+    static DateTimeOffset LocalAt(int y, int m, int d, int h, int min)
+    {
+        var local = new DateTime(y, m, d, h, min, 0, DateTimeKind.Unspecified);
+        return new DateTimeOffset(local, TimeZoneInfo.Local.GetUtcOffset(local));
+    }
+
+    var breakfast = new TimeSpan(7, 0, 0);
+
+    Check("seven o'clock asked for at five in the morning is this morning",
+        AlarmOccurrence.NextTimeOfDay(breakfast, LocalAt(2026, 9, 9, 5, 0))
+            == LocalAt(2026, 9, 9, 7, 0));
+
+    Check("and asked for at nine it is tomorrow morning",
+        AlarmOccurrence.NextTimeOfDay(breakfast, LocalAt(2026, 9, 9, 9, 0))
+            == LocalAt(2026, 9, 10, 7, 0));
+
+    // Exactly now counts as passed. Setting an alarm for the moment you are
+    // setting it should not go off while your hand is still on the control.
+    Check("and asked for at exactly seven it is tomorrow, not this instant",
+        AlarmOccurrence.NextTimeOfDay(breakfast, LocalAt(2026, 9, 9, 7, 0))
+            == LocalAt(2026, 9, 10, 7, 0));
+
+    // A minute before counts as ahead, so the boundary is not off by a day.
+    Check("a minute before seven is still this morning",
+        AlarmOccurrence.NextTimeOfDay(breakfast, LocalAt(2026, 9, 9, 6, 59))
+            == LocalAt(2026, 9, 9, 7, 0));
+
+    // Resolved through the wall clock, so an alarm asked for the morning the
+    // clocks change lands on that morning's seven rather than an hour off it.
+    var acrossChange = Enumerable.Range(0, 400)
+        .Select(d => LocalAt(2026, 1, 1, 12, 0).AddDays(d))
+        .FirstOrDefault(day => TimeZoneInfo.Local.GetUtcOffset(day.LocalDateTime)
+            != TimeZoneInfo.Local.GetUtcOffset(day.LocalDateTime.AddDays(1)));
+
+    if (acrossChange != default)
+    {
+        var landed = AlarmOccurrence.NextTimeOfDay(breakfast, acrossChange);
+        Check("and the next seven is seven even over a clock change",
+            landed.ToLocalTime().TimeOfDay == breakfast, $"{landed:o}");
+    }
+}
+
 // ---- Alarms: the countdown does not lose a minute to truncation ----
 //
 // Reported: setting an alarm for nine minutes' time and being told "In 8 min"

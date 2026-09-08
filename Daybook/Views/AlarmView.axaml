@@ -128,8 +128,20 @@
                                     ClockIdentifier="12HourClock" />
                     </StackPanel>
                     <StackPanel Spacing="6" IsVisible="{Binding ShowsDate}">
-                        <TextBlock Classes="muted" Text="Date" />
-                        <DatePicker SelectedDate="{Binding Date}" />
+                        <TextBlock Classes="muted" Text="Date (optional)" />
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <DatePicker SelectedDate="{Binding Date}" />
+                            <!-- A DatePicker offers no way to un-pick a day, so
+                                 without this the date is only optional until the
+                                 first time anybody touches it. -->
+                            <Button Content="Any day" Classes="flat" Name="ClearDate"
+                                    Command="{Binding ClearDateCommand}"
+                                    IsVisible="{Binding HasDate}"
+                                    VerticalAlignment="Center" />
+                        </StackPanel>
+                        <TextBlock Classes="muted" Name="DateHint"
+                                   IsVisible="{Binding !HasDate}"
+                                   Text="The next time the clock reads that." />
                     </StackPanel>
                 </StackPanel>
 

@@ -251,6 +251,29 @@ The interval one was called "every so often" first, and renamed after that was
 read as an alarm choosing its own moment somewhere inside the gap rather than
 going off on the dot.
 
+### A one-off's date is optional
+
+Most one-off alarms are "wake me at seven", and seven means the next seven.
+Leaving the date alone gives exactly that: the alarm lands on today if that time
+is still ahead and tomorrow if it has gone. Picking a date is for the times it is
+not — a dentist appointment in a fortnight — and it stays exact when you do.
+
+A time equal to *now* counts as passed and lands tomorrow. Setting an alarm for
+the moment you are setting it is not a request for it to go off while your hand
+is still on the control, and it is the same instinct that stops a new alarm
+defaulting to the current minute.
+
+A `DatePicker` offers no way to un-pick a day, so the screen carries a control
+for it. Without one the date would be optional only until the first time anybody
+touched it, which is not optional at all.
+
+New alarms default to **the next seven o'clock** rather than tomorrow's. Always
+tomorrow was too far the other way: an alarm set at five in the morning almost
+certainly means today.
+
+Resolution goes through the same wall-clock helper the repeats use, so "the next
+seven" is seven on the morning the clocks change too.
+
 ### The schedule is a rule, and it never moves
 
 A repeating alarm stores **no instant at all**. A daily alarm is `{ "kind":

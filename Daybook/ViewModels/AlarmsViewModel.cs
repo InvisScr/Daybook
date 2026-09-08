@@ -193,16 +193,19 @@ public partial class AlarmsViewModel : ViewModelBase
     [RelayCommand]
     private void NewAlarm()
     {
-        // Tomorrow morning rather than "now": an alarm created for the current
-        // minute is already due, and would go off before it could be given a
-        // time. Seconds are dropped so it fires on the minute it says.
-        var next = DateTime.Now.Date.AddDays(1).AddHours(7);
-
+        // The next seven o'clock, rather than always tomorrow's. An alarm
+        // created for the current minute is already due and would go off before
+        // it could be given a time, but tomorrow is too far the other way: an
+        // alarm set at five in the morning almost certainly means today.
+        //
+        // The date is optional throughout — leaving it alone means the next time
+        // the clock reads that — so this is the same rule the screen follows,
+        // applied before anybody has opened it.
         var alarm = new Alarm
         {
             Schedule = new AlarmSchedule
             {
-                At = new DateTimeOffset(next, TimeZoneInfo.Local.GetUtcOffset(next)),
+                At = AlarmOccurrence.NextTimeOfDay(TimeSpan.FromHours(7), DateTimeOffset.Now),
             },
         };
 

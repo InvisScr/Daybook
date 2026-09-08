@@ -80,6 +80,10 @@ go off **once**, **every day**, **on certain days**, or **at intervals** — and
 a repeating alarm stores the rule rather than a date, so an alarm set for 07:00
 is still 07:00 after the clocks change.
 
+For a one-off the **date is optional**: leave it and the alarm goes off the next
+time the clock reads that time — today if it is still ahead, tomorrow if it has
+gone. Pick a date only when you mean a particular day.
+
 Each one
 chooses its own channels independently — **a sound**, **a desktop
 notification**, **a banner inside Daybook** — because they fail in different

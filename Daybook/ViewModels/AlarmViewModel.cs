@@ -462,7 +462,23 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
         Commit();
     }
 
-    partial void OnDateChanged(DateTimeOffset? value) => Reschedule();
+    /// <summary>True while a particular day has been chosen rather than "the next one".</summary>
+    public bool HasDate => Date is not null;
+
+    partial void OnDateChanged(DateTimeOffset? value)
+    {
+        OnPropertyChanged(nameof(HasDate));
+        Reschedule();
+    }
+
+    /// <summary>
+    /// Puts the alarm back to "the next time the clock reads that".
+    ///
+    /// A DatePicker offers no way to un-pick a day, so without this the date is
+    /// only optional until the first time anybody touches it.
+    /// </summary>
+    [RelayCommand]
+    private void ClearDate() => Date = null;
 
     partial void OnTimeChanged(TimeSpan? value) => Reschedule();
 
@@ -511,10 +527,18 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
 
         if (kind == AlarmSchedule.OnceKind)
         {
-            if (Date is not { } date) return;
-
-            var local = date.Date + time;
-            at = new DateTimeOffset(local, TimeZoneInfo.Local.GetUtcOffset(local));
+            // No date is a choice rather than a half-finished edit: it means the
+            // next time the clock reads that, which is what "wake me at seven"
+            // means. Picking a date is for the times it is not.
+            if (Date is { } date)
+            {
+                var local = date.Date + time;
+                at = new DateTimeOffset(local, TimeZoneInfo.Local.GetUtcOffset(local));
+            }
+            else
+            {
+                at = AlarmOccurrence.NextTimeOfDay(time, DateTimeOffset.Now);
+            }
         }
 
         if (kind == AlarmSchedule.IntervalKind)
