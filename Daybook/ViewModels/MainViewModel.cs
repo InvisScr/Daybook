@@ -794,6 +794,19 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         var now = Clock();
         ClockTime = now.ToString("h:mm", CultureInfo.InvariantCulture);
         ClockMeridiem = now.ToString("tt", CultureInfo.InvariantCulture);
+
+        // The alarm countdowns move on with it, rather than each screen keeping
+        // a timer of its own. This one is already running every second for the
+        // rail, and the tray tooltip is handed over inside an existing refresh
+        // for the same reason: a second writer on the same text is how one of
+        // them ends up wiping the other.
+        //
+        // "In 3 min" is only true for a minute, and until this existed the rows
+        // were rebuilt only when the screen was navigated away from and
+        // returned to — so a list left open went on claiming an alarm was three
+        // minutes off long after it had rung.
+        _alarmsList?.Tick();
+        (_alarmsScreen as AlarmViewModel)?.Tick();
     }
 
     private void ApplySettings(AppSettings updated)

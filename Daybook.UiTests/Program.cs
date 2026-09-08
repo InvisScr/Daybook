@@ -6040,6 +6040,85 @@ if (entry is not null)
         Pump();
     }
 
+    // ---- The countdown moves on its own ----
+    //
+    // Reported: "Today · In 3 min" never became "In 2 min". The rows were built
+    // by Refresh and Refresh only ran on navigation, so a list left open sat
+    // there describing a moment that had passed. Nothing here waits a minute:
+    // the alarm is moved and the clock is ticked, which is exactly what the
+    // passage of a minute does to the same calculation.
+    {
+        var counting = alarmVm.Alarms.Data.Alarms[0];
+        counting.Schedule.Kind = AlarmSchedule.OnceKind;
+        counting.Schedule.TimeOfDay = null;
+        counting.Schedule.Anchor = null;
+        counting.Rearm();
+        counting.Schedule.At = DateTimeOffset.Now.AddMinutes(9);
+
+        alarmVm.Alarms.Save();
+        alarmsScreen.Refresh();
+        Pump();
+
+        var countingCard = alarmsScreen.Alarms.First(c => ReferenceEquals(c.Alarm, counting));
+
+        // Compared against itself rather than against a literal: the exact
+        // wording depends on truncation and on whether nine minutes from now
+        // crosses midnight, and neither is what this is about.
+        var wasSaying = countingCard.SummaryText;
+        Check("a pending alarm counts down on its row",
+            wasSaying.Contains(" min"), wasSaying);
+
+        // Watch the bound property, not just the value: a row that recomputes
+        // without telling anyone leaves the same stale text on screen.
+        var announced = 0;
+        countingCard.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(AlarmCardViewModel.SummaryText)) announced++;
+        };
+
+        // A tick with nothing changed must stay quiet — this runs every second
+        // and the words only move once a minute.
+        alarmVm.UpdateClock();
+        Pump();
+        Check("ticking with nothing to say raises nothing", announced == 0, $"{announced}");
+
+        // Now a minute's worth of change, without leaving the screen.
+        counting.Schedule.At = DateTimeOffset.Now.AddMinutes(4);
+        alarmVm.UpdateClock();
+        Pump();
+
+        Check("the row follows the clock without being navigated away from",
+            countingCard.SummaryText != wasSaying,
+            $"{wasSaying} -> {countingCard.SummaryText}");
+        Check("and it says so, rather than changing behind the binding",
+            announced == 1, $"{announced}");
+
+        // The open alarm's header carries the same line and goes stale the same
+        // way, so it rides the same clock.
+        var countingRow = RowFor(countingCard);
+        countingRow!.Command!.Execute(countingRow.CommandParameter);
+        Pump();
+
+        var openCounting = (AlarmViewModel)alarmVm.Current!;
+        var headerSaid = 0;
+        openCounting.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(AlarmViewModel.SummaryText)) headerSaid++;
+        };
+
+        var headerWas = openCounting.SummaryText;
+        counting.Schedule.At = DateTimeOffset.Now.AddMinutes(40);
+        alarmVm.UpdateClock();
+        Pump();
+
+        Check("the open alarm's header follows the clock too",
+            openCounting.SummaryText != headerWas && headerSaid == 1,
+            $"{headerWas} -> {openCounting.SummaryText} / {headerSaid}");
+
+        openCounting.CloseCommand.Execute(null);
+        Pump();
+    }
+
     // ---- A live alarm must not clear the record of the missed ones ----
     //
     // Reported: an alarm going off with the banner turned on wiped the missed

@@ -165,6 +165,10 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
             ? "Pick at least one day, or this alarm will never go off."
             : null;
 
+        // Seeded, or the first tick after the screen opens reports a change it
+        // did not make.
+        _shownSummary = AlarmSummary.SummaryText(alarm);
+
         _loading = false;
     }
 
@@ -326,6 +330,24 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
     /// land on should not describe the same alarm two different ways.
     /// </summary>
     public string SummaryText => AlarmSummary.SummaryText(Alarm);
+
+    /// <summary>What the header last said, so a tick can tell whether it has moved.</summary>
+    private string? _shownSummary;
+
+    /// <summary>
+    /// Moves the header's countdown on, from the shell's clock. The same line as
+    /// the listing row, and it goes stale the same way — an alarm left open on
+    /// its own screen sat there saying "In 3 min" indefinitely.
+    /// </summary>
+    public void Tick()
+    {
+        var next = SummaryText;
+
+        if (next == _shownSummary) return;
+
+        _shownSummary = next;
+        OnPropertyChanged(nameof(SummaryText));
+    }
 
     /// <summary>
     /// True only for a schedule kind a later version wrote and this one has

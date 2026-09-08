@@ -420,6 +420,19 @@ Two things follow from list-and-open that are easy to get wrong:
 - **Returning refreshes it.** An alarm can come back renamed, rescheduled,
   re-armed or deleted, and the deletion is the one the row cannot survive.
 
+**The countdowns move with the clock.** "In 3 min" is only true for a minute, and
+the rows were originally built by `Refresh`, which ran only on navigation — so a
+list left open went on claiming an alarm was three minutes away long after it had
+rung, and only telling you the truth if you walked away and came back.
+
+They ride the **clock that is already ticking every second for the rail** rather
+than each screen keeping a timer of its own. That is the same reason the tray
+tooltip is handed over inside an existing refresh: a second writer on the same
+text is how one of them ends up wiping the other. The cost is a handful of short
+strings rebuilt per second and thrown away unchanged, because each row compares
+the new wording against the old and raises a binding change only when it differs
+— one update a minute, and none in between.
+
 `AlarmSummary` is a static formatter shared by both. The row you clicked and the
 header you land on describe the same alarm and must not word it two different
 ways; two copies of that logic would drift, and the drift would be visible.

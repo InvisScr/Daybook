@@ -147,6 +147,16 @@ public partial class AlarmsViewModel : ViewModelBase
         if (WakeGraceMinutes is null) WakeGraceMinutes = _readWakeGrace();
     }
 
+    /// <summary>
+    /// Moves every row's countdown on. Driven from the shell's clock, which is
+    /// already ticking every second for the rail — a list of alarms wants a
+    /// second hand no more than the clock does, and no less.
+    /// </summary>
+    public void Tick()
+    {
+        foreach (var card in Alarms) card.Tick();
+    }
+
     public void Refresh()
     {
         Alarms.Clear();

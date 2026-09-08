@@ -31,6 +31,11 @@ public partial class AlarmCardViewModel : ObservableObject
         Alarm = alarm;
         _changed = changed;
         _isEnabled = alarm.IsEnabled;
+
+        // Seeded, or the first tick after the row is built always reports a
+        // change it did not make.
+        _shown = AlarmSummary.SummaryText(alarm);
+
         _loading = false;
     }
 
@@ -64,6 +69,9 @@ public partial class AlarmCardViewModel : ObservableObject
         _changed();
     }
 
+    /// <summary>What the summary line last said, so a tick can tell whether it has moved.</summary>
+    private string? _shown;
+
     /// <summary>
     /// Re-reads everything from the model. Called after the switch, and after
     /// the alarm comes back from its own screen having possibly been renamed,
@@ -71,9 +79,36 @@ public partial class AlarmCardViewModel : ObservableObject
     /// </summary>
     public void Refresh()
     {
+        _shown = AlarmSummary.SummaryText(Alarm);
+
         OnPropertyChanged(nameof(Label));
         OnPropertyChanged(nameof(TimeText));
         OnPropertyChanged(nameof(SummaryText));
         OnPropertyChanged(nameof(IsMissed));
+    }
+
+    /// <summary>
+    /// Re-reads the countdown as time passes, raising a change only when the
+    /// words actually differ.
+    ///
+    /// The summary is the one thing on a row that goes stale by itself — "In 3
+    /// min" is only true for a minute. Until this existed the row was rebuilt
+    /// only when the screen was navigated away from and returned to, so a list
+    /// left open sat there claiming an alarm was three minutes away long after
+    /// it had gone off.
+    ///
+    /// Called every second from the clock that already ticks for the rail, so
+    /// this adds no timer of its own. The comparison is what makes that free:
+    /// the string is rebuilt each second and thrown away unchanged for
+    /// fifty-nine of them, raising one binding update a minute.
+    /// </summary>
+    public void Tick()
+    {
+        var next = AlarmSummary.SummaryText(Alarm);
+
+        if (next == _shown) return;
+
+        _shown = next;
+        OnPropertyChanged(nameof(SummaryText));
     }
 }
