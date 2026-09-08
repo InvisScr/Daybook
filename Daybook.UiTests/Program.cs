@@ -5575,29 +5575,50 @@ if (entry is not null)
 
             // The toggle is the control, and the picker stays where it is —
             // greyed rather than gone, so the layout does not jump.
-            var useDate = alarmWindow.GetVisualDescendants().OfType<CheckBox>()
+            var useDate = alarmWindow.GetVisualDescendants().OfType<ToggleSwitch>()
                 .FirstOrDefault(c => c.Name == "UseDate");
             var picker = alarmWindow.GetVisualDescendants().OfType<DatePicker>()
-                .FirstOrDefault(d => d.IsEffectivelyVisible);
+                .FirstOrDefault(d => d.Name == "DatePick");
 
-            Check("the day is governed by a toggle", useDate is not null
+            Check("the day is governed by a switch", useDate is not null
                 && useDate.IsEffectivelyVisible && useDate.IsChecked == true);
-            Check("and the picker is live while it is on",
-                picker is not null && picker.IsEffectivelyVisible && picker.IsEnabled);
+            Check("and the picker is there while it is on",
+                picker is not null && picker.IsEffectivelyVisible);
+
+            // Two switches on one screen doing different jobs must not look
+            // like two of the same thing. Sampled off the rendered frame rather
+            // than read off the control: overriding a Fluent brush is exactly
+            // the kind of thing that silently stops applying, and a property
+            // that still holds the right value proves nothing about the pixels.
+            var alarmSwitch = alarmWindow.GetVisualDescendants().OfType<ToggleSwitch>()
+                .First(t => t.Name == "AlarmEnabled");
+
+            Color? TrackOf(ToggleSwitch t)
+            {
+                // Thirty per cent across, which is track rather than knob while
+                // the switch is on — the knob has travelled to the right.
+                var at = t.TranslatePoint(
+                    new Point(t.Bounds.Width * 0.3, t.Bounds.Height / 2), alarmWindow) ?? default;
+                return Sample(alarmWindow, (int)at.X, (int)at.Y);
+            }
+
+            var dateTrack = TrackOf(useDate!);
+            var alarmTrack = TrackOf(alarmSwitch);
+
+            Check("the date switch is the app's own accent",
+                dateTrack is not null && Near(dateTrack, "#2F6FD0"), Show(dateTrack));
+            Check("and is not the colour of the alarm's own on/off switch",
+                dateTrack != alarmTrack, $"{Show(dateTrack)} vs {Show(alarmTrack)}");
 
             useDate!.IsChecked = false;
             Pump();
 
             Check("turning it off leaves no day chosen", !openAlarm.UsesDate);
-            Check("and the picker stays put rather than vanishing",
-                picker!.IsEffectivelyVisible && !picker.IsEnabled);
 
-            // Being disabled is not enough on its own. The theme dims a
-            // DatePicker so little that both states render the same picture —
-            // same text, same weight — so a picker that is only there for
-            // reference still reads as one to click.
-            Check("and is visibly out of use, not merely inert",
-                picker.Opacity < 0.6, $"{picker.Opacity}");
+            // Gone rather than greyed. A picker kept on screen with nothing to
+            // say is still something to read and reason about.
+            Check("and the picker goes away rather than sitting there inert",
+                !picker!.IsEffectivelyVisible);
             Check("while the day itself is remembered, ready to come back",
                 openAlarm.Date == DateTimeOffset.Now.Date.AddDays(5),
                 $"{openAlarm.Date}");

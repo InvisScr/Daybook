@@ -263,18 +263,27 @@ the moment you are setting it is not a request for it to go off while your hand
 is still on the control, and it is the same instinct that stops a new alarm
 defaulting to the current minute.
 
-A `DatePicker` offers no way to un-pick a day, so the screen carries **a toggle**
-— *On a particular day* — rather than a button that empties the field. The first
-attempt was such a button, sitting beside the date, and it read as more of the
-date: "September 8 2026  Any day". A control that governs a field should not look
-like part of its value.
+A `DatePicker` offers no way to un-pick a day, so the screen carries **a switch**
+— *On a particular day* — and the picker only exists while it is on.
 
-The picker stays where it is when the toggle is off, greyed rather than gone, so
-the layout does not jump and the day you chose is still visible. That day is kept
-while the toggle is off, so turning it back on returns what you had instead of an
-empty box. Disabling it is not enough on its own: the theme dims a `DatePicker`
-so slightly that both states render the same picture, so it is faded explicitly —
-a field that is only there for reference should look like one.
+Two earlier attempts were worse in instructive ways. A flat button reading "Any
+day" beside the date ran together with it as one phrase — "September 8 2026  Any
+day" — because flat buttons in Daybook are styled as text, and a control that
+governs a field must not look like part of its value. Then a checkbox with the
+picker left on screen but disabled: the theme dims a `DatePicker` so slightly
+that both states rendered the same picture, and even faded, a field kept on
+screen with nothing to say is still something to read and reason about. It is
+simply absent now.
+
+The switch is the same control the alarm's own on/off uses, so it reads as a
+setting rather than as part of the date — but **recoloured to Daybook's own
+accent**, because two identical switches on one screen look like two of the same
+thing. That colour is set on the control rather than taken from the theme, which
+is deliberate: it has to stay distinct from the alarm switch whatever accent the
+theme picks, and following the theme would make both purple together.
+
+The chosen day is kept while the switch is off, so turning it back on returns
+what you had instead of an empty box.
 
 Which of the two an alarm means is **recorded** (`AlarmSchedule.OnDate`). `At` is
 a concrete instant either way, so this changes nothing about when the alarm

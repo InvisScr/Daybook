@@ -82,8 +82,8 @@ is still 07:00 after the clocks change.
 
 For a one-off the **date is optional**: leave *On a particular day* switched off
 and the alarm goes off the next time the clock reads that time — today if it is
-still ahead, tomorrow if it has gone. Switch it on when you mean a particular
-day; the day you pick is kept if you switch it off again.
+still ahead, tomorrow if it has gone. Switch it on to choose a day, and the date
+picker appears; the day you pick is kept if you switch it off again.
 
 Each one
 chooses its own channels independently — **a sound**, **a desktop

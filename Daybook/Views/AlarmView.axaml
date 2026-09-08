@@ -137,24 +137,33 @@
                              instead, so the only thing that moves is the
                              control that governs it. -->
                         <StackPanel Orientation="Horizontal" Spacing="12">
-                            <CheckBox Name="UseDate" Content="On a particular day"
-                                      IsChecked="{Binding UsesDate}"
-                                      VerticalAlignment="Center" />
+                            <!-- The same switch the alarm's own on/off uses, so
+                                 it reads as a setting rather than as part of the
+                                 date beside it — but recoloured to the app's
+                                 accent, since two purple switches on one screen
+                                 would look like two of the same thing. -->
+                            <ToggleSwitch Name="UseDate" IsChecked="{Binding UsesDate}"
+                                          OnContent="" OffContent=""
+                                          VerticalAlignment="Center"
+                                          ToolTip.Tip="Set this alarm for a particular day">
+                                <ToggleSwitch.Resources>
+                                    <SolidColorBrush x:Key="ToggleSwitchFillOn" Color="#2F6FD0" />
+                                    <SolidColorBrush x:Key="ToggleSwitchFillOnPointerOver" Color="#6EA8FE" />
+                                    <SolidColorBrush x:Key="ToggleSwitchFillOnPressed" Color="#6EA8FE" />
+                                    <SolidColorBrush x:Key="ToggleSwitchStrokeOn" Color="#2F6FD0" />
+                                    <SolidColorBrush x:Key="ToggleSwitchStrokeOnPointerOver" Color="#6EA8FE" />
+                                    <SolidColorBrush x:Key="ToggleSwitchStrokeOnPressed" Color="#6EA8FE" />
+                                </ToggleSwitch.Resources>
+                            </ToggleSwitch>
+
+                            <TextBlock Text="On a particular day" VerticalAlignment="Center" />
+
+                            <!-- Gone rather than greyed. A picker kept on screen
+                                 with nothing to say is still something to read
+                                 and reason about. -->
                             <DatePicker SelectedDate="{Binding Date}"
                                         Name="DatePick"
-                                        IsEnabled="{Binding UsesDate}">
-                                <!-- The theme dims a disabled DatePicker so
-                                     little that the two states are the same
-                                     picture: same text, same weight, still
-                                     inviting a click. Faded here so that a
-                                     picker which is only there for reference
-                                     looks like one. -->
-                                <DatePicker.Styles>
-                                    <Style Selector="DatePicker:disabled">
-                                        <Setter Property="Opacity" Value="0.4" />
-                                    </Style>
-                                </DatePicker.Styles>
-                            </DatePicker>
+                                        IsVisible="{Binding UsesDate}" />
                         </StackPanel>
                         <TextBlock Classes="muted" Name="DateHint"
                                    IsVisible="{Binding !UsesDate}"
