@@ -3851,6 +3851,50 @@ if (!OperatingSystem.IsWindows())
     }
 }
 
+// ---- Alarms: the countdown does not lose a minute to truncation ----
+//
+// Reported: setting an alarm for nine minutes' time and being told "In 8 min"
+// reads as a minute going missing at the moment it is set. Worst on an interval,
+// where the gap is counted from the instant you chose it, so the alarm then
+// appears to ring late against its own countdown.
+{
+    static string Ahead(TimeSpan away) => AlarmSummary.StateText(new Alarm
+    {
+        Schedule = new AlarmSchedule { At = DateTimeOffset.Now + away },
+    });
+
+    var nine = Ahead(TimeSpan.FromMinutes(9));
+    Check("nine minutes out shows the seconds rather than swallowing them",
+        System.Text.RegularExpressions.Regex.IsMatch(nine, @"^In 8 min \d{1,2} s$"), nine);
+
+    var underAMinute = Ahead(TimeSpan.FromSeconds(40));
+    Check("under a minute counts in seconds instead of giving up",
+        System.Text.RegularExpressions.Regex.IsMatch(underAMinute, @"^In \d{1,2} s$"), underAMinute);
+
+    // Above an hour the seconds are noise and the line settles down to changing
+    // once a minute — but they are rounded away rather than cut, or the same
+    // vanishing unit appears a band higher up.
+    var hours = Ahead(TimeSpan.FromHours(3) + TimeSpan.FromMinutes(20));
+    Check("above an hour it keeps to hours and minutes",
+        hours == "In 3 h 20 min", hours);
+
+    var exactly = Ahead(TimeSpan.FromHours(3));
+    Check("and a round number of hours says so, without a trailing zero",
+        exactly == "In 3 h", exactly);
+
+    var days = Ahead(TimeSpan.FromDays(3));
+    Check("three days out is three days, not two", days == "In 3 days", days);
+
+    var oneDay = Ahead(TimeSpan.FromDays(1));
+    Check("and the day boundary rounds up into a day rather than showing 24 h",
+        oneDay == "In 1 day", oneDay);
+
+    // The boundary that used to read "In less than a minute" for a whole minute.
+    var justOver = Ahead(TimeSpan.FromSeconds(61));
+    Check("just over a minute is a minute and a second, not a shrug",
+        System.Text.RegularExpressions.Regex.IsMatch(justOver, @"^In 1 min \d{1,2} s$"), justOver);
+}
+
 // ---- Alarms: coming home from a holiday ----
 //
 // One row per alarm, but the row says how many went unheard. "Missed" after

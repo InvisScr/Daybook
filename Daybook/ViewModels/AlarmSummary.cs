@@ -218,12 +218,44 @@ public static class AlarmSummary
 
         var left = next - DateTimeOffset.Now;
 
+        // Seconds inside the hour, because the countdown is watched there and
+        // whole minutes were being read as an error. Nine minutes from now is
+        // eight minutes and fifty-nine seconds, and truncating that to "In 8
+        // min" looked like a minute had gone missing the instant the alarm was
+        // set — worst of all on an interval, where the gap is measured from the
+        // moment you chose it and the alarm then appeared to ring late against
+        // its own countdown. Showing the seconds makes the arithmetic legible
+        // instead of asking anybody to trust it.
+        //
+        // Above an hour they are dropped again: at that range a second's
+        // precision is noise, and the line settles to changing once a minute.
         if (left <= TimeSpan.Zero) return "Due";
-        if (left < TimeSpan.FromMinutes(1)) return "In less than a minute";
-        if (left < TimeSpan.FromHours(1)) return $"In {(int)left.TotalMinutes} min";
-        if (left < TimeSpan.FromDays(1)) return $"In {(int)left.TotalHours} h {left.Minutes} min";
+        if (left < TimeSpan.FromMinutes(1)) return $"In {left.Seconds} s";
+        if (left < TimeSpan.FromHours(1)) return $"In {left.Minutes} min {left.Seconds} s";
 
-        var days = (int)left.TotalDays;
+        // Above an hour the seconds are dropped rather than shown, so the line
+        // settles to changing once a minute — but they are rounded away, not
+        // thrown away. Truncating is what made nine minutes read as eight, and
+        // it does the same thing a band up: three days out, cut down, is "In 2
+        // days". Rounding is never more than half a unit out, and never reads as
+        // a unit having gone missing.
+        if (left < TimeSpan.FromDays(1))
+        {
+            var minutes = (int)Math.Round(left.TotalMinutes);
+
+            // Rounding up from 23:59:40 lands on a whole day, which belongs to
+            // the branch below rather than being shown as "In 24 h".
+            if (minutes >= 24 * 60) return "In 1 day";
+
+            var hours = minutes / 60;
+            var rest = minutes % 60;
+
+            return rest == 0
+                ? hours == 1 ? "In 1 h" : $"In {hours} h"
+                : $"In {hours} h {rest} min";
+        }
+
+        var days = (int)Math.Round(left.TotalDays);
         return days == 1 ? "In 1 day" : $"In {days} days";
     }
 

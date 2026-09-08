@@ -425,6 +425,22 @@ the rows were originally built by `Refresh`, which ran only on navigation — so
 list left open went on claiming an alarm was three minutes away long after it had
 rung, and only telling you the truth if you walked away and came back.
 
+**The countdown counts in seconds under an hour**, and rounds rather than
+truncates above it. Truncating is what made an alarm set nine minutes out read
+"In 8 min" the instant it was set — a minute apparently vanishing — and it did
+the same thing a band higher, showing "In 2 days" for one three days off. It was
+worst on an interval, where the gap is measured from the moment you chose it, so
+the alarm appeared to ring late against its own countdown. Under an hour the
+seconds are shown and the arithmetic is legible; above it they are rounded away
+rather than thrown away, which is never more than half a unit out and never reads
+as a unit having gone missing.
+
+An interval's `Anchor` is cut to a **whole second** for the same reason. It is
+what the occurrences are counted from, so a fraction kept there lands every
+future one part-way through a second — an alarm ringing at `23:15:22.6026745`,
+and a countdown that can never reach a round number. The one-off default already
+drops seconds so an alarm fires on the minute it says; this is the same instinct.
+
 They ride the **clock that is already ticking every second for the rail** rather
 than each screen keeping a timer of its own. That is the same reason the tray
 tooltip is handed over inside an existing refresh: a second writer on the same

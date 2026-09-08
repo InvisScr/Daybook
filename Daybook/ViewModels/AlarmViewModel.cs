@@ -217,6 +217,10 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
 
     partial void OnEveryMinutesChanged(decimal? value) => Reschedule();
 
+    /// <summary>Drops the fraction, leaving an instant on a whole second.</summary>
+    private static DateTimeOffset WholeSecond(DateTimeOffset moment) =>
+        moment - TimeSpan.FromTicks(moment.Ticks % TimeSpan.TicksPerSecond);
+
     /// <summary>
     /// Puts an emptied interval box back, so it does not sit blank. Shares the
     /// handler with the sound's boxes because the rule is the same one.
@@ -550,7 +554,13 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
         // 06:59 has an occurrence "yesterday at 07:00", and the next tick
         // announces it as missed — a new alarm reporting a failure from a day it
         // did not exist on. A one-off is its own boundary and needs none.
-        schedule.Anchor = schedule.Repeats ? DateTimeOffset.Now : null;
+        //
+        // Cut to the whole second. An interval counts from here, so a fraction
+        // kept at this point lands every future occurrence part-way through a
+        // second — an alarm ringing at 23:15:22.6026745, and a countdown that
+        // can never reach a round number. The same instinct as the one-off
+        // default, which drops seconds so the alarm fires on the minute it says.
+        schedule.Anchor = schedule.Repeats ? WholeSecond(DateTimeOffset.Now) : null;
 
         // Said plainly rather than left as an alarm that looks set and is not.
         // The only way to reach this is a weekly alarm with no days ticked,

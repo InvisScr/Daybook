@@ -5696,6 +5696,14 @@ if (entry is not null)
         Check("and stores the gap and something to count from",
             Stored(dataDir).Schedule.EveryMinutes == 180
             && Stored(dataDir).Schedule.Anchor is not null);
+
+        // An interval counts from the anchor, so a fraction kept here lands
+        // every future occurrence part-way through a second — an alarm ringing
+        // at 23:15:22.6026745, and a countdown that can never reach a round
+        // number.
+        Check("and it counts from a whole second, not from a fraction of one",
+            Stored(dataDir).Schedule.Anchor!.Value.Ticks % TimeSpan.TicksPerSecond == 0,
+            $"{Stored(dataDir).Schedule.Anchor:o}");
         Check("reading back in hours where it divides evenly",
             AlarmSummary.DayText(openAlarm.Alarm) == "Every 3 hours",
             AlarmSummary.DayText(openAlarm.Alarm));
