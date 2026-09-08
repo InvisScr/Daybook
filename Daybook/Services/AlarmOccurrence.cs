@@ -206,6 +206,30 @@ public static class AlarmOccurrence
             : AtWallClock(now.ToLocalTime().Date.AddDays(1), timeOfDay);
     }
 
+    /// <summary>
+    /// Puts a dateless one-off back in front of the clock, if its moment has
+    /// gone. True when the schedule was moved.
+    ///
+    /// The other half of switching a spent alarm off when it rings. Re-arming
+    /// one whose time is in the past would otherwise leave it overdue, and the
+    /// very next tick would ring it again — turning it back on would make a
+    /// noise instead of setting an alarm.
+    ///
+    /// Only when no day was chosen. An alarm asked for on a particular date
+    /// means that date; quietly moving it to another one would be answering a
+    /// different question, so a dated one is left where it is and re-arming it
+    /// really does ring straight away.
+    /// </summary>
+    public static bool RollForward(AlarmSchedule schedule, DateTimeOffset now)
+    {
+        if (schedule.Kind != AlarmSchedule.OnceKind) return false;
+        if (schedule.OnDate == true) return false;
+        if (schedule.At is not { } at || at > now) return false;
+
+        schedule.At = NextTimeOfDay(at.ToLocalTime().TimeOfDay, now);
+        return true;
+    }
+
     /// <summary>The later of two moments, ignoring an absent one.</summary>
     private static DateTimeOffset Later(DateTimeOffset moment, DateTimeOffset? floor) =>
         floor is { } f && f > moment ? f : moment;

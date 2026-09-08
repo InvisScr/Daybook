@@ -129,7 +129,12 @@ public static class AlarmSummary
                 ? $"{RecurrenceText(alarm.Schedule)} — it will not go off"
                 : "No time set";
 
-        if (!alarm.IsEnabled) return "Off";
+        // Off, and with nothing to report. An alarm that has already had its
+        // moment reports it even though the switch is now off — a one-off turns
+        // itself off as it rings, so "Off" here would replace "Missed — was due
+        // at 7:00 AM" on precisely the alarm most worth reading, and would do it
+        // by way of the fix meant to make its state clearer.
+        if (!alarm.IsEnabled && !alarm.IsSpent) return "Off";
 
         // A repeat that went off normally is not finished, it is waiting — so it
         // reports the time to its next one rather than the outcome of its last.

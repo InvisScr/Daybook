@@ -4145,6 +4145,44 @@ if (!OperatingSystem.IsWindows())
         using var later = Open(due.AddHours(1));
         later.Start();
         Check("it does not ring again on the next launch", delivered.Count == 0);
+
+        // The switch went off with it. Spent already stopped it firing, but
+        // nothing said so on the row — and an alarm with no date shows the time
+        // and nothing else, so a 7:00 one-off that had rung was indistinguishable
+        // from a daily 7:00 waiting for tomorrow.
+        Check("a one-off switches itself off once it has gone off",
+            !later.Data.Alarms[0].IsEnabled);
+
+        // Turning it back on is asking for it again — and it lands in the
+        // future. Re-arming an alarm whose time is an hour behind us would put
+        // an overdue alarm back in the list, and the very next tick would ring
+        // it: the switch would make a noise instead of setting an alarm.
+        var again = later.Data.Alarms[0];
+        again.Rearm();
+        AlarmOccurrence.RollForward(again.Schedule, due.AddHours(1));
+
+        Check("switching it back on moves it ahead of the clock rather than ringing",
+            again.Schedule.At == When(2026, 9, 7, 7, 0), $"{again.Schedule.At}");
+    }
+
+    // A day was asked for, so a day is what it keeps. Rolling this one would be
+    // answering a different question — the point of picking the date is that it
+    // is that date and no other.
+    {
+        var dated = new AlarmSchedule { At = When(2026, 9, 6, 7, 0), OnDate = true };
+
+        Check("a one-off set for a particular day is not moved off it",
+            !AlarmOccurrence.RollForward(dated, When(2026, 9, 6, 9, 0))
+            && dated.At == When(2026, 9, 6, 7, 0), $"{dated.At}");
+    }
+
+    // Nothing to roll: it has not happened yet.
+    {
+        var ahead = new AlarmSchedule { At = When(2026, 9, 6, 7, 0) };
+
+        Check("and one still ahead of the clock is left exactly where it is",
+            !AlarmOccurrence.RollForward(ahead, When(2026, 9, 6, 6, 0))
+            && ahead.At == When(2026, 9, 6, 7, 0), $"{ahead.At}");
     }
 
     // ---- A repeating alarm, all the way through the service ----
@@ -4207,6 +4245,12 @@ if (!OperatingSystem.IsWindows())
             Check("the occurrence it handled is what was written down",
                 morning.Data.Alarms[0].FiredAt == LocalAt(2026, 9, 6, 7, 0),
                 $"{morning.Data.Alarms[0].FiredAt}");
+
+            // A one-off switches itself off on ringing, having had its moment.
+            // A repeat has not: it is due again tomorrow, and turning it off
+            // would be the alarm cancelling itself.
+            Check("a repeating alarm stays armed after it rings",
+                morning.Data.Alarms[0].IsEnabled);
         }
 
         // The next day, from a fresh service reading the same file — which is

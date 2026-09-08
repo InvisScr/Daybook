@@ -5369,15 +5369,44 @@ if (entry is not null)
     // Moving the time re-arms: an alarm given a new time is a live alarm again.
     alarmScreen!.Alarm.Outcome = AlarmOutcome.Missed;
     alarmScreen.Alarm.FiredAt = alarmScreen.Alarm.Schedule.At;
+
+    // Off, the way a one-off leaves itself once it has rung. Reusing
+    // yesterday's alarm by giving it a new time is the obvious thing to do with
+    // it, and it has to end up armed — an alarm that looks set, is set, and
+    // never goes off is the worst of the three states it could be in.
+    alarmScreen.Alarm.IsEnabled = false;
+    alarmScreen.IsEnabled = false;
+    Pump();
+
     alarmScreen.Time = new TimeSpan(6, 45, 0);
     Pump();
 
     Check("changing the time re-arms a spent alarm", !alarmScreen.Alarm.IsSpent);
+    Check("and switches it back on, since it was the ringing that switched it off",
+        alarmScreen.Alarm.IsEnabled && alarmScreen.IsEnabled);
     Check("and the new time is what got stored",
         alarmScreen.Alarm.Schedule.At?.ToLocalTime().TimeOfDay == new TimeSpan(6, 45, 0),
         $"{alarmScreen.Alarm.Schedule.At}");
     Check("the re-arm reached the disk too",
         new AlarmStore(alarmVm.Paths.DataDirectory).Current.Alarms[0].Outcome is null);
+
+    // The other half of that, and the reason it is not simply "editing turns an
+    // alarm on": one switched off by hand is off because somebody said so, and
+    // adjusting its time is not asking for it back.
+    {
+        alarmScreen.IsEnabled = false;
+        Pump();
+
+        alarmScreen.Time = new TimeSpan(6, 30, 0);
+        Pump();
+
+        Check("an alarm switched off by hand stays off when its time is changed",
+            !alarmScreen.Alarm.IsEnabled && !alarmScreen.IsEnabled);
+
+        alarmScreen.IsEnabled = true;
+        alarmScreen.Time = new TimeSpan(6, 45, 0);
+        Pump();
+    }
 
     // Delivery toggles are per-alarm and independent.
     alarmScreen.Notify = false;
@@ -5631,13 +5660,13 @@ if (entry is not null)
             Check("which is today or tomorrow, never further",
                 (Stored(dataDir).Schedule.At!.Value.ToLocalTime().Date - DateTime.Now.Date).TotalDays <= 1);
 
-            // The hint appears in place of nothing, so the screen always says
-            // which of the two it is doing rather than leaving a greyed field
-            // to be interpreted.
+            // Nothing takes the picker's place. The switch is off and the row
+            // above already reads the alarm out in full; a line of prose
+            // explaining what an unset date means is one more thing to read on
+            // a screen whose whole point is being glanced at.
             var hint = alarmWindow.GetVisualDescendants().OfType<TextBlock>()
                 .FirstOrDefault(t => t.Name == "DateHint");
-            Check("and the screen says what it does instead",
-                hint is not null && hint.IsEffectivelyVisible, $"{hint?.Text}");
+            Check("and nothing is put in its place to be read", hint is null, $"{hint?.Text}");
 
             // Turning it back on returns the day that was kept, rather than an
             // empty box to fill in again.
@@ -6525,7 +6554,12 @@ if (entry is not null)
 
             for (var i = 0; i < 4; i++)
             {
+                // Re-armed and switched back on, since a one-off now turns
+                // itself off as it rings. This stands in for an interval alarm
+                // coming round again — what it is emulating is the same alarm
+                // ringing four times, and the switch is part of that now.
                 nag.Rearm();
+                nag.IsEnabled = true;
                 nag.Schedule.At = overAndOver.AddMinutes(i);
                 service.Tick(overAndOver.AddMinutes(i));
                 Pump();
@@ -6547,10 +6581,12 @@ if (entry is not null)
             Pump();
             Check("and dismissing it once is enough", BannersUp() == 0);
 
-            // Put the three back for the tray check below.
+            // Put the three back for the tray check below — switched on as well
+            // as re-armed, since a one-off turns itself off as it rings.
             foreach (var a in service.Data.Alarms)
             {
                 a.Rearm();
+                a.IsEnabled = true;
                 a.Schedule.At = when;
             }
 
@@ -6709,6 +6745,10 @@ if (entry is not null)
         // Zero means never — the same alarm, the same absence, no noise.
         var offStore = new AlarmStore(missedPaths.DataDirectory);
         offStore.Current.Alarms[0].Rearm();
+        // And back on: the run above ended with it ringing, and a one-off
+        // switches itself off as it rings. This is meant to be the same alarm
+        // facing the same absence, not a switched-off one.
+        offStore.Current.Alarms[0].IsEnabled = true;
         offStore.Current.LastSeen = due.AddHours(-6);
         offStore.Save();
 

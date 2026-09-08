@@ -165,9 +165,6 @@
                                         Name="DatePick"
                                         IsVisible="{Binding UsesDate}" />
                         </StackPanel>
-                        <TextBlock Classes="muted" Name="DateHint"
-                                   IsVisible="{Binding !UsesDate}"
-                                   Text="The next time the clock reads that." />
                     </StackPanel>
                 </StackPanel>
 

@@ -440,6 +440,40 @@ alarm would be found again on every tick and ring forever. Editing its time
 re-arms it — an alarm given a new time is a live alarm again, and leaving the
 old outcome on it would mean the new time silently never arrives.
 
+### A one-off switches itself off
+
+Being spent already stopped it firing twice, but nothing on the row said so. An
+alarm still switched on, showing a time, is an alarm that looks armed — and the
+worst case is precisely the ordinary one, a **dateless** alarm, where the time is
+all there is to read: a 7:00 one-off that had rung was indistinguishable from a
+daily 7:00 waiting for tomorrow. The switch is the one part of a row that can
+tell those apart, so the ringing turns it off.
+
+Only a one-off. A repeat that turned itself off on ringing would be an alarm
+cancelling itself.
+
+That leaves two things to get right on the way back, both of them consequences
+rather than extras:
+
+- **Switching it back on rolls it forward.** Re-arming an alarm whose time is an
+  hour behind us puts an overdue alarm in the list, and the next tick rings it —
+  the switch would make a noise instead of setting an alarm. A dateless one moves
+  to the next time the clock reads that. A **dated** one does not: it was asked
+  for on a particular day, and quietly moving it to another would be answering a
+  different question, so that one really does ring at once.
+- **Editing a spent alarm's time switches it back on too.** Reusing yesterday's
+  alarm by giving it a new time is the obvious thing to do with it, and the
+  result has to be armed — an alarm that looks set, is set, and never goes off is
+  the worst of the three states it could be in. Only for a *spent* one: an alarm
+  switched off by hand was switched off deliberately, and adjusting its time is
+  not a request to have it back.
+
+The row also had to stop leading with `Off`. That check ran before the outcome,
+so the moment an alarm switched itself off on ringing, `Missed — was due at 7:00
+AM` became `Off` — the fix meant to make an alarm's state clearer would have
+erased the one thing most worth reading about it. `Off` now means off *with
+nothing to report*.
+
 ### The screens
 
 The alarms side is a **list and an open thing**, like the other two: an

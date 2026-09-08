@@ -152,6 +152,19 @@ public sealed class AlarmService : IDisposable
             // dismissal, and is not touched by an alarm going off.
             if (alarm.Schedule.Repeats) alarm.Acknowledged = false;
 
+            // A one-off has had its moment, so the switch goes off with it.
+            //
+            // The outcome already stops it firing twice, but nothing said so on
+            // the row: an alarm still switched on, showing a time, is an alarm
+            // that looks armed. Worst on one with no date, where the time is all
+            // there is to read — a 7:00 one-off that rang was indistinguishable
+            // from a daily 7:00 waiting for tomorrow, and the switch was the
+            // only thing that could have told them apart.
+            //
+            // Switching it back on re-arms it, which is where it rolls forward
+            // to the next such time rather than ringing on the spot.
+            if (!alarm.Schedule.Repeats) alarm.IsEnabled = false;
+
             touched = true;
         }
 

@@ -85,6 +85,11 @@ and the alarm goes off the next time the clock reads that time — today if it i
 still ahead, tomorrow if it has gone. Switch it on to choose a day, and the date
 picker appears; the day you pick is kept if you switch it off again.
 
+A one-off **switches itself off once it has gone off** — otherwise a 7:00 alarm
+that had already rung sat in the list looking exactly like a daily 7:00 waiting
+for tomorrow. Switching it back on, or giving it a new time, arms it again and
+moves it ahead of the clock rather than ringing on the spot.
+
 Each one
 chooses its own channels independently — **a sound**, **a desktop
 notification**, **a banner inside Daybook** — because they fail in different

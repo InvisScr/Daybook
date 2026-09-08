@@ -62,8 +62,14 @@ public partial class AlarmCardViewModel : ObservableObject
         Alarm.IsEnabled = value;
 
         // Switching one back on is asking it to go off again, so a spent one
-        // starts waiting rather than staying stuck on its old outcome.
-        if (value && Alarm.IsSpent) Alarm.Rearm();
+        // starts waiting rather than staying stuck on its old outcome — and a
+        // dateless one whose time has gone moves to the next such time, since
+        // re-arming it in the past would ring it on the next tick.
+        if (value && Alarm.IsSpent)
+        {
+            Alarm.Rearm();
+            Services.AlarmOccurrence.RollForward(Alarm.Schedule, DateTimeOffset.Now);
+        }
 
         Refresh();
         _changed();

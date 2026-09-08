@@ -465,8 +465,18 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
         Alarm.IsEnabled = value;
 
         // Switching one back on is asking it to go off again, so a spent one
-        // starts waiting rather than staying stuck on its old outcome.
-        if (value && Alarm.IsSpent) Alarm.Rearm();
+        // starts waiting rather than staying stuck on its old outcome — and a
+        // dateless one whose time has gone moves to the next such time, since
+        // re-arming it in the past would ring it on the next tick.
+        if (value && Alarm.IsSpent)
+        {
+            Alarm.Rearm();
+
+            // The picker's own Date is left alone: with no day chosen it is the
+            // day being remembered for if the toggle comes back on, not the day
+            // the alarm is for. Moving it would throw that away.
+            AlarmOccurrence.RollForward(Alarm.Schedule, DateTimeOffset.Now);
+        }
 
         Commit();
     }
@@ -603,7 +613,23 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
             ? null
             : "Pick at least one day, or this alarm will never go off.";
 
+        // A spent one-off switched itself off as it rang. Giving it a new time
+        // is asking for it again, so the switch comes back with the schedule —
+        // otherwise the obvious way to reuse yesterday's alarm would leave an
+        // alarm that looks set, is set, and never goes off.
+        //
+        // Read before Rearm clears the outcome, and deliberately only for a
+        // spent one: an alarm somebody switched off by hand has not rung, so it
+        // stays off whatever is done to its time.
+        var rewaking = Alarm.IsSpent;
+
         Alarm.Rearm();
+
+        if (rewaking)
+        {
+            Alarm.IsEnabled = true;
+            IsEnabled = true;
+        }
 
         Commit();
     }
