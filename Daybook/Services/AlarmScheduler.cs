@@ -76,14 +76,13 @@ public static class AlarmScheduler
 
         if (!alarm.IsEnabled) return AlarmDueness.NotDue;
 
-        // Already dealt with. Without this the same overdue alarm would be found
-        // again on every single tick and ring forever.
-        if (alarm.IsSpent) return AlarmDueness.NotDue;
+        // The occurrence this moment belongs to. Null means its time has not
+        // come at all yet, which for a one-off is simply "not yet" and for a
+        // repeat means the rule has not started.
+        if (AlarmOccurrence.LatestOnOrBefore(alarm.Schedule, now) is not { } at)
+            return AlarmDueness.NotDue;
 
-        var at = alarm.Schedule.At!.Value;
-
-        // Not yet. Equality is due: an alarm set for 07:00:00 rings at 07:00:00.
-        if (now < at) return AlarmDueness.NotDue;
+        if (Handled(alarm, at)) return AlarmDueness.NotDue;
 
         // Overdue. Was anything here to notice?
         //
@@ -102,20 +101,55 @@ public static class AlarmScheduler
     }
 
     /// <summary>
+    /// Whether the given occurrence has already been dealt with.
+    ///
+    /// Without some form of this, the same overdue alarm would be found again on
+    /// every single tick and ring forever. The two kinds answer it differently:
+    ///
+    /// <list type="bullet">
+    /// <item>A <b>one-off</b> is finished by having any outcome at all. There is
+    /// only ever one occurrence, so "it has been dealt with" and "this occurrence
+    /// has been dealt with" are the same sentence.</item>
+    /// <item>A <b>repeat</b> is never finished — there is always another one
+    /// coming — so what is asked is whether the occurrence due *now* is one it
+    /// has already announced. <see cref="Alarm.FiredAt"/> is the occurrence it
+    /// last handled, which is why that field must be the time the alarm was
+    /// <em>due</em> rather than the time anybody noticed.</item>
+    /// </list>
+    /// </summary>
+    private static bool Handled(Alarm alarm, DateTimeOffset occurrence) =>
+        alarm.Schedule.Repeats
+            ? alarm.FiredAt is { } last && last >= occurrence
+            : alarm.IsSpent;
+
+    /// <summary>
     /// Classifies every alarm in the file. Returns only those that need
     /// something done about them — a caller iterating this list is looking at
     /// exactly the work for this tick.
     /// </summary>
-    public static IReadOnlyList<(Alarm Alarm, AlarmDueness How)> Evaluate(
+    /// <remarks>
+    /// The occurrence comes back with the verdict because the caller has to
+    /// record it, and recomputing it there would be a second answer to a
+    /// question already asked — one that could differ, since "now" would have
+    /// moved on. For a repeating alarm that record is not decoration: it is the
+    /// only thing stopping the same 07:00 being announced on every tick.
+    /// </remarks>
+    public static IReadOnlyList<(Alarm Alarm, AlarmDueness How, DateTimeOffset Due)> Evaluate(
         AlarmData data, DateTimeOffset now, TimeSpan wakeGrace)
     {
         var lastSeen = data.LastSeen ?? now;
-        var found = new List<(Alarm, AlarmDueness)>();
+        var found = new List<(Alarm, AlarmDueness, DateTimeOffset)>();
 
         foreach (var alarm in data.Alarms)
         {
             var how = Classify(alarm, lastSeen, now, wakeGrace);
-            if (how != AlarmDueness.NotDue) found.Add((alarm, how));
+
+            if (how == AlarmDueness.NotDue) continue;
+
+            // Non-null whenever Classify said anything but NotDue — it is the
+            // value Classify itself decided on.
+            if (AlarmOccurrence.LatestOnOrBefore(alarm.Schedule, now) is { } due)
+                found.Add((alarm, how, due));
         }
 
         return found;
@@ -136,11 +170,26 @@ public static class AlarmScheduler
 
         foreach (var alarm in data.Alarms)
         {
-            if (!alarm.Schedule.IsSupported || !alarm.IsEnabled || alarm.IsSpent) continue;
+            if (!alarm.Schedule.IsSupported || !alarm.IsEnabled) continue;
 
-            var wait = alarm.Schedule.At!.Value - now;
+            // A one-off with an outcome is finished for good, and its instant
+            // sits in the future only because that is where it always was.
+            // Waiting for it would wake the scheduler for an alarm that cannot
+            // ring. A repeat is never finished, so this never applies to one.
+            if (!alarm.Schedule.Repeats && alarm.IsSpent) continue;
 
-            // Already overdue: there is work to do right now.
+            // Something already due and not yet dealt with: there is work to do
+            // right now, whatever the next occurrence turns out to be.
+            if (AlarmOccurrence.LatestOnOrBefore(alarm.Schedule, now) is { } due
+                && !Handled(alarm, due))
+                return TimeSpan.Zero;
+
+            // Asked rather than read: the schedule holds a rule, and this is the
+            // only thing that turns it into a time.
+            if (AlarmOccurrence.Next(alarm.Schedule, now) is not { } next) continue;
+
+            var wait = next - now;
+
             if (wait <= TimeSpan.Zero) return TimeSpan.Zero;
 
             if (wait < soonest) soonest = wait;

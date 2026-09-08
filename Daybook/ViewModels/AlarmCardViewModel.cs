@@ -40,8 +40,15 @@ public partial class AlarmCardViewModel : ObservableObject
 
     public string SummaryText => AlarmSummary.SummaryText(Alarm);
 
-    /// <summary>True for an alarm whose time passed unheard, and which has not been dismissed.</summary>
-    public bool IsMissed => Alarm.Outcome == AlarmOutcome.Missed && !Alarm.Acknowledged;
+    /// <summary>
+    /// True for an alarm with occurrences that passed unheard and have not been
+    /// dismissed.
+    ///
+    /// Reads the missed report rather than the outcome. A repeating alarm that
+    /// went unheard overnight and then rang on time this morning has an outcome
+    /// of "rang" and still owes an explanation for the mornings before it.
+    /// </summary>
+    public bool IsMissed => Alarm.HasMissedReport;
 
     partial void OnIsEnabledChanged(bool value)
     {

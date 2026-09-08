@@ -3079,15 +3079,20 @@ if (!OperatingSystem.IsWindows())
     Directory.CreateDirectory(fwdDir);
     var fwdFile = Path.Combine(fwdDir, "alarms.json");
 
-    // What a later version writing a weekly repeat would leave behind, plus a
+    // What a later version writing a monthly repeat would leave behind, plus a
     // whole field this build has never heard of.
+    //
+    // This fixture used to say "weekly", which was a kind no build understood.
+    // It has to keep naming one that is genuinely beyond this build, or it stops
+    // testing anything — the day weekly was implemented, the assertion below
+    // started passing for the wrong reason.
     File.WriteAllText(fwdFile, """
     {
       "alarms": [
         {
-          "id": "weekly1",
+          "id": "monthly1",
           "label": "Gym",
-          "schedule": { "kind": "weekly", "time": "08:00:00", "days": [1, 3, 5] },
+          "schedule": { "kind": "monthly", "time": "08:00:00", "dayOfMonth": 14 },
           "delivery": { "sound": true, "notify": true, "banner": true },
           "snooze": { "minutes": 9 }
         }
@@ -3096,24 +3101,24 @@ if (!OperatingSystem.IsWindows())
     """);
 
     var alarmStore = new AlarmStore(fwdDir);
-    Check("a weekly alarm loads without complaint", alarmStore.Current.Alarms.Count == 1
+    Check("a monthly alarm loads without complaint", alarmStore.Current.Alarms.Count == 1
         && alarmStore.LoadError is null);
 
-    var weekly = alarmStore.Current.Alarms[0];
-    Check("this build knows it cannot handle it", !weekly.Schedule.IsSupported);
+    var monthly = alarmStore.Current.Alarms[0];
+    Check("this build knows it cannot handle it", !monthly.Schedule.IsSupported);
     Check("its kind is left alone rather than reset to once",
-        weekly.Schedule.Kind == "weekly", weekly.Schedule.Kind);
+        monthly.Schedule.Kind == "monthly", monthly.Schedule.Kind);
 
     // The point of the whole exercise: editing something unrelated and saving
-    // must not strip the parts this build could not parse. Losing "days" here
-    // would leave a repeating alarm that no version can make sense of, sitting
-    // in the list looking fine and never going off again.
-    weekly.Label = "Gym (renamed here)";
+    // must not strip the parts this build could not parse. Losing "dayOfMonth"
+    // here would leave a repeating alarm that no version can make sense of,
+    // sitting in the list looking fine and never going off again.
+    monthly.Label = "Gym (renamed here)";
     Check("it saves", alarmStore.Save());
 
     var raw = File.ReadAllText(fwdFile);
-    Check("the days it repeats on survived a save by a build that cannot read them",
-        raw.Contains("\"days\""), raw);
+    Check("the day it repeats on survived a save by a build that cannot read it",
+        raw.Contains("\"dayOfMonth\""), raw);
     Check("and so did a field this build has never heard of", raw.Contains("\"snooze\""));
     Check("while the edit that was made did land", raw.Contains("Gym (renamed here)"));
 }
@@ -3393,6 +3398,571 @@ if (!OperatingSystem.IsWindows())
     Check("a spent alarm is not waited for", AlarmScheduler.UntilNext(done, now) == AlarmScheduler.MaxSleep);
 }
 
+// ---- Alarms: turning a repeating rule into instants ----
+{
+    // Local times throughout, because that is what these schedules are made of:
+    // "every day at 07:00" is a wall clock, not an instant.
+    static DateTimeOffset Local(int y, int m, int d, int h, int min, int sec = 0)
+    {
+        var local = new DateTime(y, m, d, h, min, sec, DateTimeKind.Unspecified);
+        return new DateTimeOffset(local, TimeZoneInfo.Local.GetUtcOffset(local));
+    }
+
+    var sevenAm = new AlarmSchedule
+    {
+        Kind = AlarmSchedule.DailyKind,
+        TimeOfDay = new TimeSpan(7, 0, 0),
+    };
+
+    Check("a daily alarm is a schedule this build understands", sevenAm.IsSupported);
+    Check("and it knows it repeats", sevenAm.Repeats);
+
+    // ---- Where the rule starts ----
+    //
+    // The bug this prevents: a daily 07:00 alarm created at 06:59 has an
+    // occurrence "yesterday at 07:00" as far as the arithmetic goes, and would
+    // announce it as missed on its very first tick.
+    var setLastNight = new AlarmSchedule
+    {
+        Kind = AlarmSchedule.DailyKind,
+        TimeOfDay = new TimeSpan(7, 0, 0),
+        Anchor = Local(2026, 9, 9, 6, 59),
+    };
+
+    Check("a repeat has nothing due before the moment it was set",
+        AlarmOccurrence.LatestOnOrBefore(setLastNight, Local(2026, 9, 9, 6, 59, 30)) is null,
+        $"{AlarmOccurrence.LatestOnOrBefore(setLastNight, Local(2026, 9, 9, 6, 59, 30))}");
+    Check("and its first occurrence is the one after it was set, not before",
+        AlarmOccurrence.Next(setLastNight, Local(2026, 9, 9, 6, 59)) == Local(2026, 9, 9, 7, 0));
+    Check("while yesterday's is out of reach for good",
+        AlarmOccurrence.LatestOnOrBefore(setLastNight, Local(2026, 9, 9, 6, 0)) is null);
+
+    // Wednesday 9 September 2026, mid-morning.
+    var midMorning = Local(2026, 9, 9, 10, 0);
+
+    Check("the next daily is tomorrow morning",
+        AlarmOccurrence.Next(sevenAm, midMorning) == Local(2026, 9, 10, 7, 0),
+        $"{AlarmOccurrence.Next(sevenAm, midMorning)}");
+    Check("and the one it is currently between is this morning",
+        AlarmOccurrence.LatestOnOrBefore(sevenAm, midMorning) == Local(2026, 9, 9, 7, 0));
+
+    // Exactly on the hour: due now, and the *next* one is tomorrow. Asking
+    // "what is next" at the moment of firing must not answer with the firing.
+    var onTheDot = Local(2026, 9, 9, 7, 0);
+    Check("an occurrence exactly now counts as due now",
+        AlarmOccurrence.LatestOnOrBefore(sevenAm, onTheDot) == onTheDot);
+    Check("while the next one is a whole day later",
+        AlarmOccurrence.Next(sevenAm, onTheDot) == Local(2026, 9, 10, 7, 0));
+
+    // ---- Weekly ----
+    var weekdays = new AlarmSchedule
+    {
+        Kind = AlarmSchedule.WeeklyKind,
+        TimeOfDay = new TimeSpan(8, 0, 0),
+        Days = new List<int> { 1, 2, 3, 4, 5 },
+    };
+
+    // Friday 11 September 2026, after the alarm. The next is Monday, not
+    // Saturday — the weekend is skipped rather than shifted onto.
+    var fridayEvening = Local(2026, 9, 11, 18, 0);
+    Check("a weekday alarm skips the weekend",
+        AlarmOccurrence.Next(weekdays, fridayEvening) == Local(2026, 9, 14, 8, 0),
+        $"{AlarmOccurrence.Next(weekdays, fridayEvening)}");
+
+    // Asked on the Sunday, the most recent one is still the Friday.
+    Check("and looks back past it too",
+        AlarmOccurrence.LatestOnOrBefore(weekdays, Local(2026, 9, 13, 12, 0))
+            == Local(2026, 9, 11, 8, 0));
+
+    var noDays = new AlarmSchedule
+    {
+        Kind = AlarmSchedule.WeeklyKind,
+        TimeOfDay = new TimeSpan(8, 0, 0),
+        Days = new List<int>(),
+    };
+    // Never read as "every day". An alarm with no days chosen is an unfinished
+    // one, and guessing would make it go off seven times as often as asked.
+    Check("a weekly alarm with no days chosen never fires", !noDays.IsSupported
+        && AlarmOccurrence.Next(noDays, midMorning) is null);
+
+    // ---- Interval ----
+    var everyThreeHours = new AlarmSchedule
+    {
+        Kind = AlarmSchedule.IntervalKind,
+        EveryMinutes = 180,
+        Anchor = Local(2026, 9, 9, 6, 0),
+    };
+
+    Check("an interval counts from its anchor",
+        AlarmOccurrence.Next(everyThreeHours, Local(2026, 9, 9, 10, 0))
+            == Local(2026, 9, 9, 12, 0));
+
+    // The anchor is the starting line, not the first bell. This is the whole of
+    // the reported bug: choosing "at intervals" set the anchor to now, the
+    // anchor counted as an occurrence, and the alarm went off the instant it was
+    // configured — and again on every change to the number.
+    Check("an interval alarm does not go off the moment it is set",
+        AlarmOccurrence.LatestOnOrBefore(everyThreeHours, Local(2026, 9, 9, 6, 0)) is null);
+    Check("its first ring is one whole gap after the anchor",
+        AlarmOccurrence.Next(everyThreeHours, Local(2026, 9, 9, 6, 0)) == Local(2026, 9, 9, 9, 0),
+        $"{AlarmOccurrence.Next(everyThreeHours, Local(2026, 9, 9, 6, 0))}");
+    Check("and asking from before the anchor gives that same first ring",
+        AlarmOccurrence.Next(everyThreeHours, Local(2026, 9, 9, 5, 0)) == Local(2026, 9, 9, 9, 0),
+        $"{AlarmOccurrence.Next(everyThreeHours, Local(2026, 9, 9, 5, 0))}");
+    Check("nothing is due a minute before that first ring either",
+        AlarmOccurrence.LatestOnOrBefore(everyThreeHours, Local(2026, 9, 9, 8, 59)) is null);
+    Check("while on the hour itself it is due",
+        AlarmOccurrence.LatestOnOrBefore(everyThreeHours, Local(2026, 9, 9, 9, 0))
+            == Local(2026, 9, 9, 9, 0));
+    Check("nothing is due before the anchor at all",
+        AlarmOccurrence.LatestOnOrBefore(everyThreeHours, Local(2026, 9, 9, 5, 0)) is null);
+    Check("an interval alarm with no gap is not a schedule",
+        !new AlarmSchedule { Kind = AlarmSchedule.IntervalKind, EveryMinutes = 0,
+            Anchor = midMorning }.IsSupported);
+
+    // ---- The property the whole design was chosen for ----
+    //
+    // A daily alarm is a wall clock, and must stay one. This is the reason the
+    // schedule is a rule that is never rewritten: an alarm that advanced itself
+    // by twenty-four hours would drift by an hour at a daylight-saving boundary
+    // and stay drifted for six months.
+    var drifted = 0;
+    var walk = Local(2026, 1, 1, 0, 0);
+
+    for (var day = 0; day < 400; day++)
+    {
+        if (AlarmOccurrence.Next(sevenAm, walk) is not { } occurrence) break;
+
+        if (occurrence.ToLocalTime().TimeOfDay != new TimeSpan(7, 0, 0)) drifted++;
+
+        walk = occurrence;
+    }
+
+    Check("a daily alarm is 07:00 on every one of 400 consecutive days",
+        drifted == 0, $"{drifted} days landed at the wrong time");
+
+    // And specifically across a real transition, if this machine's timezone has
+    // one. Reported rather than skipped silently, so a green run on a machine in
+    // UTC does not look like it proved something it could not.
+    var transition = Enumerable.Range(0, 400)
+        .Select(d => Local(2026, 1, 1, 12, 0).AddDays(d))
+        .FirstOrDefault(d => TimeZoneInfo.Local.GetUtcOffset(d.LocalDateTime)
+            != TimeZoneInfo.Local.GetUtcOffset(d.LocalDateTime.AddDays(1)));
+
+    if (transition == default)
+    {
+        Check("this machine's timezone has no daylight saving, so that case is untested",
+            true, TimeZoneInfo.Local.Id);
+    }
+    else
+    {
+        var before = AlarmOccurrence.LatestOnOrBefore(sevenAm, transition)!.Value;
+        var after = AlarmOccurrence.Next(sevenAm, before)!.Value;
+
+        Check("across a clock change the alarm still reads 07:00 both days",
+            before.ToLocalTime().TimeOfDay == new TimeSpan(7, 0, 0)
+            && after.ToLocalTime().TimeOfDay == new TimeSpan(7, 0, 0),
+            $"{before:o} then {after:o}");
+
+        // The two are an hour apart in real time, which is exactly what adding
+        // twenty-four hours to the stored instant would have got wrong.
+        Check("and the gap between them is not twenty-four hours, which is the point",
+            after - before != TimeSpan.FromHours(24),
+            $"{(after - before).TotalHours} h across {TimeZoneInfo.Local.Id}");
+    }
+}
+
+// ---- Alarms: a repeating alarm rings once per occurrence, not once per tick ----
+{
+    static DateTimeOffset Local(int y, int m, int d, int h, int min)
+    {
+        var local = new DateTime(y, m, d, h, min, 0, DateTimeKind.Unspecified);
+        return new DateTimeOffset(local, TimeZoneInfo.Local.GetUtcOffset(local));
+    }
+
+    var seven = Local(2026, 9, 9, 7, 0);
+    var justBefore = seven.AddMinutes(-1);
+
+    var daily = new Alarm
+    {
+        Label = "Take pills",
+        Schedule = new AlarmSchedule
+        {
+            Kind = AlarmSchedule.DailyKind,
+            TimeOfDay = new TimeSpan(7, 0, 0),
+
+            // Set when the alarm is, as the screen does it. Without this the
+            // rule reaches back before the alarm existed, and its very first
+            // tick announces yesterday's 07:00 as missed — a brand-new alarm
+            // reporting that it failed to go off on a day it was not there for.
+            Anchor = justBefore,
+        },
+    };
+
+    Check("a daily alarm is not due a minute early",
+        AlarmScheduler.Classify(daily, justBefore, justBefore, TimeSpan.Zero) == AlarmDueness.NotDue);
+
+    Check("it is due on the hour",
+        AlarmScheduler.Classify(daily, justBefore, seven, TimeSpan.Zero) == AlarmDueness.Due);
+
+    // Recording the occurrence is what the service does, and what makes it
+    // spent — for this occurrence only.
+    daily.Outcome = AlarmOutcome.Rang;
+    daily.FiredAt = seven;
+
+    // The guard that matters. Without it this rings again on every tick from
+    // seven o'clock until somebody turns it off.
+    var stillRinging = 0;
+    for (var minute = 0; minute < 120; minute++)
+    {
+        var t = seven.AddMinutes(minute);
+        if (AlarmScheduler.Classify(daily, t, t, TimeSpan.Zero) != AlarmDueness.NotDue) stillRinging++;
+    }
+
+    Check("and does not go off again for the rest of the morning",
+        stillRinging == 0, $"{stillRinging} further rings");
+
+    // But it is emphatically not finished.
+    var tomorrow = Local(2026, 9, 10, 7, 0);
+    Check("it goes off again the next day",
+        AlarmScheduler.Classify(daily, tomorrow, tomorrow, TimeSpan.Zero) == AlarmDueness.Due);
+
+    Check("and the scheduler waits for that rather than sleeping through it",
+        AlarmScheduler.UntilNext(new AlarmData { Alarms = { daily } }, seven.AddHours(1))
+            == AlarmScheduler.MaxSleep);
+
+    // ---- Choosing "at intervals" must not set the alarm off ----
+    //
+    // Reported from the real app: picking the mode rang the alarm immediately,
+    // and so did every change to the number of minutes. Both write the anchor as
+    // "now" and re-arm, so both landed on an occurrence at the anchor.
+    {
+        var justSet = Local(2026, 9, 9, 14, 30);
+
+        var interval = new Alarm
+        {
+            Label = "Stretch",
+            Schedule = new AlarmSchedule
+            {
+                Kind = AlarmSchedule.IntervalKind,
+                EveryMinutes = 180,
+                Anchor = justSet,
+            },
+        };
+
+        Check("choosing an interval does not ring the alarm on the spot",
+            AlarmScheduler.Classify(interval, justSet, justSet, TimeSpan.FromMinutes(10))
+                == AlarmDueness.NotDue);
+
+        // Nor a moment later, which is where the tick would actually land.
+        Check("nor a second later when the scheduler comes round",
+            AlarmScheduler.Classify(interval, justSet, justSet.AddSeconds(1), TimeSpan.FromMinutes(10))
+                == AlarmDueness.NotDue);
+
+        // Changing the number re-anchors, and must not ring either.
+        interval.Schedule.EveryMinutes = 45;
+        interval.Schedule.Anchor = justSet.AddMinutes(1);
+        interval.Rearm();
+
+        Check("and changing the interval does not ring it either",
+            AlarmScheduler.Classify(interval, justSet.AddMinutes(1), justSet.AddMinutes(1),
+                TimeSpan.FromMinutes(10)) == AlarmDueness.NotDue);
+
+        // But it does go off when the gap has actually passed.
+        var afterGap = justSet.AddMinutes(46);
+        Check("it goes off once the interval has really elapsed",
+            AlarmScheduler.Classify(interval, afterGap, afterGap, TimeSpan.FromMinutes(10))
+                == AlarmDueness.Due);
+
+        // And the scheduler sleeps until then rather than spinning.
+        Check("and until then the scheduler has nothing to do right now",
+            AlarmScheduler.UntilNext(new AlarmData { Alarms = { interval } }, justSet.AddMinutes(1))
+                == AlarmScheduler.MaxSleep);
+    }
+
+    // Three days away is three missed occurrences, and exactly one of them is
+    // worth being told about. Nine copies of the same reminder is worse than
+    // none, and the older eight are not news.
+    var away = new AlarmData
+    {
+        Alarms = { daily },
+        LastSeen = Local(2026, 9, 10, 8, 0),
+    };
+    var back = Local(2026, 9, 13, 9, 0);
+
+    var found = AlarmScheduler.Evaluate(away, back, TimeSpan.Zero);
+    Check("coming back after three days reports the alarm once, not once a day",
+        found.Count == 1, $"{found.Count}");
+    Check("and it is the most recent occurrence that is named",
+        found[0].Due == Local(2026, 9, 13, 7, 0), $"{found[0].Due}");
+    Check("filed as missed, silently", found[0].How == AlarmDueness.Missed);
+}
+
+// ---- Alarms: a schedule must not carry the fields of the kind it used to be ----
+//
+// Found in the wild. An alarm that had spent a moment as a daily alarm and been
+// put back to a single time kept "time": "07:00:00" beside its "at", and the
+// screen — reading whichever field was filled in rather than the one the kind
+// uses — opened an alarm set for 8:14 in the evening showing seven in the
+// morning. Both halves are fixed: nothing writes the leftovers any more, and
+// nothing reads them either.
+{
+    var staleDir = Path.Combine(root, "alarms-stale-fields");
+    Directory.CreateDirectory(staleDir);
+
+    // Copied from the shape that was actually on disk.
+    File.WriteAllText(Path.Combine(staleDir, "alarms.json"), """
+    {
+      "alarms": [
+        {
+          "id": "stale1",
+          "label": "Evening thing",
+          "schedule": {
+            "kind": "once",
+            "at": "2026-09-07T20:14:00-06:00",
+            "time": "07:00:00",
+            "days": [],
+            "everyMinutes": 180,
+            "anchor": "2026-09-07T00:05:24-06:00"
+          },
+          "delivery": { "sound": true, "notify": true, "banner": true }
+        }
+      ]
+    }
+    """);
+
+    var stale = new AlarmStore(staleDir).Current.Alarms[0];
+
+    Check("a one-off carrying a leftover time is still a one-off",
+        stale.Schedule.Kind == AlarmSchedule.OnceKind && !stale.Schedule.Repeats);
+
+    // The scheduler was never confused by this — it reads At for a once alarm —
+    // and that is worth pinning, because the bug was only ever in what the
+    // screen showed. An alarm going off at the right time while displaying the
+    // wrong one is the more alarming version of this.
+    Check("and it comes due at the time it actually says",
+        AlarmOccurrence.Next(stale.Schedule, DateTimeOffset.Parse("2026-09-07T19:00:00-06:00"))
+            == DateTimeOffset.Parse("2026-09-07T20:14:00-06:00"),
+        $"{AlarmOccurrence.Next(stale.Schedule, DateTimeOffset.Parse("2026-09-07T19:00:00-06:00"))}");
+
+    Check("not at the hour left behind in a field it does not use",
+        AlarmSummary.TimeText(stale) == "8:14 PM", AlarmSummary.TimeText(stale));
+
+    // The other half: a repeat must not keep the one-off's instant either, or
+    // the file says two different things about when the alarm goes off.
+    var wasOnce = new AlarmSchedule
+    {
+        Kind = AlarmSchedule.DailyKind,
+        TimeOfDay = new TimeSpan(21, 0, 0),
+        Anchor = DateTimeOffset.Now,
+        At = DateTimeOffset.Now.AddYears(-1),
+    };
+
+    Check("a daily rule ignores a stale instant when working out its next time",
+        AlarmOccurrence.Next(wasOnce, DateTimeOffset.Now)?.ToLocalTime().TimeOfDay
+            == new TimeSpan(21, 0, 0),
+        $"{AlarmOccurrence.Next(wasOnce, DateTimeOffset.Now)}");
+}
+
+// ---- Alarms: a live ring must not erase the record of what was missed ----
+//
+// Reported: an alarm going off wiped the missed summary off the screen. The two
+// answer different questions — "this is happening now" and "these did not happen
+// while you were away" — and the arrival of one is no reason to discard the
+// other. The sharp case is a repeating alarm, where the alarm that rings is the
+// very same one that was missed.
+{
+    static DateTimeOffset Local(int y, int m, int d, int h, int min)
+    {
+        var local = new DateTime(y, m, d, h, min, 0, DateTimeKind.Unspecified);
+        return new DateTimeOffset(local, TimeZoneInfo.Local.GetUtcOffset(local));
+    }
+
+    var eraseDir = Path.Combine(root, "alarm-missed-erased");
+    Directory.CreateDirectory(eraseDir);
+
+    var rang = new List<(string Label, bool Late)>();
+    var anchor = Local(2026, 9, 9, 8, 0);
+
+    var seed = new AlarmStore(eraseDir);
+    seed.Current.Alarms.Add(new Alarm
+    {
+        Label = "Stretch",
+        Schedule = new AlarmSchedule
+        {
+            Kind = AlarmSchedule.IntervalKind,
+            EveryMinutes = 45,
+            Anchor = anchor,
+        },
+    });
+    // Nothing has run since just after it was set, so the occurrences since are
+    // all unheard.
+    seed.Current.LastSeen = anchor.AddMinutes(1);
+    seed.Save();
+
+    AlarmService OpenErase(DateTimeOffset now)
+    {
+        var svc = new AlarmService(
+            new AlarmStore(eraseDir), new CountingDelivery(rang), () => TimeSpan.FromMinutes(10));
+        svc.Clock = () => now;
+        return svc;
+    }
+
+    // Occurrences are at 8:45, 9:30, 10:15, 11:00. Coming back at 10:40 is
+    // twenty-five minutes past the last of them — well outside the ten-minute
+    // wake grace, so it is missed rather than merely late.
+    using (var back = OpenErase(anchor.AddMinutes(160)))
+    {
+        back.Start();
+        Check("the alarm is filed as missed", back.Data.Alarms[0].Outcome == AlarmOutcome.Missed,
+            back.Data.Alarms[0].Outcome);
+        Check("with a count of what went unheard",
+            back.Data.Alarms[0].MissedCount == 3, $"{back.Data.Alarms[0].MissedCount}");
+        Check("and it makes no noise", rang.Count == 0);
+    }
+
+    // Now the application stays running up to the next occurrence, so that one
+    // is a genuine live ring rather than another catch-up. Ticking minute by
+    // minute is what the scheduler really does, and it is what keeps the
+    // heartbeat fresh enough to count as "something was here".
+    using (var live = OpenErase(anchor.AddMinutes(160)))
+    {
+        live.Start();
+
+        for (var minute = 161; minute <= 180; minute++)
+            live.Tick(anchor.AddMinutes(minute));
+
+        Check("the same alarm then goes off for its next occurrence", rang.Count == 1,
+            $"{rang.Count}");
+
+        var alarm = live.Data.Alarms[0];
+
+        Check("its latest outcome is that it rang", alarm.Outcome == AlarmOutcome.Rang,
+            alarm.Outcome);
+
+        // The point. The three that went unheard did not un-happen because a
+        // fourth one rang, and the screen must still be able to say so.
+        Check("but the record of what was missed survives the ring",
+            alarm.MissedAt is not null, $"{alarm.MissedAt}");
+        Check("including how many there were",
+            alarm.MissedCount == 3, $"{alarm.MissedCount}");
+        Check("and the screen still reports it as missed",
+            alarm.HasMissedReport);
+    }
+}
+
+// ---- Alarms: coming home from a holiday ----
+//
+// One row per alarm, but the row says how many went unheard. "Missed" after
+// four days away is true and tells you nothing; the count is the whole reason
+// anybody looks at the screen on getting back.
+{
+    static DateTimeOffset Local(int y, int m, int d, int h, int min)
+    {
+        var local = new DateTime(y, m, d, h, min, 0, DateTimeKind.Unspecified);
+        return new DateTimeOffset(local, TimeZoneInfo.Local.GetUtcOffset(local));
+    }
+
+    var daily7 = new AlarmSchedule
+    {
+        Kind = AlarmSchedule.DailyKind,
+        TimeOfDay = new TimeSpan(7, 0, 0),
+        Anchor = Local(2026, 9, 1, 12, 0),
+    };
+
+    // Away from the evening of the 8th, back on the afternoon of the 12th: the
+    // 9th, 10th, 11th and 12th all came due unheard.
+    var left = Local(2026, 9, 8, 20, 0);
+    var home = Local(2026, 9, 12, 15, 0);
+
+    Check("four mornings went by while nobody was there",
+        AlarmOccurrence.CountBetween(daily7, left, home) == 4,
+        $"{AlarmOccurrence.CountBetween(daily7, left, home)}");
+
+    // The boundaries, which is where a count like this goes wrong. The window is
+    // open at the start and closed at the end: an occurrence exactly at the
+    // moment of leaving was heard, one exactly at the moment of return was not.
+    Check("an occurrence exactly at the start of the window is not counted again",
+        AlarmOccurrence.CountBetween(daily7, Local(2026, 9, 9, 7, 0), Local(2026, 9, 10, 7, 0)) == 1);
+    Check("and one exactly at the end of it is",
+        AlarmOccurrence.CountBetween(daily7, Local(2026, 9, 9, 8, 0), Local(2026, 9, 10, 7, 0)) == 1);
+    Check("a window with nothing in it counts nothing",
+        AlarmOccurrence.CountBetween(daily7, Local(2026, 9, 9, 8, 0), Local(2026, 9, 9, 9, 0)) == 0);
+    Check("and a backwards window is not an error, just empty",
+        AlarmOccurrence.CountBetween(daily7, home, left) == 0);
+
+    // Now through the service, which is what actually writes the number down.
+    var holidayDir = Path.Combine(root, "alarm-holiday");
+    Directory.CreateDirectory(holidayDir);
+
+    var heard = new List<(string Label, bool Late)>();
+
+    var holidayStore = new AlarmStore(holidayDir);
+    holidayStore.Current.Alarms.Add(new Alarm { Label = "Take pills", Schedule = daily7 });
+    holidayStore.Current.Alarms.Add(new Alarm
+    {
+        Label = "Wake up",
+        Schedule = new AlarmSchedule
+        {
+            Kind = AlarmSchedule.DailyKind,
+            TimeOfDay = new TimeSpan(6, 30, 0),
+            Anchor = Local(2026, 9, 1, 12, 0),
+        },
+    });
+    holidayStore.Current.LastSeen = left;
+    holidayStore.Save();
+
+    using (var holiday = new AlarmService(
+        new AlarmStore(holidayDir), new CountingDelivery(heard), () => TimeSpan.FromMinutes(10)))
+    {
+        holiday.Clock = () => home;
+        holiday.Start();
+
+        Check("neither alarm makes a noise days later", heard.Count == 0);
+
+        var pills = holiday.Data.Alarms[0];
+        var wake = holiday.Data.Alarms[1];
+
+        Check("the pills alarm counted its four", pills.MissedCount == 4, $"{pills.MissedCount}");
+        Check("and so did the wake-up one", wake.MissedCount == 4, $"{wake.MissedCount}");
+
+        // The line the user actually reads.
+        Check("which is what the row says",
+            AlarmSummary.MissedText(pills) == "Missed 4 alarms — last was due at 7:00 AM",
+            AlarmSummary.MissedText(pills));
+
+        // One row each, not four each.
+        Check("and there is still one row per alarm, not one per morning",
+            holiday.Data.Alarms.Count == 2);
+    }
+
+    // A single missed occurrence keeps the wording it always had — "Missed 1
+    // alarms" would be a bug you could read from across the room.
+    var once = new Alarm
+    {
+        Schedule = new AlarmSchedule { At = Local(2026, 9, 12, 7, 0) },
+        Outcome = AlarmOutcome.Missed,
+        FiredAt = Local(2026, 9, 12, 7, 0),
+    };
+    Check("one missed occurrence does not start counting",
+        AlarmSummary.MissedText(once) == "Missed — was due at 7:00 AM",
+        AlarmSummary.MissedText(once));
+
+    // Back inside the wake grace: the newest rings, the older ones are still
+    // owed an explanation.
+    var lateWithHistory = new Alarm
+    {
+        Schedule = daily7,
+        Outcome = AlarmOutcome.Late,
+        FiredAt = Local(2026, 9, 12, 7, 0),
+        MissedCount = 3,
+    };
+    Check("an alarm that rings late still reports what came before it",
+        AlarmSummary.StateText(lateWithHistory)
+            == "Went off late — was due at 7:00 AM, and 3 before that were missed",
+        AlarmSummary.StateText(lateWithHistory));
+}
+
 // ---- Alarms: a first run has no heartbeat to compare against ----
 {
     // Null LastSeen must not read as "the machine has been asleep since the
@@ -3487,6 +4057,81 @@ if (!OperatingSystem.IsWindows())
         using var later = Open(due.AddHours(1));
         later.Start();
         Check("it does not ring again on the next launch", delivered.Count == 0);
+    }
+
+    // ---- A repeating alarm, all the way through the service ----
+    //
+    // Classification is tested on its own above; this is the wiring. The service
+    // is what writes FiredAt, and for a repeat that field is not a record for
+    // the user, it is the only thing standing between a daily alarm and ringing
+    // on every tick from seven o'clock onwards.
+    {
+        var dailyDir = Path.Combine(root, "alarm-service-daily");
+        Directory.CreateDirectory(dailyDir);
+
+        var rang = new List<(string Label, bool Late)>();
+
+        AlarmService OpenDaily(DateTimeOffset now)
+        {
+            var svc = new AlarmService(
+                new AlarmStore(dailyDir), new CountingDelivery(rang), () => wakeGrace);
+            svc.Clock = () => now;
+            return svc;
+        }
+
+        static DateTimeOffset LocalAt(int y, int m, int d, int h, int min)
+        {
+            var local = new DateTime(y, m, d, h, min, 0, DateTimeKind.Unspecified);
+            return new DateTimeOffset(local, TimeZoneInfo.Local.GetUtcOffset(local));
+        }
+
+        var setAt = LocalAt(2026, 9, 5, 22, 0);
+
+        using (var evening = OpenDaily(setAt))
+        {
+            evening.Data.Alarms.Add(new Alarm
+            {
+                Label = "Pills",
+                Schedule = new AlarmSchedule
+                {
+                    Kind = AlarmSchedule.DailyKind,
+                    TimeOfDay = new TimeSpan(7, 0, 0),
+                    Anchor = setAt,
+                },
+            });
+            evening.Save();
+            evening.Tick(setAt);
+            Check("a daily alarm does not go off the evening it is set", rang.Count == 0);
+        }
+
+        using (var morning = OpenDaily(LocalAt(2026, 9, 6, 7, 0)))
+        {
+            morning.Tick(LocalAt(2026, 9, 6, 7, 0));
+            Check("it goes off at seven", rang.Count == 1, $"{rang.Count}");
+
+            // The guard. Ninety ticks through the morning, one ring.
+            for (var minute = 1; minute <= 90; minute++)
+                morning.Tick(LocalAt(2026, 9, 6, 7, 0).AddMinutes(minute));
+
+            Check("and once only, however many times the scheduler comes round",
+                rang.Count == 1, $"{rang.Count} rings by half past eight");
+
+            Check("the occurrence it handled is what was written down",
+                morning.Data.Alarms[0].FiredAt == LocalAt(2026, 9, 6, 7, 0),
+                $"{morning.Data.Alarms[0].FiredAt}");
+        }
+
+        // The next day, from a fresh service reading the same file — which is
+        // the case that matters, since nothing is held in memory between them.
+        using (var tomorrow = OpenDaily(LocalAt(2026, 9, 7, 7, 0)))
+        {
+            tomorrow.Start();
+            Check("it goes off again the next morning", rang.Count == 2, $"{rang.Count}");
+            Check("and the schedule on disk was never rewritten to say so",
+                tomorrow.Data.Alarms[0].Schedule.At is null
+                && tomorrow.Data.Alarms[0].Schedule.TimeOfDay == new TimeSpan(7, 0, 0),
+                $"{tomorrow.Data.Alarms[0].Schedule.At}");
+        }
     }
 
     // The silent case, on its own file: hours overdue with nothing running.

@@ -5255,9 +5255,16 @@ if (entry is not null)
         alarmVm.Paths.DataDirectory);
 
     Check("no alarm is ringing on a quiet launch", !alarmVm.HasAlarmBanner);
-    var banner = alarmWindow.GetVisualDescendants().OfType<Border>()
-        .FirstOrDefault(b => b.Name == "AlarmBanner");
-    Check("the banner exists but is out of the way", banner is not null && !banner.IsVisible);
+    // The banner is a list of banners now — one per ringing alarm — so "not
+    // showing" is an empty list rather than a hidden Border.
+    var banner = alarmWindow.GetVisualDescendants().OfType<ItemsControl>()
+        .FirstOrDefault(c => c.Name == "AlarmBanner");
+    // Counted by the per-banner Dismiss button, one to an alarm. Not by the
+    // Borders inside: an ItemsControl's own default template contains one, so
+    // an empty list still has a visible Border in it.
+    Check("the banner exists but is out of the way",
+        banner is not null && banner.GetVisualDescendants().OfType<Button>()
+            .Count(b => b.Name == "DismissAlarm" && b.IsEffectivelyVisible) == 0);
 
     Capture(alarmWindow, "alarms-empty");
 
@@ -5532,6 +5539,188 @@ if (entry is not null)
 
     var openAlarm = (AlarmViewModel)alarmVm.Current!;
 
+    // ---- How often it goes off ----
+    {
+        var dataDir = alarmVm.Paths.DataDirectory;
+        static Alarm Stored(string dir) => new AlarmStore(dir).Current.Alarms[0];
+
+        Check("an alarm starts out going off once",
+            openAlarm.RepeatKind.Key == AlarmSchedule.OnceKind);
+        Check("so it has a date, and no days or interval",
+            openAlarm.ShowsDate && !openAlarm.ShowsWeekdays && !openAlarm.ShowsInterval);
+
+        // ---- Every day ----
+        openAlarm.RepeatKind = AlarmViewModel.RepeatKinds.First(k => k.Key == AlarmSchedule.DailyKind);
+        Pump();
+
+        Check("a daily alarm drops the date, which no longer means anything",
+            !openAlarm.ShowsDate && openAlarm.ShowsTimeOfDay);
+        Check("and it reaches the file as a rule, not an instant",
+            Stored(dataDir).Schedule.Kind == AlarmSchedule.DailyKind
+            && Stored(dataDir).Schedule.TimeOfDay is not null);
+
+        // The heart of Option B: nothing about the rule is an instant that gets
+        // advanced, so the next occurrence is computed and the file is unmoved.
+        var ruleBefore = Stored(dataDir).Schedule.TimeOfDay;
+        Check("the row says what it repeats, not what date it is",
+            AlarmSummary.DayText(openAlarm.Alarm) == "Every day",
+            AlarmSummary.DayText(openAlarm.Alarm));
+
+        // A repeat is anchored when it is set, or its first tick reports an
+        // occurrence from before it existed as missed.
+        Check("and it is anchored to the moment it was set",
+            Stored(dataDir).Schedule.Anchor is not null);
+
+        // ---- Certain days ----
+        openAlarm.RepeatKind = AlarmViewModel.RepeatKinds.First(k => k.Key == AlarmSchedule.WeeklyKind);
+        Pump();
+
+        Check("choosing certain days asks which", openAlarm.ShowsWeekdays);
+        Check("and with none ticked it says the alarm cannot go off",
+            openAlarm.ScheduleWarning is not null, openAlarm.ScheduleWarning);
+        Check("which is the truth — the schedule is not usable",
+            !Stored(dataDir).Schedule.IsSupported);
+
+        // Found by running the real app. A weekly alarm with no days ticked is
+        // one this build understands perfectly well and the user has not
+        // finished setting up — but it shared a flag with "a kind from a later
+        // version", so the screen accused the user's own copy of Daybook of
+        // being too old to read a schedule it had just written itself.
+        Check("but it is not called unreadable, because it is not",
+            !openAlarm.IsUnsupported);
+
+        // The warning has to survive being reopened. It was set only when the
+        // schedule was edited, so it appeared while you were choosing days and
+        // was gone the next time you came back to finish the job.
+        {
+            var halfDone = new AlarmViewModel(openAlarm.Alarm, alarmVm.Alarms, alarmVm);
+            Check("and reopening a half-finished alarm still says what is missing",
+                halfDone.ScheduleWarning is not null, halfDone.ScheduleWarning);
+            halfDone.Dispose();
+        }
+        Check("and the alarm's own line names what is missing, not the build",
+            AlarmSummary.StateText(openAlarm.Alarm) == "No days chosen — it will not go off",
+            AlarmSummary.StateText(openAlarm.Alarm));
+
+        // The strip that does appear for a genuinely unknown kind has to name
+        // the right kind. It named a stale one, because nothing told it to
+        // refresh when the kind changed.
+        // Nudged through a delivery change rather than a schedule one: editing
+        // the schedule rewrites the kind from the picker, which would undo the
+        // very thing being tested.
+        openAlarm.Alarm.Schedule.Kind = "monthly";
+        openAlarm.Notify = !openAlarm.Notify;
+        Pump();
+
+        Check("a kind from the future is still called out",
+            openAlarm.IsUnsupported);
+        Check("and the strip names the kind it is now, not the one it was",
+            openAlarm.UnsupportedText.Contains("monthly"), openAlarm.UnsupportedText);
+
+        openAlarm.Notify = !openAlarm.Notify;
+        openAlarm.RepeatKind = AlarmViewModel.RepeatKinds.First(k => k.Key == AlarmSchedule.WeeklyKind);
+        Pump();
+
+        // Monday first, whatever DayOfWeek thinks.
+        Check("the days start on Monday", openAlarm.Weekdays[0].Day == 1
+            && openAlarm.Weekdays[6].Day == 0, $"{openAlarm.Weekdays[0].Day}");
+
+        foreach (var day in openAlarm.Weekdays.Where(d => d.Day is 1 or 3 or 5))
+            day.IsChosen = true;
+        Pump();
+
+        Check("ticking days makes it a real schedule again",
+            openAlarm.ScheduleWarning is null && Stored(dataDir).Schedule.IsSupported);
+        Check("and the days reach the file",
+            Stored(dataDir).Schedule.Days!.OrderBy(d => d).SequenceEqual(new[] { 1, 3, 5 }),
+            string.Join(",", Stored(dataDir).Schedule.Days!));
+        Check("the row names them rather than a date",
+            AlarmSummary.DayText(openAlarm.Alarm).Contains(',')
+            || AlarmSummary.DayText(openAlarm.Alarm) == "Weekdays",
+            AlarmSummary.DayText(openAlarm.Alarm));
+
+        // The set that has its own word.
+        foreach (var day in openAlarm.Weekdays.Where(d => d.Day is 2 or 4))
+            day.IsChosen = true;
+        Pump();
+        Check("a full working week is called what people call it",
+            AlarmSummary.DayText(openAlarm.Alarm) == "Weekdays",
+            AlarmSummary.DayText(openAlarm.Alarm));
+
+        Capture(alarmWindow, "alarm-recurrence-weekly");
+
+        // The toggles must show what is stored, or the screen and the file
+        // disagree about which days the alarm goes off on.
+        //
+        // Searched inside the day list rather than across the window: the mode
+        // rail and the alarm's own on/off switch are ToggleButtons as well, and
+        // a window-wide search finds eleven of them.
+        var dayList = alarmWindow.GetVisualDescendants().OfType<ItemsControl>()
+            .First(c => c.Name == "Weekdays");
+
+        var toggles = dayList.GetVisualDescendants().OfType<ToggleButton>()
+            .Where(t => t.IsEffectivelyVisible).ToList();
+
+        Check("all seven days are on screen", toggles.Count == 7, $"{toggles.Count}");
+        Check("and exactly the five that are stored are lit",
+            toggles.Count(t => t.IsChecked == true) == 5,
+            $"{toggles.Count(t => t.IsChecked == true)}");
+
+        // ---- At intervals ----
+        openAlarm.RepeatKind = AlarmViewModel.RepeatKinds.First(k => k.Key == AlarmSchedule.IntervalKind);
+        openAlarm.EveryMinutes = 180;
+        Pump();
+
+        Check("an interval hides the time of day, which it has no use for",
+            !openAlarm.ShowsTimeOfDay && openAlarm.ShowsInterval);
+
+        // Reported from the real app: choosing this mode rang the alarm on the
+        // spot, and so did every change to the number. Driven through the shell
+        // rather than the scheduler, because what the user saw was the banner.
+        alarmVm.Alarms.Start();
+        Pump();
+        Check("choosing an interval does not set the alarm off",
+            !alarmVm.HasAlarmBanner, alarmVm.AlarmBannerText);
+
+        openAlarm.EveryMinutes = 45;
+        Pump();
+        alarmVm.Alarms.Start();
+        Pump();
+        Check("and neither does changing how many minutes",
+            !alarmVm.HasAlarmBanner, alarmVm.AlarmBannerText);
+        Check("and nothing is making a noise",
+            !SoundService.IsPlaying);
+
+        openAlarm.EveryMinutes = 180;
+        Pump();
+        Check("and stores the gap and something to count from",
+            Stored(dataDir).Schedule.EveryMinutes == 180
+            && Stored(dataDir).Schedule.Anchor is not null);
+        Check("reading back in hours where it divides evenly",
+            AlarmSummary.DayText(openAlarm.Alarm) == "Every 3 hours",
+            AlarmSummary.DayText(openAlarm.Alarm));
+
+        // The same emptied-box trap as every other numeric field in this mode.
+        openAlarm.EveryMinutes = null;
+        Pump();
+        Check("emptying the interval box writes nothing",
+            Stored(dataDir).Schedule.EveryMinutes == 180);
+        Check("and leaves the box empty to type into", openAlarm.EveryMinutes is null);
+        openAlarm.CommitIntervalBox();
+        Check("until the field is left, when it settles back",
+            openAlarm.EveryMinutes == 180, $"{openAlarm.EveryMinutes}");
+
+        Capture(alarmWindow, "alarm-recurrence");
+
+        // Back to a one-off for the tests below, which are about deletion.
+        openAlarm.RepeatKind = AlarmViewModel.RepeatKinds.First(k => k.Key == AlarmSchedule.OnceKind);
+        openAlarm.Date = DateTimeOffset.Now.Date.AddDays(1);
+        Pump();
+        Check("and it can be put back to a single time",
+            Stored(dataDir).Schedule.Kind == AlarmSchedule.OnceKind
+            && Stored(dataDir).Schedule.At is not null);
+    }
+
     // ---- How long it rings for, set on the open alarm ----
     {
         Check("an alarm starts out playing its sound once",
@@ -5671,6 +5860,22 @@ if (entry is not null)
     Check("and the heading names it",
         Named("AlarmTitle")?.Text == "Evening", Named("AlarmTitle")?.Text);
 
+    // Opening an alarm must show the time it is set for. Obvious, untested
+    // until now, and exactly what broke: the screen came up holding the
+    // new-alarm default instead of the alarm's own time.
+    var reopened = (AlarmViewModel)alarmVm.Current!;
+    Check("reopening an alarm shows the time it was set for",
+        reopened.Time == new TimeSpan(21, 0, 0), $"{reopened.Time}");
+    Check("and the picker on screen agrees with it",
+        alarmWindow.GetVisualDescendants().OfType<TimePicker>()
+            .First().SelectedTime == new TimeSpan(21, 0, 0),
+        $"{alarmWindow.GetVisualDescendants().OfType<TimePicker>().First().SelectedTime}");
+    Check("and merely opening it did not rewrite the file",
+        new AlarmStore(alarmVm.Paths.DataDirectory).Current.Alarms
+            .First(a => a.Label == "Evening").Schedule.At!.Value.ToLocalTime().TimeOfDay
+                == new TimeSpan(21, 0, 0),
+        $"{new AlarmStore(alarmVm.Paths.DataDirectory).Current.Alarms.First(a => a.Label == "Evening").Schedule.At}");
+
     Capture(alarmWindow, "alarm-open-second");
 
     // The mouse's back button steps out of an open alarm the way it steps out
@@ -5699,6 +5904,263 @@ if (entry is not null)
     PumpUntil(() => alarmVm.Mode == AppMode.Alarms, "back to alarms");
     Check("returning to alarms keeps the same screen",
         ReferenceEquals(alarmVm.Current, alarmsScreen), alarmVm.Current?.GetType().Name);
+
+    // ---- Reopening a repeating alarm ----
+    //
+    // The one-off case is covered above. A repeat keeps its time somewhere else
+    // entirely — in the rule rather than inside an instant — so opening one is a
+    // different path through the same constructor.
+    {
+        var eveningCard = alarmsScreen.Alarms.First(c => c.Label == "Evening");
+        var eveningRow2 = RowFor(eveningCard);
+        eveningRow2!.Command!.Execute(eveningRow2.CommandParameter);
+        Pump();
+
+        var toDaily = (AlarmViewModel)alarmVm.Current!;
+        toDaily.RepeatKind = AlarmViewModel.RepeatKinds.First(k => k.Key == AlarmSchedule.DailyKind);
+        Pump();
+
+        Check("turning an alarm into a daily one keeps the time it had",
+            toDaily.Time == new TimeSpan(21, 0, 0), $"{toDaily.Time}");
+        Check("and that time is what reaches the rule",
+            new AlarmStore(alarmVm.Paths.DataDirectory).Current.Alarms
+                .First(a => a.Label == "Evening").Schedule.TimeOfDay == new TimeSpan(21, 0, 0),
+            $"{new AlarmStore(alarmVm.Paths.DataDirectory).Current.Alarms.First(a => a.Label == "Evening").Schedule.TimeOfDay}");
+
+        toDaily.CloseCommand.Execute(null);
+        Pump();
+
+        var backAgain = RowFor(alarmsScreen.Alarms.First(c => c.Label == "Evening"));
+        backAgain!.Command!.Execute(backAgain.CommandParameter);
+        Pump();
+
+        var reopenedDaily = (AlarmViewModel)alarmVm.Current!;
+        Check("and reopening the daily alarm still shows nine in the evening",
+            reopenedDaily.Time == new TimeSpan(21, 0, 0), $"{reopenedDaily.Time}");
+        Check("with the kind it was left as",
+            reopenedDaily.RepeatKind.Key == AlarmSchedule.DailyKind, reopenedDaily.RepeatKind.Key);
+
+        // Back to a single time — the round trip that caused the bug. Going
+        // daily and back used to leave "time": "07:00" beside the instant, and
+        // the next open read that leftover in preference to the real time.
+        reopenedDaily.RepeatKind = AlarmViewModel.RepeatKinds.First(k => k.Key == AlarmSchedule.OnceKind);
+        reopenedDaily.Date = DateTimeOffset.Now.Date.AddDays(1);
+        Pump();
+
+        var afterRound = new AlarmStore(alarmVm.Paths.DataDirectory).Current.Alarms
+            .First(a => a.Label == "Evening").Schedule;
+
+        Check("going back to a single time leaves none of the rule behind",
+            afterRound.TimeOfDay is null && afterRound.Days is null
+            && afterRound.EveryMinutes is null && afterRound.Anchor is null,
+            $"time={afterRound.TimeOfDay} days={afterRound.Days?.Count} "
+            + $"every={afterRound.EveryMinutes} anchor={afterRound.Anchor}");
+
+        reopenedDaily.CloseCommand.Execute(null);
+        Pump();
+
+        // And the symptom itself: open it again and read the clock.
+        var afterRow = RowFor(alarmsScreen.Alarms.First(c => c.Label == "Evening"));
+        afterRow!.Command!.Execute(afterRow.CommandParameter);
+        Pump();
+
+        var finalOpen = (AlarmViewModel)alarmVm.Current!;
+        Check("and reopening it shows nine in the evening, not the old rule's hour",
+            finalOpen.Time == new TimeSpan(21, 0, 0), $"{finalOpen.Time}");
+
+        finalOpen.CloseCommand.Execute(null);
+        Pump();
+    }
+
+    // ---- Opening an alarm that already carries a previous kind's fields ----
+    //
+    // The writer no longer leaves these behind, which is precisely why this has
+    // to be planted by hand: every alarm the harness creates is now clean, so a
+    // test built from one would pass whatever the screen did with the leftovers.
+    // Files written before the fix still have them, and this is the case that
+    // was actually reported — an alarm set for 8:14 in the evening opening on
+    // seven in the morning.
+    {
+        var residue = alarmVm.Alarms.Data.Alarms[0];
+        var realTime = new TimeSpan(20, 14, 0);
+        // Reassigned below once the alarm is edited, so the final assertions
+        // check the time it ended up with rather than the one it started on.
+        var when = DateTime.Now.Date.AddDays(1) + realTime;
+
+        residue.Schedule.Kind = AlarmSchedule.OnceKind;
+        residue.Schedule.At = new DateTimeOffset(when, TimeZoneInfo.Local.GetUtcOffset(when));
+
+        // What a spell as a daily alarm used to leave lying about.
+        residue.Schedule.TimeOfDay = new TimeSpan(7, 0, 0);
+        residue.Schedule.Days = new List<int>();
+        residue.Schedule.EveryMinutes = 180;
+        residue.Schedule.Anchor = DateTimeOffset.Now.AddDays(-1);
+
+        alarmVm.Alarms.Save();
+        alarmsScreen.Refresh();
+        Pump();
+
+        var residueRow = RowFor(alarmsScreen.Alarms.First(c => ReferenceEquals(c.Alarm, residue)));
+        residueRow!.Command!.Execute(residueRow.CommandParameter);
+        Pump();
+
+        var opened = (AlarmViewModel)alarmVm.Current!;
+
+        Check("an alarm holding a leftover time opens on the time it is set for",
+            opened.Time == realTime, $"{opened.Time}");
+        Check("and the picker on screen shows that, not the leftover",
+            alarmWindow.GetVisualDescendants().OfType<TimePicker>()
+                .First(t => t.IsEffectivelyVisible).SelectedTime == realTime,
+            $"{alarmWindow.GetVisualDescendants().OfType<TimePicker>().First(t => t.IsEffectivelyVisible).SelectedTime}");
+        Check("it is still shown as a one-off",
+            opened.RepeatKind.Key == AlarmSchedule.OnceKind, opened.RepeatKind.Key);
+
+        // And editing the schedule cleans the file up on the way past. It has to
+        // be a real change: assigning the same value raises nothing, so nothing
+        // is rewritten — which is also true of the leftovers, and the reason
+        // they survive until somebody touches the schedule. Harmless now that
+        // nothing reads them, but worth knowing they linger.
+        opened.Time = new TimeSpan(20, 30, 0);
+        Pump();
+        realTime = new TimeSpan(20, 30, 0);
+
+        var cleaned = new AlarmStore(alarmVm.Paths.DataDirectory).Current.Alarms
+            .First(a => a.Id == residue.Id).Schedule;
+
+        Check("and editing it clears the leftovers rather than preserving them",
+            cleaned.TimeOfDay is null && cleaned.Days is null
+            && cleaned.EveryMinutes is null && cleaned.Anchor is null,
+            $"time={cleaned.TimeOfDay} days={cleaned.Days?.Count} "
+            + $"every={cleaned.EveryMinutes} anchor={cleaned.Anchor}");
+        Check("while the time it is actually set for is untouched",
+            cleaned.At!.Value.ToLocalTime().TimeOfDay == realTime,
+            $"{cleaned.At}");
+
+        opened.CloseCommand.Execute(null);
+        Pump();
+    }
+
+    // ---- A live alarm must not clear the record of the missed ones ----
+    //
+    // Reported: an alarm going off with the banner turned on wiped the missed
+    // summary off the Alarms screen. They answer different questions — "this is
+    // happening now" and "these did not happen while you were away" — and one
+    // arriving is no reason to throw the other away.
+    {
+        var all = alarmVm.Alarms.Data.Alarms;
+
+        // One alarm long missed and not yet dismissed.
+        var forgotten = all[0];
+        forgotten.Schedule.Kind = AlarmSchedule.OnceKind;
+        forgotten.Schedule.At = DateTimeOffset.Now.AddHours(-5);
+        forgotten.Outcome = AlarmOutcome.Missed;
+        forgotten.FiredAt = DateTimeOffset.Now.AddHours(-5);
+        forgotten.Acknowledged = false;
+
+        // The missed report is its own field, not a reading of the outcome —
+        // which is the whole reason a later ring no longer erases it.
+        forgotten.MissedAt = DateTimeOffset.Now.AddHours(-5);
+
+        // Another one about to go off, with the banner asked for.
+        var ringingNow = all[1];
+        ringingNow.Schedule.Kind = AlarmSchedule.OnceKind;
+        ringingNow.Schedule.At = DateTimeOffset.Now.AddSeconds(-1);
+        ringingNow.Schedule.TimeOfDay = null;
+        ringingNow.Delivery.Banner = true;
+        ringingNow.Delivery.PlaySound = false;
+        ringingNow.Delivery.Notify = false;
+        ringingNow.Rearm();
+
+        alarmVm.Alarms.Save();
+        alarmsScreen.Refresh();
+        Pump();
+
+        Check("the missed summary is showing to begin with", alarmsScreen.HasMissed);
+        var missedBefore = alarmsScreen.Missed.Count;
+
+        alarmVm.Alarms.Start();
+        Pump();
+
+        Check("the live alarm raises its banner", alarmVm.HasAlarmBanner, alarmVm.AlarmBannerText);
+
+        Check("and the missed summary is still there underneath it",
+            alarmsScreen.HasMissed, alarmsScreen.MissedText);
+        Check("still naming the same alarms",
+            alarmsScreen.Missed.Count == missedBefore,
+            $"{missedBefore} then {alarmsScreen.Missed.Count}");
+
+        var stillThere = alarmWindow.GetVisualDescendants().OfType<Border>()
+            .FirstOrDefault(b => b.Name == "AlarmsMissed");
+        Check("and it is still on screen, not merely still in the view model",
+            stillThere is not null && stillThere.IsEffectivelyVisible);
+
+        // Dismissing the banner silences what is ringing. It must not quietly
+        // take the missed record with it: those were never acknowledged.
+        alarmVm.DismissAlarmCommand.Execute(null);
+        Pump();
+
+        Check("dismissing the ringing alarm clears the banner", !alarmVm.HasAlarmBanner);
+        Check("and still leaves the missed summary alone",
+            alarmsScreen.HasMissed && alarmsScreen.Missed.Count == missedBefore,
+            $"{alarmsScreen.Missed.Count}");
+    }
+
+    // ---- Home from four days away ----
+    //
+    // The scenario the counting exists for, rendered rather than asserted on: a
+    // list of daily alarms nobody was there to hear, each saying how many it
+    // went through rather than just "Missed".
+    {
+        foreach (var alarm in alarmVm.Alarms.Data.Alarms)
+        {
+            alarm.Schedule.Kind = AlarmSchedule.DailyKind;
+            alarm.Schedule.At = null;
+            alarm.Schedule.TimeOfDay = new TimeSpan(7, 0, 0);
+            alarm.Schedule.Anchor = DateTimeOffset.Now.AddDays(-30);
+
+            alarm.Outcome = AlarmOutcome.Missed;
+            alarm.FiredAt = DateTimeOffset.Now.Date.AddHours(7);
+            alarm.MissedAt = DateTimeOffset.Now.Date.AddHours(7);
+            alarm.MissedCount = 4;
+            alarm.Acknowledged = false;
+        }
+
+        alarmsScreen.Refresh();
+        Pump();
+
+        Check("a missed repeat says how many went by, not just that one did",
+            alarmsScreen.Alarms.All(a => a.SummaryText.Contains("Missed 4 alarms")),
+            string.Join(" | ", alarmsScreen.Alarms.Select(a => a.SummaryText)));
+
+        Check("while the strip above counts alarms rather than occurrences",
+            alarmsScreen.MissedText.Contains("of your alarms"), alarmsScreen.MissedText);
+
+        // The count alone is not enough. The list below this card holds every
+        // alarm there is, so "2 of your alarms" leaves you reading rows to work
+        // out which two — the summary has to name them.
+        Check("the summary names each missed alarm",
+            alarmsScreen.Missed.Count == 2, $"{alarmsScreen.Missed.Count}");
+        Check("by title, time due, and how many it went through",
+            alarmsScreen.Missed.All(m => m.Contains("7:00 AM") && m.EndsWith("missed 4")),
+            string.Join(" | ", alarmsScreen.Missed));
+        Check("and each names its own alarm",
+            alarmsScreen.Missed.Any(m => m.StartsWith("Morning"))
+            && alarmsScreen.Missed.Any(m => m.StartsWith("Evening")),
+            string.Join(" | ", alarmsScreen.Missed));
+
+        // On the control, not just the view model — the roll call has to have
+        // rendered, and a bound list that produced no items would be invisible
+        // while every assertion above still passed.
+        var rollCall = alarmWindow.GetVisualDescendants().OfType<ItemsControl>()
+            .First(c => c.Name == "MissedList");
+
+        var lines = rollCall.GetVisualDescendants().OfType<TextBlock>()
+            .Where(t => t.IsEffectivelyVisible).ToList();
+
+        Check("and they are actually on screen", lines.Count == 2, $"{lines.Count}");
+
+        Capture(alarmWindow, "alarms-missed-holiday");
+    }
 
     alarmWindow.Close();
 }
@@ -5746,9 +6208,17 @@ if (entry is not null)
     Check("and the banner names the alarm",
         ringVm.AlarmBannerText?.Contains("Take pills") == true, ringVm.AlarmBannerText);
 
-    var ringBanner = ringWindow.GetVisualDescendants().OfType<Border>()
-        .FirstOrDefault(b => b.Name == "AlarmBanner");
-    Check("the banner is in the visual tree", ringBanner is not null && ringBanner.IsVisible);
+    var ringBanner = ringWindow.GetVisualDescendants().OfType<ItemsControl>()
+        .FirstOrDefault(c => c.Name == "AlarmBanner");
+
+    // One Dismiss button per banner. Counting Borders would also catch the
+    // ItemsControl's own template chrome.
+    int BannersUp() => ringBanner is null
+        ? 0
+        : ringBanner.GetVisualDescendants().OfType<Button>()
+            .Count(b => b.Name == "DismissAlarm" && b.IsEffectivelyVisible);
+
+    Check("the banner is in the visual tree", ringBanner is not null && BannersUp() == 1);
 
     // The entire reason the banner is in the window's chrome rather than on the
     // alarms screen: you were in notes, and you still saw it.
@@ -5764,11 +6234,135 @@ if (entry is not null)
     Pump();
 
     Check("dismissing clears the banner", !ringVm.HasAlarmBanner);
-    Check("and the banner leaves the tree",
-        ringBanner is not null && !ringBanner.IsVisible);
+    Check("and the banner leaves the tree", BannersUp() == 0);
     Check("and the alarm is marked acknowledged", service.Data.Alarms[0].Acknowledged);
     Check("which reached the disk",
         new AlarmStore(ringVm.Paths.DataDirectory).Current.Alarms[0].Acknowledged);
+
+    // ---- Several at once: a banner each, a Dismiss each ----
+    //
+    // Reported: three alarms going off collapsed into one banner saying "3
+    // alarms", with no names and a single Dismiss that cleared all of them — so
+    // the one question you have at that moment could not be answered, and the
+    // only button available destroyed the evidence.
+    {
+        var when = service.Data.Alarms[0].Schedule.At!.Value;
+
+        service.Data.Alarms.Clear();
+
+        foreach (var name in new[] { "Bins out", "Take pills", "Stand up" })
+        {
+            service.Data.Alarms.Add(new Alarm
+            {
+                Label = name,
+                Schedule = new AlarmSchedule { At = when },
+                Delivery = new AlarmDelivery
+                {
+                    Banner = true,
+                    PlaySound = false,
+                    Notify = false,
+                },
+            });
+        }
+
+        service.Save();
+        service.Tick(when);
+        Pump();
+
+        Check("three alarms going off put up three banners", BannersUp() == 3, $"{BannersUp()}");
+
+        var texts = ringBanner!.GetVisualDescendants().OfType<TextBlock>()
+            .Where(t => t.Name == "AlarmBannerText" && t.IsEffectivelyVisible)
+            .Select(t => t.Text ?? "").ToList();
+
+        // StartsWith, because each banner also carries the time it means.
+        Check("and every one of them says which alarm it is",
+            new[] { "Bins out", "Take pills", "Stand up" }
+                .All(name => texts.Any(t => t.StartsWith(name, StringComparison.Ordinal))),
+            string.Join(" | ", texts));
+
+        Capture(ringWindow, "alarms-banner-several");
+
+        // Dismissing one leaves the others up. This is the whole point: the old
+        // banner's single button took all three away at once.
+        ringVm.Ringing.First(r => r.Alarm.Label == "Take pills").DismissCommand.Execute(null);
+        Pump();
+
+        Check("dismissing one takes only that one away", BannersUp() == 2, $"{BannersUp()}");
+
+        var left = ringBanner.GetVisualDescendants().OfType<TextBlock>()
+            .Where(t => t.Name == "AlarmBannerText" && t.IsEffectivelyVisible)
+            .Select(t => t.Text ?? "").ToList();
+
+        Check("and it is the one that was dismissed that has gone",
+            left.All(t => !t.StartsWith("Take pills", StringComparison.Ordinal))
+            && left.Any(t => t.StartsWith("Bins out", StringComparison.Ordinal))
+            && left.Any(t => t.StartsWith("Stand up", StringComparison.Ordinal)),
+            string.Join(" | ", left));
+
+        Check("the dismissed alarm is acknowledged",
+            service.Data.Alarms.First(a => a.Label == "Take pills").Acknowledged);
+        Check("while the others are still asking for attention",
+            service.Data.Alarms.Where(a => a.Label != "Take pills").All(a => !a.Acknowledged));
+
+        // ---- The same alarm going off again keeps one banner ----
+        //
+        // Found by running the real app, not here: an interval alarm set to
+        // every minute and left undismissed grew a fresh identical banner every
+        // minute. The test above could never have caught it — it fires three
+        // different alarms once each, and this needs one alarm several times.
+        {
+            ringVm.DismissAlarmCommand.Execute(null);
+            Pump();
+
+            var nag = service.Data.Alarms.First(a => a.Label == "Stand up");
+            var overAndOver = when;
+
+            for (var i = 0; i < 4; i++)
+            {
+                nag.Rearm();
+                nag.Schedule.At = overAndOver.AddMinutes(i);
+                service.Tick(overAndOver.AddMinutes(i));
+                Pump();
+            }
+
+            Check("an alarm going off four times keeps one banner, not four",
+                BannersUp() == 1, $"{BannersUp()}");
+
+            var nagText = ringBanner!.GetVisualDescendants().OfType<TextBlock>()
+                .First(t => t.Name == "AlarmBannerText" && t.IsEffectivelyVisible).Text ?? "";
+
+            Check("and the banner counts the times rather than repeating itself",
+                nagText.Contains("Stand up") && nagText.Contains("4 times"), nagText);
+
+            Check("with one Dismiss that clears it",
+                ringVm.Ringing.Count == 1, $"{ringVm.Ringing.Count}");
+
+            ringVm.Ringing[0].DismissCommand.Execute(null);
+            Pump();
+            Check("and dismissing it once is enough", BannersUp() == 0);
+
+            // Put the three back for the tray check below.
+            foreach (var a in service.Data.Alarms)
+            {
+                a.Rearm();
+                a.Schedule.At = when;
+            }
+
+            service.Tick(when);
+            Pump();
+            Check("three alarms are ringing again", BannersUp() == 3, $"{BannersUp()}");
+        }
+
+        // The tray's entry still clears the lot — it exists for an alarm going
+        // off with the window hidden, where there are no banners to press.
+        ringVm.DismissAlarmCommand.Execute(null);
+        Pump();
+
+        Check("and dismissing from the tray still clears them all", BannersUp() == 0);
+        Check("marking every one acknowledged",
+            service.Data.Alarms.All(a => a.Acknowledged));
+    }
 
     // A second tick must not ring it all over again.
     service.Tick(now.AddMinutes(1));
@@ -5826,12 +6420,31 @@ if (entry is not null)
     var missedScreen = missedVm.Current as AlarmsViewModel;
     Check("the alarms screen knows something was missed",
         missedScreen is not null && missedScreen.HasMissed);
+    // "One of your alarms", not "One alarm": a row below may say "Missed 4
+    // alarms" about its own occurrences, and the two would be the same word for
+    // two different things on one screen.
     Check("and says so in the singular",
-        missedScreen?.MissedText.StartsWith("One alarm") == true, missedScreen?.MissedText);
+        missedScreen?.MissedText.StartsWith("One of your alarms") == true,
+        missedScreen?.MissedText);
 
     var missedCard = missedWindow.GetVisualDescendants().OfType<Border>()
         .FirstOrDefault(b => b.Name == "AlarmsMissed");
     Check("the missed strip renders", missedCard is not null && missedCard.IsVisible);
+
+    // The commonest case there is: one alarm, one morning. The roll call still
+    // names it — a count with nothing under it is exactly what sent somebody
+    // looking through the list to find out which alarm it meant.
+    Check("even a single missed alarm is named rather than only counted",
+        missedScreen?.Missed.Count == 1, $"{missedScreen?.Missed.Count}");
+    // Built from the stored alarm rather than from a literal, so the assertion
+    // is about the shape of the line and not about this fixture's wording.
+    var lone = missedVm.Alarms.Data.Alarms[0];
+    Check("with its title, the time it was due, and a count of one",
+        missedScreen?.Missed[0]
+            == $"{lone.Label} — {lone.FiredAt?.ToLocalTime():h:mm tt} — missed 1",
+        missedScreen?.Missed[0]);
+
+    Capture(missedWindow, "alarms-missed-one");
 
     Check("the row reports the time it was due, not when it was found",
         missedScreen?.Alarms[0].SummaryText.Contains("was due at") == true,
@@ -5844,8 +6457,14 @@ if (entry is not null)
 
     Check("dismissing clears the missed strip", !missedScreen.HasMissed);
     Check("without deleting the alarm", missedScreen.Alarms.Count == 1);
+    // Dismissing the summary clears the missed report, not the acknowledgement
+    // of a ringing alarm — the two are separate so that silencing this
+    // morning's alarm cannot wipe the record of the mornings nobody heard.
     Check("and it stays dismissed on disk",
-        new AlarmStore(missedPaths.DataDirectory).Current.Alarms[0].Acknowledged);
+        !new AlarmStore(missedPaths.DataDirectory).Current.Alarms[0].HasMissedReport);
+    Check("while what actually happened to the alarm is left on the record",
+        new AlarmStore(missedPaths.DataDirectory).Current.Alarms[0].Outcome == AlarmOutcome.Missed,
+        new AlarmStore(missedPaths.DataDirectory).Current.Alarms[0].Outcome);
 
     // ---- A late alarm rings, and says which moment it means ----
     {

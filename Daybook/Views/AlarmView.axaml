@@ -118,14 +118,60 @@
 
                 <StackPanel Orientation="Horizontal" Spacing="12">
                     <StackPanel Spacing="6">
-                        <TextBlock Classes="muted" Text="Time" />
+                        <!-- Hidden for an interval, which has no time of day —
+                             "every three hours" starts when you set it, and a
+                             time picker beside it would invite you to set one
+                             that nothing reads. -->
+                        <TextBlock Classes="muted" Text="Time" IsVisible="{Binding ShowsTimeOfDay}" />
                         <TimePicker SelectedTime="{Binding Time}"
+                                    IsVisible="{Binding ShowsTimeOfDay}"
                                     ClockIdentifier="12HourClock" />
                     </StackPanel>
-                    <StackPanel Spacing="6">
+                    <StackPanel Spacing="6" IsVisible="{Binding ShowsDate}">
                         <TextBlock Classes="muted" Text="Date" />
                         <DatePicker SelectedDate="{Binding Date}" />
                     </StackPanel>
+                </StackPanel>
+
+                <StackPanel Spacing="6">
+                    <TextBlock Classes="muted" Text="How often" />
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <ComboBox ItemsSource="{Binding RepeatKinds}"
+                                  SelectedItem="{Binding RepeatKind}"
+                                  Name="RepeatKind" MinWidth="180" />
+
+                        <NumericUpDown Value="{Binding EveryMinutes, Mode=TwoWay}"
+                                       Name="EveryMinutes"
+                                       Minimum="1" Maximum="10080" Increment="15"
+                                       FormatString="0" Width="150"
+                                       IsVisible="{Binding ShowsInterval}"
+                                       LostFocus="OnRepeatBoxLostFocus" />
+                        <TextBlock Text="minutes apart" VerticalAlignment="Center"
+                                   IsVisible="{Binding ShowsInterval}" />
+                    </StackPanel>
+
+                    <!-- The days are toggles rather than a list to pick from:
+                         choosing Monday and Thursday is two clicks here and a
+                         modal somewhere else. -->
+                    <ItemsControl ItemsSource="{Binding Weekdays}" Name="Weekdays"
+                                  IsVisible="{Binding ShowsWeekdays}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Orientation="Horizontal" Spacing="6" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <ToggleButton Content="{Binding Name}"
+                                              IsChecked="{Binding IsChosen, Mode=TwoWay}"
+                                              MinWidth="52" />
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                    <TextBlock Text="{Binding ScheduleWarning}" Name="ScheduleWarning"
+                               Foreground="{DynamicResource AppDanger}" TextWrapping="Wrap"
+                               IsVisible="{Binding ScheduleWarning, Converter={x:Static ObjectConverters.IsNotNull}}" />
                 </StackPanel>
 
                 <StackPanel Spacing="6">

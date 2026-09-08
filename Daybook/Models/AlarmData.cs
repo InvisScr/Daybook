@@ -8,10 +8,28 @@ namespace Daybook.Models;
 /// <summary>
 /// When an alarm goes off.
 ///
-/// Only <c>once</c> is understood today: a single instant, resolved at the
-/// moment the alarm is created. Repeats — every weekday, every three hours —
-/// are the obvious next thing to want, so the shape is a discriminated one from
-/// the start rather than a bare timestamp that would have to be replaced.
+/// A discriminated shape rather than a bare timestamp, so that a repeat arrives
+/// as a new <see cref="Kind"/> rather than as a new format.
+///
+/// <para>
+/// The schedule is a <em>rule</em>, and it does not move. Nothing here is
+/// rewritten when an alarm goes off: a daily alarm still says "every day at
+/// 07:00" afterwards, and the moment it next fires is worked out from the rule
+/// by <see cref="Daybook.Services.AlarmOccurrence"/> whenever anybody asks.
+/// </para>
+///
+/// <para>
+/// The alternative — storing the next instant and advancing it after each ring
+/// — was considered and rejected twice over. It would have made the stored
+/// schedule derived state that can disagree with the rule it came from, and it
+/// would have put the correctness of every future ring in the advance step:
+/// adding twenty-four hours to a daily alarm drifts it by an hour across a
+/// daylight-saving boundary, whereas "the next 07:00 in local time" cannot. For
+/// something whose whole job is to go off at seven in the morning, that is not a
+/// detail. It also meant giving up the check that stops a spent alarm being
+/// found again on every tick, which is the difference between a wrong time and
+/// an alarm that will not stop.
+/// </para>
 ///
 /// A build that meets a kind it does not know refuses to fire it and says so,
 /// which is the only safe reading of "this alarm means something I cannot work
@@ -20,10 +38,20 @@ namespace Daybook.Models;
 /// </summary>
 public sealed class AlarmSchedule
 {
-    /// <summary>The kind of schedule. Today: <c>once</c>.</summary>
+    /// <summary>The kind of schedule: one of the four constants below.</summary>
     [JsonPropertyName("kind")] public string Kind { get; set; } = OnceKind;
 
+    /// <summary>A single instant, in <see cref="At"/>.</summary>
     public const string OnceKind = "once";
+
+    /// <summary>Every day at <see cref="TimeOfDay"/>.</summary>
+    public const string DailyKind = "daily";
+
+    /// <summary>At <see cref="TimeOfDay"/> on each of <see cref="Days"/>.</summary>
+    public const string WeeklyKind = "weekly";
+
+    /// <summary>Every <see cref="EveryMinutes"/> minutes from <see cref="Anchor"/>.</summary>
+    public const string IntervalKind = "interval";
 
     /// <summary>
     /// For <c>once</c>: the instant it fires. An offset rather than a bare
@@ -34,19 +62,97 @@ public sealed class AlarmSchedule
     [JsonPropertyName("at")] public DateTimeOffset? At { get; set; }
 
     /// <summary>
+    /// For <c>daily</c> and <c>weekly</c>: the time of day, as wall clock.
+    ///
+    /// Deliberately not an offset. "Every day at 07:00" means seven in the
+    /// morning wherever and whenever you are, including the morning the clocks
+    /// change; an offset baked in when the alarm was created would mean 06:00 or
+    /// 08:00 for half the year.
+    /// </summary>
+    [JsonPropertyName("time")] public TimeSpan? TimeOfDay { get; set; }
+
+    /// <summary>
+    /// For <c>weekly</c>: which days, numbered as <see cref="DayOfWeek"/> —
+    /// Sunday 0 through Saturday 6. An empty or absent list never fires, rather
+    /// than being read as "every day": an alarm with no days chosen is an
+    /// unfinished one, and guessing would make it go off seven times as often as
+    /// anybody asked for.
+    /// </summary>
+    [JsonPropertyName("days")] public List<int>? Days { get; set; }
+
+    /// <summary>For <c>interval</c>: the gap, in minutes.</summary>
+    [JsonPropertyName("everyMinutes")] public int? EveryMinutes { get; set; }
+
+    /// <summary>
+    /// When the rule starts. Required by <c>interval</c>, which has to count
+    /// from somewhere — "every three hours" is not a schedule until you say from
+    /// when — and a lower bound for the other two.
+    ///
+    /// <para>
+    /// It is the starting line, <strong>not the first bell</strong>. An interval
+    /// alarm's occurrences begin one whole gap after it, because an alarm set to
+    /// go off every three hours goes off in three hours and not at the moment
+    /// somebody chose the setting.
+    /// </para>
+    ///
+    /// <para>
+    /// That lower bound is not decoration. A daily 07:00 alarm created at 06:59
+    /// has an occurrence "yesterday at 07:00" as far as the arithmetic is
+    /// concerned, and without a floor the very first tick would announce it as
+    /// missed: a brand-new alarm reporting that it failed to go off on a day it
+    /// did not exist. The anchor is what makes a repeat start when it was set
+    /// rather than at the beginning of time.
+    /// </para>
+    ///
+    /// A true instant, so it keeps its offset — unlike <see cref="TimeOfDay"/>,
+    /// which is a wall clock.
+    /// </summary>
+    [JsonPropertyName("anchor")] public DateTimeOffset? Anchor { get; set; }
+
+    /// <summary>
     /// Fields this build does not recognise, carried through a save untouched.
     ///
-    /// Without this, opening a file that a later version wrote — a weekly alarm,
-    /// say — and then changing anything at all would silently strip the days it
-    /// repeats on and leave a schedule that no version can make sense of. The
+    /// Without this, opening a file that a later version wrote — a monthly alarm,
+    /// say — and then changing anything at all would silently strip the part it
+    /// could not read and leave a schedule that no version can make sense of. The
     /// alarm would still be there in the list, and simply never go off again.
     /// </summary>
     [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
 
+    /// <summary>
+    /// True when this build understands the <em>kind</em>, whether or not the
+    /// schedule is finished being filled in.
+    ///
+    /// Deliberately separate from <see cref="IsSupported"/>, which is stricter
+    /// and answers a different question. "I have never heard of a monthly alarm"
+    /// and "this weekly alarm has no days ticked yet" both stop it going off,
+    /// but only the first is a reason to tell somebody their copy of Daybook is
+    /// too old — and saying so about a half-finished alarm they are in the
+    /// middle of setting up is simply false.
+    /// </summary>
+    [JsonIgnore]
+    public bool IsKnownKind => Kind is OnceKind or DailyKind or WeeklyKind or IntervalKind;
+
     /// <summary>True when this build knows how to decide whether the alarm is due.</summary>
     [JsonIgnore]
-    public bool IsSupported =>
-        string.Equals(Kind, OnceKind, StringComparison.Ordinal) && At is not null;
+    public bool IsSupported => Kind switch
+    {
+        OnceKind => At is not null,
+        DailyKind => TimeOfDay is not null,
+        WeeklyKind => TimeOfDay is not null && Days is { Count: > 0 },
+        IntervalKind => EveryMinutes > 0 && Anchor is not null,
+        _ => false,
+    };
+
+    /// <summary>
+    /// True for a schedule that goes off more than once.
+    ///
+    /// What decides whether an alarm can ever be <em>spent</em>. A one-off is
+    /// finished by its outcome; a repeating one is only finished with the
+    /// occurrence it just handled, and its next one is always still to come.
+    /// </summary>
+    [JsonIgnore]
+    public bool Repeats => Kind is DailyKind or WeeklyKind or IntervalKind;
 }
 
 /// <summary>
@@ -196,11 +302,58 @@ public sealed class Alarm
     /// <summary>Dismissed from the banner or the missed list, and no longer asking for attention.</summary>
     [JsonPropertyName("ack")] public bool Acknowledged { get; set; }
 
+    /// <summary>
+    /// The last occurrence that went by unheard, and is still owed an
+    /// explanation. Null once it has been dismissed.
+    ///
+    /// Separate from <see cref="Outcome"/> on purpose. That field says what
+    /// happened <em>most recently</em>, and for a repeating alarm the thing that
+    /// happened most recently is very often a perfectly ordinary ring — which
+    /// used to overwrite "missed" and take the whole summary off the screen with
+    /// it. The three occurrences nobody heard did not un-happen because a fourth
+    /// one rang. Two different questions, two different fields.
+    /// </summary>
+    [JsonPropertyName("missedAt")] public DateTimeOffset? MissedAt { get; set; }
+
+    /// <summary>
+    /// How many occurrences went unheard in the absence this outcome came from.
+    ///
+    /// Only interesting for a repeat, and only then when it is more than one.
+    /// Coming back from four days away to a single line reading "Missed" is
+    /// true and useless — it was missed four times, and the difference between
+    /// once and four times is the whole reason anybody looks. The occurrences
+    /// themselves are not listed: four rows saying the same thing is not four
+    /// facts, and the alarm is one thing that wants one row.
+    /// </summary>
+    [JsonPropertyName("missedCount")] public int? MissedCount { get; set; }
+
     /// <inheritdoc cref="AlarmSchedule.Extra"/>
     [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
 
     /// <summary>True once its time has come and gone, however that turned out.</summary>
     [JsonIgnore] public bool IsSpent => Outcome is not null;
+
+    /// <summary>
+    /// True while this alarm has something unheard still to report.
+    ///
+    /// Deliberately not "the outcome is missed": a repeating alarm that was
+    /// missed three times overnight and then rang on time this morning has an
+    /// outcome of <see cref="AlarmOutcome.Rang"/> and three occurrences still
+    /// unaccounted for.
+    /// </summary>
+    [JsonIgnore] public bool HasMissedReport => MissedAt is not null;
+
+    /// <summary>
+    /// Clears the missed report, leaving the alarm itself alone. What the
+    /// "Dismiss all" on the missed summary does — and what silencing a *ringing*
+    /// alarm deliberately does not, since acknowledging a noise happening now
+    /// says nothing about the mornings nobody was there for.
+    /// </summary>
+    public void ClearMissedReport()
+    {
+        MissedAt = null;
+        MissedCount = null;
+    }
 
     /// <summary>
     /// Puts the alarm back to waiting. Called when its time is edited: an alarm
@@ -212,6 +365,12 @@ public sealed class Alarm
         Outcome = null;
         FiredAt = null;
         Acknowledged = false;
+
+        // The missed report goes too. Re-arming happens when the schedule is
+        // edited, and an alarm that has been given a new time is a new question
+        // — "you missed three of these" is about mornings that belonged to the
+        // old one.
+        ClearMissedReport();
     }
 }
 

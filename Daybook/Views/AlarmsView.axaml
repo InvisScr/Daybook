@@ -64,9 +64,24 @@
                         <Button DockPanel.Dock="Right" Content="Dismiss all" Classes="flat"
                                 Name="DismissAllMissed"
                                 Command="{Binding DismissAllMissedCommand}"
-                                Margin="12,0,0,0" VerticalAlignment="Center" />
-                        <TextBlock Name="MissedText" Text="{Binding MissedText}"
-                                   VerticalAlignment="Center" TextWrapping="Wrap" />
+                                Margin="12,0,0,0" VerticalAlignment="Top" />
+                        <StackPanel Spacing="8">
+                            <TextBlock Name="MissedText" Text="{Binding MissedText}"
+                                       TextWrapping="Wrap" />
+
+                            <!-- Which ones, by name. The list below this card
+                                 holds every alarm there is, so a count on its
+                                 own leaves you reading rows to find out which
+                                 two of eleven it meant. -->
+                            <ItemsControl ItemsSource="{Binding Missed}" Name="MissedList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding}" Classes="muted"
+                                                   TextWrapping="Wrap" Margin="0,1" />
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
                     </DockPanel>
                 </Border>
 

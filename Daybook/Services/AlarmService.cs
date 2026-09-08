@@ -96,29 +96,61 @@ public sealed class AlarmService : IDisposable
         var rang = new List<(Alarm Alarm, bool Late)>();
         var touched = false;
 
-        foreach (var (alarm, how) in AlarmScheduler.Evaluate(_store.Current, now, _wakeGrace()))
+        foreach (var (alarm, how, due) in AlarmScheduler.Evaluate(_store.Current, now, _wakeGrace()))
         {
+            // The occurrence, in every case — the time it was meant to be and
+            // not the time we noticed. That is the more useful thing to show
+            // ("was due at 07:00" tells you something, "found at 09:14" does
+            // not), and for a repeating alarm it is load-bearing besides: it is
+            // the record of which occurrence has been dealt with, and the only
+            // thing standing between a daily alarm and ringing every minute
+            // from seven o'clock until somebody turns it off.
+            // How many occurrences went by unheard. Counted before FiredAt is
+            // moved, since that is one end of the window.
+            var unheard = Unheard(alarm, now);
+
+            alarm.FiredAt = due;
+
             switch (how)
             {
                 case AlarmDueness.Due:
                     alarm.Outcome = AlarmOutcome.Rang;
-                    alarm.FiredAt = now;
+
+                    // Nothing is cleared here. A repeating alarm ringing on time
+                    // this morning says nothing about the three mornings nobody
+                    // heard, and wiping the report was what took the missed
+                    // summary off the screen the moment any alarm went off.
                     rang.Add((alarm, false));
                     break;
 
                 case AlarmDueness.Late:
                     alarm.Outcome = AlarmOutcome.Late;
-                    // The time it was meant to be, not the time we noticed.
-                    alarm.FiredAt = alarm.Schedule.At;
+
+                    // The one being announced was heard, so it is not among the
+                    // missed. A fortnight away and back inside the wake grace
+                    // rings once and still has thirteen to answer for.
+                    if (unheard > 1)
+                    {
+                        alarm.MissedAt = due;
+                        alarm.MissedCount = unheard - 1;
+                    }
+
                     rang.Add((alarm, true));
                     break;
 
                 case AlarmDueness.Missed:
                     alarm.Outcome = AlarmOutcome.Missed;
-                    alarm.FiredAt = alarm.Schedule.At;
+                    alarm.MissedAt = due;
+                    alarm.MissedCount = unheard > 1 ? unheard : null;
                     // Deliberately nothing else. This is the silent case.
                     break;
             }
+
+            // A new occurrence is a new thing to acknowledge: having silenced
+            // yesterday's seven o'clock does not silence today's. Only the
+            // ringing acknowledgement is reset — the missed report has its own
+            // dismissal, and is not touched by an alarm going off.
+            if (alarm.Schedule.Repeats) alarm.Acknowledged = false;
 
             touched = true;
         }
@@ -136,6 +168,31 @@ public sealed class AlarmService : IDisposable
         if (touched) Changed?.Invoke();
 
         Reschedule(now);
+    }
+
+    /// <summary>
+    /// How many of this alarm's occurrences went by with nobody here to hear
+    /// them, up to and including the one now being dealt with.
+    ///
+    /// The window runs from the most recent moment we know things were in hand
+    /// — whichever is latest of the heartbeat, the occurrence last handled, and
+    /// the moment the rule began. Taking only the heartbeat would over-count an
+    /// alarm added after the last tick; taking only <see cref="Alarm.FiredAt"/>
+    /// would over-count one that has never fired at all, back to the beginning
+    /// of its rule.
+    ///
+    /// Always 1 for a one-off, which has nothing to count.
+    /// </summary>
+    private int Unheard(Alarm alarm, DateTimeOffset now)
+    {
+        if (!alarm.Schedule.Repeats) return 1;
+
+        var since = _store.Current.LastSeen ?? now;
+
+        if (alarm.FiredAt is { } last && last > since) since = last;
+        if (alarm.Schedule.Anchor is { } start && start > since) since = start;
+
+        return AlarmOccurrence.CountBetween(alarm.Schedule, since, now);
     }
 
     /// <summary>Notes an edit from the UI: writes it out and re-aims the timer.</summary>

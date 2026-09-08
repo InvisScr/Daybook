@@ -75,7 +75,12 @@ readable outside the encryption so the list can name a locked tracker.
 
 ## Alarms
 
-Set a time and a date, pick what it should do, and that is the alarm. Each one
+Set a time, say how often, pick what it should do, and that is the alarm. It can
+go off **once**, **every day**, **on certain days**, or **at intervals** — and
+a repeating alarm stores the rule rather than a date, so an alarm set for 07:00
+is still 07:00 after the clocks change.
+
+Each one
 chooses its own channels independently — **a sound**, **a desktop
 notification**, **a banner inside Daybook** — because they fail in different
 ways and suit different moments. The sound is any file you point at, previewed
@@ -101,6 +106,10 @@ The alarms run from launch in **whatever mode the window is in**, so one set
 here goes off while you are writing a note. That is why the banner sits in the
 window's chrome above the mode rather than on the Alarms screen.
 
+Several alarms going off at once get **a banner each**, named, with a Dismiss on
+each — so you can see which they are and clear them one at a time. The tray's
+**Dismiss alarm** clears them all at once, for when the window is hidden.
+
 **If Daybook was closed or the machine was asleep** when an alarm came due, what
 happens depends on how overdue it is:
 
@@ -109,6 +118,18 @@ happens depends on how overdue it is:
 | Daybook was running through the moment | It rings. |
 | Daybook was away, but it is less than the **wake grace** overdue (10 minutes by default) | It rings, and says the time it was meant to be. |
 | Daybook was away and it is older than that | It is listed on the Alarms screen, **silently**. |
+
+Anything missed is summarised at the top of the Alarms screen — the number, and
+then which ones by name:
+
+```
+2 of your alarms went off while Daybook was closed.
+Morning — 7:00 AM — missed 4
+Evening — 6:30 AM — missed 4
+```
+
+A repeating alarm that went unheard several times says how many rather than just
+that it was missed. One line per alarm, not one per morning.
 
 A lid opened at 07:05 on a 07:00 alarm should make a noise; one opened at 09:00
 should not. The grace is set on the Alarms screen — it is a rule about alarms —
@@ -218,10 +239,10 @@ has to keep saying SoWrite to find them.
 - Alarms need `notify-send` for notifications and one of `paplay`, `pw-play`,
   `aplay` or `ffplay` for sound. Missing ones are reported in the banner rather
   than failing quietly, but no automated test can confirm a sound was audible.
-- Alarms are **one-off** — a time and a date. Repeats are not implemented, but
-  the file format carries a schedule kind so they can arrive without breaking
-  it, and a build that meets a kind it cannot read refuses to fire it rather
-  than guessing.
+- Alarms repeat **daily, on chosen days, or on an interval** — but not monthly,
+  not "the last Friday of the month", and not with an end date. The file format
+  carries a schedule kind so those can arrive without breaking it, and a build
+  that meets a kind it cannot read refuses to fire it rather than guessing.
 
 Every design decision, and the reasoning and bugs behind it, is written up in
 [docs/DESIGN.md](docs/DESIGN.md).

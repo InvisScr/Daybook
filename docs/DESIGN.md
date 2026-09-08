@@ -242,10 +242,100 @@ opening somewhere unreachable.
 
 ## Alarms
 
-An alarm is a time, a date, and a choice of how it should announce itself. Only
-one-off alarms exist today; repeats are the obvious next thing to want, and the
-file format is shaped so they arrive as a new schedule *kind* rather than a new
-format.
+An alarm is a schedule and a choice of how it should announce itself. There are
+four schedules — once, every day, certain days, at intervals — and they arrive as
+schedule *kinds* rather than as a new file format, which is what the shape was
+chosen for on day one.
+
+The interval one was called "every so often" first, and renamed after that was
+read as an alarm choosing its own moment somewhere inside the gap rather than
+going off on the dot.
+
+### The schedule is a rule, and it never moves
+
+A repeating alarm stores **no instant at all**. A daily alarm is `{ "kind":
+"daily", "time": "07:00:00" }` and stays exactly that after it has gone off a
+hundred times; when anything needs a time, `AlarmOccurrence` works one out from
+the rule. Nothing is rewritten when an alarm rings.
+
+The alternative was to store the next instant and advance it after each ring,
+which is less code and was rejected for two reasons:
+
+- **It drifts across a daylight-saving boundary.** Adding twenty-four hours to a
+  07:00 alarm on the night the clocks go forward lands it at 08:00, where it
+  stays for six months. Computing "the next 07:00 in local time" cannot, because
+  the offset is looked up for the day the occurrence lands on. There is a test
+  that walks a daily alarm through four hundred consecutive days and asserts it
+  reads 07:00 on every one of them, and another that finds this machine's real
+  transition and asserts the two occurrences either side of it are **23 hours**
+  apart rather than 24.
+- **It puts every future ring at the mercy of the advance step.** The stored
+  schedule would be derived state that can disagree with the rule it came from,
+  and a bug in advancing does not give you a slightly wrong time — it gives you
+  an alarm that will not stop.
+
+A repeating alarm therefore needs something else to make an occurrence *spent*,
+because `Outcome` cannot: there is always another one coming. That job goes to
+`FiredAt`, which records the occurrence last handled. It is why `FiredAt` must be
+the time the alarm was **due** and not the time anybody noticed — it is compared
+against the occurrence, not shown.
+
+Two consequences worth stating:
+
+- **A repeat is anchored to the moment it was set.** Without that floor, a daily
+  07:00 alarm created at 06:59 has an occurrence "yesterday at 07:00" as far as
+  the arithmetic goes, and its very first tick would announce it as missed — a
+  brand-new alarm reporting that it failed to go off on a day it did not exist
+  on. `Anchor` is required by `interval`, which has to count from somewhere, and
+  is a lower bound for the other two. It is the **starting line, not the first
+  bell**: an interval alarm's occurrences begin one whole gap after it. Treating
+  the anchor as an occurrence made choosing "at intervals" ring the alarm the
+  instant it was chosen, and again on every change to the number of minutes,
+  because both of those write the anchor as *now*.
+- **Coming back from four days away gives one row per alarm, and the row says
+  four.** The scheduler asks for the latest occurrence on or before now, so the
+  older ones are never enumerated as separate entries — four rows saying the
+  same thing is one fact printed four times, and the alarm is one thing that
+  wants one row. But "Missed" on its own after a holiday is true and useless, so
+  `MissedCount` records how many went unheard and the row reads *"Missed 4
+  alarms — last was due at 7:00 AM"*. The window runs from whichever is latest
+  of the heartbeat, the occurrence last handled, and the moment the rule began:
+  the heartbeat alone would over-count an alarm added since the last tick, and
+  `FiredAt` alone would over-count one that has never fired at all.
+  An alarm that rings *late* for its newest occurrence still reports the older
+  ones behind it, since being back inside the wake grace says nothing about the
+  fortnight before it.
+- **The missed card names them, it does not only count them.** The aggregate
+  sits on the first line and a roll call follows it — `Long gone — 1:00 AM —
+  missed 1`, one line per alarm. The count alone was not enough, because the
+  list *below* that card holds every alarm there is, in time order: "2 of your
+  alarms went off while Daybook was closed" leaves you reading eleven rows to
+  work out which two it meant, at the moment you least want to. The roll call
+  states the number even when it is one, because it is a column rather than a
+  sentence and a missing `1` beside a `4` reads as an omission.
+- **A live alarm never erases the missed record.** The two answer different
+  questions — "this is happening now" and "these did not happen while you were
+  away" — so they are separate fields. `Outcome` says what happened *most
+  recently*; `MissedAt` and `MissedCount` are a report that stands until it is
+  dismissed. When both lived in `Outcome`, a repeating alarm ringing on time
+  this morning overwrote `missed` with `rang` and took the whole summary off the
+  screen, and silencing the banner acknowledged the missed record along with the
+  noise. Dismissing the banner now clears only the noise; dismissing the summary
+  clears only the report, leaving the outcome on the record either way.
+
+A weekly alarm with no days ticked is refused rather than read as "every day" —
+an alarm with nothing chosen is an unfinished one, and guessing would make it go
+off seven times as often as anybody asked. The screen says so on the spot rather
+than leaving something that looks set and is not.
+
+**"I don't know this kind" and "this one isn't finished" are separate questions**,
+answered by `IsKnownKind` and `IsSupported`. Both stop an alarm going off, and
+they were briefly the same flag — so choosing "Certain days" and not yet ticking
+any put up the forward-compatibility strip, telling the user their copy of
+Daybook was too old to read a schedule it had written itself a second earlier.
+Only an unrecognised *kind* earns that strip; a known kind with a gap in it names
+the gap. This was found by running the application, not by the harness, which had
+only ever asserted that such a schedule would not fire.
 
 ### Why the alarms file is the one thing not encrypted
 
@@ -420,7 +510,34 @@ The label is the user's own words, so it goes in the argument list as a single
 entry behind a `--` terminator — a label of `-u critical` is text, not two more
 flags.
 
-**The banner** lives in the window's chrome, above the mode's content, not on
+**The banner** is one banner *per ringing alarm*, stacked. Each carries its own
+name, the time it means if that is not now, and its own Dismiss.
+
+It began as a single banner that counted them, and that was wrong in the way
+that mattered: three alarms at once read "3 alarms", which is the least useful
+thing it could have said. The question at that moment is *which* of your alarms
+these are, and the count could not answer it — while the one button on offer
+cleared all three, so pressing it took the evidence away rather than revealing
+it. A count is a summary of something you can already see; here there was
+nothing to see.
+
+The sound is the awkward part of dismissing one at a time, because there is only
+ever one playing — `SoundService` holds a single process. It is stopped when no
+alarm still ringing asked for a sound, rather than the moment any one of them is
+dismissed: silencing a quiet alarm should not silence a noisy one still going.
+
+**One banner per alarm, not per occurrence.** A repeat left undismissed rings
+again on its next occurrence, and the first version of this added a fresh
+identical row each time — an interval alarm set to every minute grew an unbounded
+column of the same name, which is a worse version of the count it replaced. The
+banner it already has counts instead: *"interval — rang 4 times"*. Also found by
+running the application; the harness test fires three different alarms once each
+and structurally cannot reach this.
+
+The tray's **Dismiss alarm** still clears the lot, because it exists for an alarm
+going off with the window hidden, where there are no banners to press.
+
+The banner lives in the window's chrome, above the mode's content, not on
 the Alarms screen. An alarm set on the Alarms screen almost always goes off
 while you are somewhere else, and one you could only see by switching modes
 would be no alarm at all. It is not a dialog either — it must not stop you
@@ -853,7 +970,11 @@ Daybook/
   noise reached the room is hand-checked. The repeat test plays a generated
   half-second of silence through a real player and counts the rings, so it says
   nothing about audibility, only about the chaining.
-- **Alarms are one-off.** Repeats are not implemented; the schedule kind exists
-  so they can be added without a format break.
+- **Alarms repeat daily, weekly or by interval, and no further.** Monthly, "the
+  last Friday", and end dates are not implemented; the schedule kind exists so
+  they can be added without a format break, and a build meeting a kind it cannot
+  read refuses to fire it rather than guessing.
+- **No snooze.** Its absence is what keeps `notify-send` sufficient — a button on
+  the notification itself would mean a DBus client.
 - Plain text only: no bold/italic or fonts.
 - No search across documents; find/replace works within the open document.

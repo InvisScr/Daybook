@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Threading.Tasks;
@@ -70,14 +71,25 @@ public partial class AlarmsViewModel : ViewModelBase
     /// <summary>Alarms that went unheard and have not been dismissed.</summary>
     public bool HasMissed => Alarms.Any(a => a.IsMissed);
 
+    /// <summary>
+    /// The missed alarms by name, in the order the list shows them. Beside the
+    /// count rather than instead of it: the number is the headline and this is
+    /// the roll call.
+    /// </summary>
+    public IReadOnlyList<string> Missed =>
+        Alarms.Where(a => a.IsMissed).Select(a => AlarmSummary.MissedLine(a.Alarm)).ToList();
+
     public string MissedText
     {
         get
         {
+            // Counts alarms, while a row beneath counts that alarm's own missed
+            // occurrences — "2 of your alarms" and "Missed 4 alarms" would
+            // otherwise be the same word for two different things on one screen.
             var missed = Alarms.Count(a => a.IsMissed);
             return missed == 1
-                ? "One alarm went off while Daybook was closed."
-                : $"{missed} alarms went off while Daybook was closed.";
+                ? "One of your alarms went off while Daybook was closed."
+                : $"{missed} of your alarms went off while Daybook was closed.";
         }
     }
 
@@ -150,6 +162,7 @@ public partial class AlarmsViewModel : ViewModelBase
         OnPropertyChanged(nameof(HasAlarms));
         OnPropertyChanged(nameof(HasMissed));
         OnPropertyChanged(nameof(MissedText));
+        OnPropertyChanged(nameof(Missed));
         OnPropertyChanged(nameof(LoadError));
         OnPropertyChanged(nameof(HasLoadError));
     }
@@ -202,8 +215,11 @@ public partial class AlarmsViewModel : ViewModelBase
     [RelayCommand]
     private void DismissAllMissed()
     {
+        // Clears the missed report only. The alarm itself keeps its outcome and
+        // its schedule — dismissing "you missed four of these" is not a
+        // statement about the alarm, only about the summary asking to be read.
         foreach (var card in Alarms.Where(c => c.IsMissed))
-            card.Alarm.Acknowledged = true;
+            card.Alarm.ClearMissedReport();
 
         OnCardChanged();
         Refresh();

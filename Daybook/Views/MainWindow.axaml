@@ -115,22 +115,31 @@
                      goes off while you are somewhere else, and one that could
                      only be seen by switching modes would be no alarm at all.
                      Not a dialog either — it must not stop you working. -->
-                <Border Grid.Row="0" Name="AlarmBanner"
-                        IsVisible="{Binding HasAlarmBanner}"
-                        Background="{DynamicResource AppAccentSolid}"
-                        Padding="16,10">
-                    <DockPanel LastChildFill="True">
-                        <Button DockPanel.Dock="Right" Name="DismissAlarm"
-                                Command="{Binding DismissAlarmCommand}"
-                                Content="Dismiss" Margin="12,0,0,0" />
-                        <TextBlock Name="AlarmBannerText"
-                                   Text="{Binding AlarmBannerText}"
-                                   VerticalAlignment="Center"
-                                   TextWrapping="Wrap"
-                                   FontWeight="SemiBold"
-                                   Foreground="#FFFFFF" />
-                    </DockPanel>
-                </Border>
+                <!-- One banner per alarm, each naming itself and dismissing
+                     itself. A single banner counting them said "3 alarms" and
+                     offered one button that cleared all three, which answered
+                     none of the question and took the evidence with it. -->
+                <ItemsControl Grid.Row="0" Name="AlarmBanner"
+                              ItemsSource="{Binding Ringing}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border Background="{DynamicResource AppAccentSolid}"
+                                    Padding="16,10" Margin="0,0,0,1">
+                                <DockPanel LastChildFill="True">
+                                    <Button DockPanel.Dock="Right" Name="DismissAlarm"
+                                            Command="{Binding DismissCommand}"
+                                            Content="Dismiss" Margin="12,0,0,0" />
+                                    <TextBlock Name="AlarmBannerText"
+                                               Text="{Binding Text}"
+                                               VerticalAlignment="Center"
+                                               TextWrapping="Wrap"
+                                               FontWeight="SemiBold"
+                                               Foreground="#FFFFFF" />
+                                </DockPanel>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
 
                 <!-- The active mode's screen, resolved through ViewLocator. -->
                 <ContentControl Grid.Row="1" Content="{Binding Current}" />

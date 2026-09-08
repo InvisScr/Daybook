@@ -45,6 +45,9 @@ public partial class AlarmView : UserControl
     /// impossible to type into. The same arrangement as the wake grace and the
     /// tracker's goal fields.
     /// </summary>
-    private void OnRepeatBoxLostFocus(object? sender, RoutedEventArgs e) =>
+    private void OnRepeatBoxLostFocus(object? sender, RoutedEventArgs e)
+    {
         Vm?.CommitRepeatBoxes();
+        Vm?.CommitIntervalBox();
+    }
 }

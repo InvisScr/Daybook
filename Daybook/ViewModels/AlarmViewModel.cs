@@ -41,6 +41,35 @@ public sealed record AlarmRepeatChoice(string Key, string Text)
     public override string ToString() => Text;
 }
 
+/// <summary>
+/// One day of the week, on or off, for a weekly alarm.
+///
+/// Its own observable object rather than a bare bool, because the seven of them
+/// live in an ItemsControl and each has to report its own change back — a list
+/// of bools has nothing to raise an event on.
+/// </summary>
+public sealed partial class AlarmWeekday : ViewModelBase
+{
+    private readonly Action _changed;
+
+    public AlarmWeekday(int day, string name, bool chosen, Action changed)
+    {
+        Day = day;
+        Name = name;
+        _isChosen = chosen;
+        _changed = changed;
+    }
+
+    /// <summary>Numbered as <see cref="DayOfWeek"/> — Sunday 0.</summary>
+    public int Day { get; }
+
+    public string Name { get; }
+
+    [ObservableProperty] private bool _isChosen;
+
+    partial void OnIsChosenChanged(bool value) => _changed();
+}
+
 public partial class AlarmViewModel : ViewModelBase, IDisposable
 {
     private readonly AlarmService _alarms;
@@ -84,9 +113,34 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
         _notify = alarm.Delivery.Notify;
         _banner = alarm.Delivery.Banner;
 
+        // Matched by key, so a kind this build cannot read falls back to the
+        // first entry rather than to whatever happens to be at that index. The
+        // screen still refuses to edit such an alarm — see IsUnsupported — so
+        // this only decides what the disabled control shows.
+        _repeatKind = RepeatKinds.FirstOrDefault(k => k.Key == alarm.Schedule.Kind) ?? RepeatKinds[0];
+        _everyMinutes = alarm.Schedule.EveryMinutes ?? 180;
+
+        var chosen = alarm.Schedule.Days ?? new List<int>();
+        var names = System.Globalization.CultureInfo.CurrentCulture
+            .DateTimeFormat.AbbreviatedDayNames;
+
+        // Monday first. DayOfWeek numbers from Sunday, but a week of alarms
+        // does not start on a Sunday.
+        Weekdays = new[] { 1, 2, 3, 4, 5, 6, 0 }
+            .Select(d => new AlarmWeekday(d, names[d], chosen.Contains(d), Reschedule))
+            .ToList();
+
+        // A repeat keeps its time of day in the rule; a one-off carries it
+        // inside the instant. Both end up in the same picker — but which field
+        // is read has to depend on the kind, not on which happens to be filled
+        // in. An alarm that had once been a daily alarm still had "07:00" in the
+        // rule, and reading that in preference opened an alarm set for 8:14 in
+        // the evening showing seven in the morning.
         var at = alarm.Schedule.At?.ToLocalTime() ?? DateTimeOffset.Now;
         _date = at.Date;
-        _time = at.TimeOfDay;
+        _time = alarm.Schedule.Kind is AlarmSchedule.DailyKind or AlarmSchedule.WeeklyKind
+            ? alarm.Schedule.TimeOfDay ?? at.TimeOfDay
+            : at.TimeOfDay;
 
         // Matched by key rather than by position, so a file holding a mode this
         // build does not know falls back to the first entry — which is "Once",
@@ -102,7 +156,70 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
         _repeatUnitIndex = inMinutes ? 1 : 0;
         _repeatFor = inMinutes ? seconds / 60 : seconds;
 
+        // Seeded here as well as on edit. An alarm left half-set-up and come
+        // back to later is exactly when the warning is most wanted, and setting
+        // it only from Reschedule meant it appeared while you were choosing and
+        // vanished the moment you reopened the screen.
+        _scheduleWarning = alarm.Schedule.IsKnownKind && !alarm.Schedule.IsSupported
+            && alarm.Schedule.Kind == AlarmSchedule.WeeklyKind
+            ? "Pick at least one day, or this alarm will never go off."
+            : null;
+
         _loading = false;
+    }
+
+    // ---- How often it goes off -------------------------------------------
+
+    /// <summary>The four schedules, plainest first.</summary>
+    public static IReadOnlyList<AlarmRepeatChoice> RepeatKinds { get; } = new[]
+    {
+        new AlarmRepeatChoice(AlarmSchedule.OnceKind, "Once"),
+        new AlarmRepeatChoice(AlarmSchedule.DailyKind, "Every day"),
+        new AlarmRepeatChoice(AlarmSchedule.WeeklyKind, "Certain days"),
+        // "At intervals", not "Every so often" — which reads as an alarm that
+        // picks its own moment somewhere inside the gap, rather than one that
+        // goes off on the dot every time.
+        new AlarmRepeatChoice(AlarmSchedule.IntervalKind, "At intervals"),
+    };
+
+    [ObservableProperty] private AlarmRepeatChoice _repeatKind;
+    [ObservableProperty] private decimal? _everyMinutes;
+
+    /// <summary>Set when the chosen schedule is not yet one that can fire.</summary>
+    [ObservableProperty] private string? _scheduleWarning;
+
+    /// <summary>The seven toggles, Monday first — a week of alarms starts on a Monday.</summary>
+    public IReadOnlyList<AlarmWeekday> Weekdays { get; }
+
+    /// <summary>A date belongs only to a one-off; the others recur past any one day.</summary>
+    public bool ShowsDate => RepeatKind.Key == AlarmSchedule.OnceKind;
+
+    /// <summary>An interval has no time of day — it counts from when you set it.</summary>
+    public bool ShowsTimeOfDay => RepeatKind.Key != AlarmSchedule.IntervalKind;
+
+    public bool ShowsWeekdays => RepeatKind.Key == AlarmSchedule.WeeklyKind;
+
+    public bool ShowsInterval => RepeatKind.Key == AlarmSchedule.IntervalKind;
+
+    partial void OnRepeatKindChanged(AlarmRepeatChoice value)
+    {
+        OnPropertyChanged(nameof(ShowsDate));
+        OnPropertyChanged(nameof(ShowsTimeOfDay));
+        OnPropertyChanged(nameof(ShowsWeekdays));
+        OnPropertyChanged(nameof(ShowsInterval));
+
+        Reschedule();
+    }
+
+    partial void OnEveryMinutesChanged(decimal? value) => Reschedule();
+
+    /// <summary>
+    /// Puts an emptied interval box back, so it does not sit blank. Shares the
+    /// handler with the sound's boxes because the rule is the same one.
+    /// </summary>
+    public void CommitIntervalBox()
+    {
+        if (EveryMinutes is null) EveryMinutes = Alarm.Schedule.EveryMinutes ?? 180;
     }
 
     // ---- How long it keeps ringing ---------------------------------------
@@ -210,15 +327,30 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
     /// </summary>
     public string SummaryText => AlarmSummary.SummaryText(Alarm);
 
-    /// <summary>True for a schedule kind a later version wrote and this one cannot honour.</summary>
-    public bool IsUnsupported => !Alarm.Schedule.IsSupported;
+    /// <summary>
+    /// True only for a schedule kind a later version wrote and this one has
+    /// never heard of.
+    ///
+    /// Not "the schedule cannot fire". A weekly alarm with no days ticked yet
+    /// cannot fire either, and telling somebody halfway through setting one up
+    /// that their copy of Daybook is too old to read it is both alarming and
+    /// untrue — that case gets ScheduleWarning instead.
+    /// </summary>
+    public bool IsUnsupported => !Alarm.Schedule.IsKnownKind;
 
     public string UnsupportedText =>
         $"This version of Daybook cannot read a “{Alarm.Schedule.Kind}” alarm, so it will not go off. " +
         "It has been left exactly as it was found — opening it in a newer version will show it properly.";
 
-    /// <summary>True for an alarm whose time passed unheard, and which has not been dismissed.</summary>
-    public bool IsMissed => Alarm.Outcome == AlarmOutcome.Missed && !Alarm.Acknowledged;
+    /// <summary>
+    /// True for an alarm with occurrences that passed unheard and have not been
+    /// dismissed.
+    ///
+    /// Reads the missed report rather than the outcome. A repeating alarm that
+    /// went unheard overnight and then rang on time this morning has an outcome
+    /// of "rang" and still owes an explanation for the mornings before it.
+    /// </summary>
+    public bool IsMissed => Alarm.HasMissedReport;
 
     /// <summary>The chosen sound's file name, or what will be used instead.</summary>
     public string SoundText => Alarm.Delivery.SoundFile is { } file
@@ -234,6 +366,10 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(RepeatText));
         OnPropertyChanged(nameof(IsMissed));
         OnPropertyChanged(nameof(IsUnsupported));
+
+        // The strip names the kind, so it has to be refreshed with it. Left out
+        // once, and the strip went on naming the kind the alarm used to be.
+        OnPropertyChanged(nameof(UnsupportedText));
     }
 
     // ---- Renaming, in the header -----------------------------------------
@@ -319,12 +455,16 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
     }
 
     /// <summary>
-    /// Rebuilds the instant from the two pickers.
+    /// Rebuilds the schedule from whichever fields the chosen kind uses.
     ///
-    /// Composed in local time and then given the local offset, so an alarm set
-    /// for 07:00 means seven o'clock here rather than seven UTC. Re-arms, since
-    /// an alarm that has been given a new time is a live alarm again — leaving
-    /// the old outcome on it would mean the new time silently never arrives.
+    /// A one-off is composed in local time and then given the local offset, so
+    /// an alarm set for 07:00 means seven o'clock here rather than seven UTC.
+    /// The repeating kinds store no instant at all — they store the rule, and
+    /// the times come from <see cref="AlarmOccurrence"/> when anyone asks.
+    ///
+    /// Re-arms, since an alarm that has been given a new schedule is a live
+    /// alarm again — leaving the old outcome on it would mean the new time
+    /// silently never arrives.
     /// </summary>
     private void Reschedule()
     {
@@ -333,11 +473,70 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
         // A picker cleared to null leaves the alarm where it was rather than
         // moving it to midnight or to today. Clearing a field is not a request
         // to reschedule; it is a half-finished edit.
-        if (Date is not { } date || Time is not { } time) return;
+        if (Time is not { } time) return;
 
-        var local = date.Date + time;
-        Alarm.Schedule.At = new DateTimeOffset(local, TimeZoneInfo.Local.GetUtcOffset(local));
-        Alarm.Schedule.Kind = AlarmSchedule.OnceKind;
+        var kind = RepeatKind.Key;
+
+        // Worked out before anything is written, so a half-finished edit — a
+        // cleared date, an emptied interval box — cannot leave the schedule
+        // half-rewritten and describing nothing.
+        DateTimeOffset? at = null;
+        int? every = null;
+
+        if (kind == AlarmSchedule.OnceKind)
+        {
+            if (Date is not { } date) return;
+
+            var local = date.Date + time;
+            at = new DateTimeOffset(local, TimeZoneInfo.Local.GetUtcOffset(local));
+        }
+
+        if (kind == AlarmSchedule.IntervalKind)
+        {
+            if (EveryMinutes is not { } minutes) return;
+
+            every = (int)Math.Clamp(decimal.Truncate(minutes), 1, 7 * 24 * 60);
+        }
+
+        var schedule = Alarm.Schedule;
+        schedule.Kind = kind;
+
+        // Every field assigned, including the ones this kind does not use, so
+        // the fields of the kind it used to be cannot survive the change.
+        //
+        // Leaving them was a real bug and not untidiness: a schedule reading
+        // "once, at 20:14" that also carried "time: 07:00" from a spell as a
+        // daily alarm is a file contradicting itself, and the next thing to read
+        // it has to pick one. This screen picked wrong, and opened an alarm set
+        // for a quarter past eight in the evening showing seven in the morning.
+        //
+        // Nothing is lost by clearing them: the days and the interval are held
+        // on this screen for as long as it is open, so changing kind and
+        // changing back writes them again from what is still on the controls.
+        schedule.At = at;
+        schedule.EveryMinutes = every;
+
+        schedule.TimeOfDay = kind is AlarmSchedule.DailyKind or AlarmSchedule.WeeklyKind
+            ? time
+            : null;
+
+        schedule.Days = kind == AlarmSchedule.WeeklyKind
+            ? Weekdays.Where(d => d.IsChosen).Select(d => d.Day).ToList()
+            : null;
+
+        // The moment the rule starts. Without it a daily 07:00 alarm set at
+        // 06:59 has an occurrence "yesterday at 07:00", and the next tick
+        // announces it as missed — a new alarm reporting a failure from a day it
+        // did not exist on. A one-off is its own boundary and needs none.
+        schedule.Anchor = schedule.Repeats ? DateTimeOffset.Now : null;
+
+        // Said plainly rather than left as an alarm that looks set and is not.
+        // The only way to reach this is a weekly alarm with no days ticked,
+        // which is a half-finished edit and not an error worth a dialog.
+        ScheduleWarning = schedule.IsSupported
+            ? null
+            : "Pick at least one day, or this alarm will never go off.";
+
         Alarm.Rearm();
 
         Commit();
@@ -378,7 +577,7 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private void DismissMissed()
     {
-        Alarm.Acknowledged = true;
+        Alarm.ClearMissedReport();
         Commit();
     }
 

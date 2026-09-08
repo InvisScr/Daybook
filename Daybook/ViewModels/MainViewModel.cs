@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
@@ -547,35 +548,103 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         if (alarm.Delivery.Notify && NotifyService.Send(alarm.Label, when) is { } notifyProblem)
             trouble.Add(notifyProblem);
 
-        _ringing.Add(alarm);
+        // Once per alarm, however often it goes off. A repeating alarm left
+        // undismissed would otherwise be listed again on every occurrence, and
+        // dismissing it would take one entry off a list still holding the rest.
+        if (!_ringing.Contains(alarm)) _ringing.Add(alarm);
 
         // The banner carries the failures even when the alarm did not ask for
         // one. An alarm whose only channel was a sound that would not play has
         // to say so somewhere, or it looks exactly like an alarm that never ran.
         if (alarm.Delivery.Banner || trouble.Count > 0)
         {
-            var text = _ringing.Count > 1
-                ? $"{_ringing.Count} alarms"
-                : string.IsNullOrEmpty(when) ? alarm.Label : $"{alarm.Label} — {when.TrimEnd('.')}";
+            // Its own banner, with its own name and its own Dismiss. Three
+            // alarms at once used to collapse into "3 alarms" with one button
+            // that cleared all of them, which answered none of the question and
+            // destroyed the evidence when pressed.
+            var text = string.IsNullOrEmpty(when) ? alarm.Label : $"{alarm.Label} — {when.TrimEnd('.')}";
 
-            AlarmBannerText = trouble.Count > 0 ? $"{text}  ({string.Join(" ", trouble)})" : text;
+            if (trouble.Count > 0) text = $"{text}  ({string.Join(" ", trouble)})";
+
+            // One banner per alarm, not per occurrence. A repeat going off every
+            // minute and left alone stacked a fresh identical row every minute —
+            // an unbounded column of the same name, saying nothing the first one
+            // did not. It counts on the banner it already has instead.
+            if (Ringing.FirstOrDefault(r => ReferenceEquals(r.Alarm, alarm)) is { } already)
+                already.RingAgain(text);
+            else
+                Ringing.Add(new RingingAlarmViewModel(alarm, text, DismissOne));
         }
+
+        RefreshBanner();
     }
 
     /// <summary>
-    /// Silences and acknowledges everything that is ringing. Wired to the banner
-    /// and to the tray, since an alarm can go off with the window hidden and
-    /// there would otherwise be no way to stop the sound but to restore it.
+    /// One banner per alarm going off, newest last. Empty when nothing is
+    /// ringing.
+    /// </summary>
+    public ObservableCollection<RingingAlarmViewModel> Ringing { get; } = new();
+
+    /// <summary>
+    /// Silences one alarm and takes its banner away, leaving any others up.
+    ///
+    /// The sound is the awkward part: there is only ever one playing, because
+    /// <see cref="SoundService"/> holds one process. So it is stopped when no
+    /// alarm still ringing asked for a sound, rather than the moment any one of
+    /// them is dismissed — dismissing a silent alarm should not silence a noisy
+    /// one that is still going.
+    /// </summary>
+    private void DismissOne(RingingAlarmViewModel banner)
+    {
+        banner.Alarm.Acknowledged = true;
+
+        _ringing.Remove(banner.Alarm);
+        Ringing.Remove(banner);
+
+        if (!_ringing.Exists(a => a.Delivery.PlaySound)) SoundService.Stop();
+
+        RefreshBanner();
+        _alarms?.Save();
+    }
+
+    /// <summary>
+    /// Keeps the one-line summary in step with the banners.
+    ///
+    /// It is no longer what the window shows — that is <see cref="Ringing"/> —
+    /// but the tray still needs a single string for its tooltip and something to
+    /// decide whether "Dismiss alarm" is enabled.
+    /// </summary>
+    private void RefreshBanner() =>
+        AlarmBannerText = Ringing.Count switch
+        {
+            0 => null,
+            1 => Ringing[0].Text,
+            _ => $"{Ringing.Count} alarms",
+        };
+
+    /// <summary>
+    /// Silences and acknowledges everything that is ringing.
+    ///
+    /// The tray's entry, since an alarm can go off with the window hidden and
+    /// there would otherwise be no way to stop the sound but to restore the
+    /// whole application. The banners in the window dismiss one at a time —
+    /// there, you can see what you are dismissing.
     /// </summary>
     [RelayCommand]
     public void DismissAlarm()
     {
         SoundService.Stop();
 
+        // Acknowledges the noise happening now, and deliberately nothing else.
+        // Clearing the missed report here would mean silencing this morning's
+        // alarm also wiped the record of the mornings nobody was there for —
+        // which is what used to take the missed summary off the screen the
+        // moment anything rang.
         foreach (var alarm in _ringing)
             alarm.Acknowledged = true;
 
         _ringing.Clear();
+        Ringing.Clear();
         AlarmBannerText = null;
 
         _alarms?.Save();
