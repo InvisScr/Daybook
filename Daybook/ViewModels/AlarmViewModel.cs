@@ -138,6 +138,11 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
         // the evening showing seven in the morning.
         var at = alarm.Schedule.At?.ToLocalTime() ?? DateTimeOffset.Now;
         _date = at.Date;
+
+        // Absent means the day was picked by hand: every alarm written before
+        // the toggle existed had one, and reading those as "any day" would move
+        // them the first time anybody opened one.
+        _usesDate = alarm.Schedule.OnDate ?? true;
         _time = alarm.Schedule.Kind is AlarmSchedule.DailyKind or AlarmSchedule.WeeklyKind
             ? alarm.Schedule.TimeOfDay ?? at.TimeOfDay
             : at.TimeOfDay;
@@ -216,6 +221,10 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
     }
 
     partial void OnEveryMinutesChanged(decimal? value) => Reschedule();
+
+    /// <summary>A local date and time made into an instant with the offset in force then.</summary>
+    private static DateTimeOffset WallClock(DateTime local) =>
+        new(local, TimeZoneInfo.Local.GetUtcOffset(local));
 
     /// <summary>Drops the fraction, leaving an instant on a whole second.</summary>
     private static DateTimeOffset WholeSecond(DateTimeOffset moment) =>
@@ -462,23 +471,24 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
         Commit();
     }
 
-    /// <summary>True while a particular day has been chosen rather than "the next one".</summary>
-    public bool HasDate => Date is not null;
-
-    partial void OnDateChanged(DateTimeOffset? value)
-    {
-        OnPropertyChanged(nameof(HasDate));
-        Reschedule();
-    }
-
     /// <summary>
-    /// Puts the alarm back to "the next time the clock reads that".
+    /// Whether this alarm is for a particular day, or for the next time the
+    /// clock reads its time.
     ///
-    /// A DatePicker offers no way to un-pick a day, so without this the date is
-    /// only optional until the first time anybody touches it.
+    /// A toggle rather than an empty date field. A DatePicker cannot be
+    /// un-picked, and the button that used to do it sat beside the date reading
+    /// as more of the date — "September 8 2026  Any day". The picker now stays
+    /// where it is and goes quiet, so the control that governs it is the only
+    /// thing that moves.
+    ///
+    /// The chosen day is kept while the toggle is off, so turning it back on
+    /// returns the day you had rather than an empty box.
     /// </summary>
-    [RelayCommand]
-    private void ClearDate() => Date = null;
+    [ObservableProperty] private bool _usesDate;
+
+    partial void OnUsesDateChanged(bool value) => Reschedule();
+
+    partial void OnDateChanged(DateTimeOffset? value) => Reschedule();
 
     partial void OnTimeChanged(TimeSpan? value) => Reschedule();
 
@@ -527,18 +537,13 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
 
         if (kind == AlarmSchedule.OnceKind)
         {
-            // No date is a choice rather than a half-finished edit: it means the
-            // next time the clock reads that, which is what "wake me at seven"
-            // means. Picking a date is for the times it is not.
-            if (Date is { } date)
-            {
-                var local = date.Date + time;
-                at = new DateTimeOffset(local, TimeZoneInfo.Local.GetUtcOffset(local));
-            }
-            else
-            {
-                at = AlarmOccurrence.NextTimeOfDay(time, DateTimeOffset.Now);
-            }
+            // The toggle decides, not whether the picker happens to hold a
+            // value — it keeps the chosen day while switched off so that
+            // switching it back on returns the day you had. Off means the next
+            // time the clock reads that, which is what "wake me at seven" means.
+            at = UsesDate && Date is { } date
+                ? WallClock(date.Date + time)
+                : AlarmOccurrence.NextTimeOfDay(time, DateTimeOffset.Now);
         }
 
         if (kind == AlarmSchedule.IntervalKind)
@@ -565,6 +570,11 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
         // changing back writes them again from what is still on the controls.
         schedule.At = at;
         schedule.EveryMinutes = every;
+
+        // Recorded so the screen shows the toggle the way it was left, and so
+        // that changing the time later re-resolves rather than keeping a day
+        // that was never chosen. Only a one-off has the question.
+        schedule.OnDate = kind == AlarmSchedule.OnceKind ? UsesDate : null;
 
         schedule.TimeOfDay = kind is AlarmSchedule.DailyKind or AlarmSchedule.WeeklyKind
             ? time

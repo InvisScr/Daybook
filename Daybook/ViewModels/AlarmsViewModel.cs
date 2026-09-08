@@ -206,6 +206,12 @@ public partial class AlarmsViewModel : ViewModelBase
             Schedule = new AlarmSchedule
             {
                 At = AlarmOccurrence.NextTimeOfDay(TimeSpan.FromHours(7), DateTimeOffset.Now),
+
+                // No day chosen, so the screen opens with the toggle off and
+                // changing the time moves the alarm with it. Somebody who wants
+                // a particular day says so; nobody should have to say "yes, the
+                // next one" to get the ordinary thing.
+                OnDate = false,
             },
         };
 

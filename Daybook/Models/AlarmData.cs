@@ -62,6 +62,22 @@ public sealed class AlarmSchedule
     [JsonPropertyName("at")] public DateTimeOffset? At { get; set; }
 
     /// <summary>
+    /// For <c>once</c>: whether the alarm was set for a particular day, or means
+    /// "the next time the clock reads that".
+    ///
+    /// <see cref="At"/> is a concrete instant either way, so this changes
+    /// nothing about when the alarm fires — it records which of the two the user
+    /// asked for, so the screen can show the toggle the way they left it and so
+    /// that changing the time re-resolves rather than keeping a day they never
+    /// chose.
+    ///
+    /// Absent means <c>true</c>: every alarm written before this existed had its
+    /// date picked by hand, and reading them as "any day" would quietly move
+    /// them the first time one was edited.
+    /// </summary>
+    [JsonPropertyName("onDate")] public bool? OnDate { get; set; }
+
+    /// <summary>
     /// For <c>daily</c> and <c>weekly</c>: the time of day, as wall clock.
     ///
     /// Deliberately not an offset. "Every day at 07:00" means seven in the

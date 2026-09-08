@@ -5556,7 +5556,12 @@ if (entry is not null)
 
         // ---- The date is optional, and means "the next one" when left out ----
         {
-            // Pin a day well ahead, then take it away again.
+            // A new alarm has no day chosen: the ordinary case should not have
+            // to be asked for.
+            Check("a new alarm is not pinned to a day", !openAlarm.UsesDate);
+
+            // Pin a day well ahead, then turn it back off.
+            openAlarm.UsesDate = true;
             openAlarm.Date = DateTimeOffset.Now.Date.AddDays(5);
             openAlarm.Time = new TimeSpan(6, 45, 0);
             Pump();
@@ -5565,18 +5570,37 @@ if (entry is not null)
                 Stored(dataDir).Schedule.At!.Value.ToLocalTime().Date
                     == DateTime.Now.Date.AddDays(5),
                 $"{Stored(dataDir).Schedule.At}");
-            Check("and the screen knows a day was chosen", openAlarm.HasDate);
+            Check("and that choice is written down, not just shown",
+                Stored(dataDir).Schedule.OnDate == true);
 
-            // A DatePicker cannot be un-picked, so there is a control for it.
-            var clearDate = alarmWindow.GetVisualDescendants().OfType<Button>()
-                .FirstOrDefault(b => b.Name == "ClearDate");
-            Check("a chosen day can be taken back off", clearDate is not null
-                && clearDate.IsEffectivelyVisible);
+            // The toggle is the control, and the picker stays where it is —
+            // greyed rather than gone, so the layout does not jump.
+            var useDate = alarmWindow.GetVisualDescendants().OfType<CheckBox>()
+                .FirstOrDefault(c => c.Name == "UseDate");
+            var picker = alarmWindow.GetVisualDescendants().OfType<DatePicker>()
+                .FirstOrDefault(d => d.IsEffectivelyVisible);
 
-            clearDate!.Command!.Execute(clearDate.CommandParameter);
+            Check("the day is governed by a toggle", useDate is not null
+                && useDate.IsEffectivelyVisible && useDate.IsChecked == true);
+            Check("and the picker is live while it is on",
+                picker is not null && picker.IsEffectivelyVisible && picker.IsEnabled);
+
+            useDate!.IsChecked = false;
             Pump();
 
-            Check("clearing it leaves no day chosen", !openAlarm.HasDate);
+            Check("turning it off leaves no day chosen", !openAlarm.UsesDate);
+            Check("and the picker stays put rather than vanishing",
+                picker!.IsEffectivelyVisible && !picker.IsEnabled);
+
+            // Being disabled is not enough on its own. The theme dims a
+            // DatePicker so little that both states render the same picture —
+            // same text, same weight — so a picker that is only there for
+            // reference still reads as one to click.
+            Check("and is visibly out of use, not merely inert",
+                picker.Opacity < 0.6, $"{picker.Opacity}");
+            Check("while the day itself is remembered, ready to come back",
+                openAlarm.Date == DateTimeOffset.Now.Date.AddDays(5),
+                $"{openAlarm.Date}");
 
             // The whole point: no date means the next time the clock reads that.
             var expected = AlarmOccurrence.NextTimeOfDay(new TimeSpan(6, 45, 0), DateTimeOffset.Now);
@@ -5586,14 +5610,26 @@ if (entry is not null)
             Check("which is today or tomorrow, never further",
                 (Stored(dataDir).Schedule.At!.Value.ToLocalTime().Date - DateTime.Now.Date).TotalDays <= 1);
 
-            // The hint replaces the clear button, so the screen always says
-            // which of the two it is doing.
+            // The hint appears in place of nothing, so the screen always says
+            // which of the two it is doing rather than leaving a greyed field
+            // to be interpreted.
             var hint = alarmWindow.GetVisualDescendants().OfType<TextBlock>()
                 .FirstOrDefault(t => t.Name == "DateHint");
-            Check("and the screen says so where the day used to be",
+            Check("and the screen says what it does instead",
                 hint is not null && hint.IsEffectivelyVisible, $"{hint?.Text}");
-            Check("while the button to clear it has gone",
-                clearDate.IsEffectivelyVisible == false);
+
+            // Turning it back on returns the day that was kept, rather than an
+            // empty box to fill in again.
+            useDate.IsChecked = true;
+            Pump();
+            Capture(alarmWindow, "alarm-date-on");
+            Check("turning it back on returns the day it had",
+                Stored(dataDir).Schedule.At!.Value.ToLocalTime().Date
+                    == DateTime.Now.Date.AddDays(5),
+                $"{Stored(dataDir).Schedule.At}");
+
+            useDate.IsChecked = false;
+            Pump();
 
             // Changing the time with no date re-resolves rather than keeping a
             // stale day.
@@ -5607,7 +5643,7 @@ if (entry is not null)
             openAlarm.Time = new TimeSpan(6, 45, 0);
             Pump();
 
-            Capture(alarmWindow, "alarm-date-optional");
+            Capture(alarmWindow, "alarm-date-off");
         }
 
         // ---- Every day ----

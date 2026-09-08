@@ -263,9 +263,25 @@ the moment you are setting it is not a request for it to go off while your hand
 is still on the control, and it is the same instinct that stops a new alarm
 defaulting to the current minute.
 
-A `DatePicker` offers no way to un-pick a day, so the screen carries a control
-for it. Without one the date would be optional only until the first time anybody
-touched it, which is not optional at all.
+A `DatePicker` offers no way to un-pick a day, so the screen carries **a toggle**
+— *On a particular day* — rather than a button that empties the field. The first
+attempt was such a button, sitting beside the date, and it read as more of the
+date: "September 8 2026  Any day". A control that governs a field should not look
+like part of its value.
+
+The picker stays where it is when the toggle is off, greyed rather than gone, so
+the layout does not jump and the day you chose is still visible. That day is kept
+while the toggle is off, so turning it back on returns what you had instead of an
+empty box. Disabling it is not enough on its own: the theme dims a `DatePicker`
+so slightly that both states render the same picture, so it is faded explicitly —
+a field that is only there for reference should look like one.
+
+Which of the two an alarm means is **recorded** (`AlarmSchedule.OnDate`). `At` is
+a concrete instant either way, so this changes nothing about when the alarm
+fires; it is what lets the screen show the toggle as it was left, and what makes
+changing the time re-resolve rather than keep a day nobody chose. Absent means
+"a day was picked", because every alarm written before the toggle existed had
+one.
 
 New alarms default to **the next seven o'clock** rather than tomorrow's. Always
 tomorrow was too far the other way: an alarm set at five in the morning almost
