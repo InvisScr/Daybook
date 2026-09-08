@@ -4286,6 +4286,24 @@ if (!OperatingSystem.IsWindows())
         Check("but it is recorded as missed so the screen can list it",
             svc.Data.Alarms[0].Outcome == AlarmOutcome.Missed, svc.Data.Alarms[0].Outcome);
         Check("and it reports the time it was due", svc.Data.Alarms[0].FiredAt == due);
+
+        // Missed is a moment gone, exactly as much as rung is. A one-off that
+        // nobody heard must not sit there switched on waiting for the next time
+        // the clock reads that time — that would turn the alarm you slept
+        // through into a daily one, which is the whole thing being fixed.
+        Check("a missed one-off is switched off too, not left waiting for the next 7:00",
+            !svc.Data.Alarms[0].IsEnabled);
+
+        // And it still says so. The switch going off must not take the report
+        // with it: this is the alarm most worth reading about.
+        Check("while still being listed among the missed",
+            svc.Data.Alarms[0].HasMissedReport);
+        Check("saying what happened rather than merely that it is off",
+            AlarmSummary.SummaryText(svc.Data.Alarms[0]).Contains("Missed"),
+            AlarmSummary.SummaryText(svc.Data.Alarms[0]));
+        Check("and naming itself in the roll call",
+            AlarmSummary.MissedLine(svc.Data.Alarms[0]).StartsWith("Long gone", StringComparison.Ordinal),
+            AlarmSummary.MissedLine(svc.Data.Alarms[0]));
     }
 
     // The heartbeat has to reach the disk, or every gap looks like a sleep.
