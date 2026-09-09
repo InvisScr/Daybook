@@ -97,11 +97,11 @@
                     <StackPanel DockPanel.Dock="Bottom" Spacing="0" Name="Clock"
                                 ToolTip.Tip="Current time">
                         <TextBlock Name="ClockTime" Text="{Binding ClockTime}"
-                                   FontSize="15" FontWeight="SemiBold"
+                                   FontSize="19" FontWeight="SemiBold"
                                    Foreground="{DynamicResource AppText}"
                                    HorizontalAlignment="Center" />
                         <TextBlock Name="ClockMeridiem" Text="{Binding ClockMeridiem}"
-                                   FontSize="10" LetterSpacing="1"
+                                   FontSize="12" LetterSpacing="1"
                                    Foreground="{DynamicResource AppTextMuted}"
                                    HorizontalAlignment="Center" />
                     </StackPanel>
