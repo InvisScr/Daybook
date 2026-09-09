@@ -6806,22 +6806,41 @@ if (entry is not null)
         alarmsScreen.StatusMessage?.Contains("Take pills") == true, alarmsScreen.StatusMessage);
 
     // ---- Two alarms: each row opens its own ----
-    alarmsScreen.NewAlarmCommand.Execute(null);
-    Pump();
-    var morningScreen = (AlarmViewModel)alarmVm.Current!;
-    morningScreen.Label = "Morning";
-    morningScreen.Time = new TimeSpan(6, 0, 0);
-    Pump();
-    morningScreen.CloseCommand.Execute(null);
-    Pump();
+    //
+    // Both are pinned to the same day, and that is not tidiness. A one-off with
+    // no day means "the next time the clock reads that", so a 06:00 alarm made
+    // at noon is set for tomorrow while a 21:00 one is set for tonight — and the
+    // list, which sorts by when an alarm actually goes off, puts the evening
+    // first. Correct behaviour, but it made the ordering check below depend on
+    // the hour the suite happened to run at: it passed before six in the
+    // morning and failed for the rest of the day. Pinning the day fixes when
+    // each one fires, so "morning before evening" is true at every hour.
+    // The evening one is made first, and that is not arbitrary either: made in
+    // the order they fire, the sorted list and the order they were added are the
+    // same list, and the check below would pass just as well with the sorting
+    // taken out. Made backwards, only sorting can put the morning on top.
+    var sameDay = DateTimeOffset.Now.Date.AddDays(1);
 
     alarmsScreen.NewAlarmCommand.Execute(null);
     Pump();
     var eveningScreen = (AlarmViewModel)alarmVm.Current!;
     eveningScreen.Label = "Evening";
+    eveningScreen.UsesDate = true;
+    eveningScreen.Date = sameDay;
     eveningScreen.Time = new TimeSpan(21, 0, 0);
     Pump();
     eveningScreen.CloseCommand.Execute(null);
+    Pump();
+
+    alarmsScreen.NewAlarmCommand.Execute(null);
+    Pump();
+    var morningScreen = (AlarmViewModel)alarmVm.Current!;
+    morningScreen.Label = "Morning";
+    morningScreen.UsesDate = true;
+    morningScreen.Date = sameDay;
+    morningScreen.Time = new TimeSpan(6, 0, 0);
+    Pump();
+    morningScreen.CloseCommand.Execute(null);
     Pump();
 
     Check("both alarms are listed", alarmsScreen.Alarms.Count == 2);
@@ -6830,7 +6849,8 @@ if (entry is not null)
     var evening = alarmsScreen.Alarms.First(c => c.Label == "Evening");
 
     Check("and the list is sorted by when they go off",
-        ReferenceEquals(alarmsScreen.Alarms[0], morning));
+        ReferenceEquals(alarmsScreen.Alarms[0], morning),
+        $"{morning.Alarm.Schedule.At:g} then {evening.Alarm.Schedule.At:g}");
 
     var eveningRow = RowFor(evening);
     eveningRow!.Command!.Execute(eveningRow.CommandParameter);
