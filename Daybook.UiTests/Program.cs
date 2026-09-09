@@ -2104,6 +2104,48 @@ int anchorToSurviveDisk;
     Pump();
     Check("hiding by hand still works", !folder.IsFindReplaceVisible);
 
+    // ---- The Find button lands the caret in the box ----
+    //
+    // The panel opening is only half of what the click asked for: the next
+    // thing the person does is type the term. The button used to bind
+    // FindReplace.ShowCommand directly, which opened the panel and left focus
+    // behind in the editor, so the first typed characters went into the
+    // document. Clicked for real, because the bug was in the wiring — calling
+    // the command from here would pass either way.
+    {
+        var findButton = main.GetVisualDescendants().OfType<Button>()
+            .FirstOrDefault(b => b.Content as string == "Find");
+        var findBoxForClick = main.GetVisualDescendants().OfType<TextBox>()
+            .FirstOrDefault(t => t.Name == "FindBox");
+
+        Check("the Find button is on the status bar", findButton is not null);
+
+        if (findButton is not null && findBoxForClick is not null)
+        {
+            // Focus starts somewhere else, or the check proves nothing.
+            var editorForFind = main.GetVisualDescendants().OfType<TextBox>()
+                .FirstOrDefault(t => t.Name == "Editor");
+            editorForFind?.Focus();
+            Pump();
+            Check("focus starts in the editor, not the find box",
+                findBoxForClick.IsFocused == false);
+
+            var buttonCentre = (findButton.TranslatePoint(default, main) ?? default)
+                + new Point(findButton.Bounds.Width / 2, findButton.Bounds.Height / 2);
+            main.MouseDown(buttonCentre, MouseButton.Left);
+            main.MouseUp(buttonCentre, MouseButton.Left);
+            Pump();
+
+            Check("clicking Find opens the panel", folder.IsFindReplaceVisible);
+            Check("and the caret is waiting in the find box",
+                findBoxForClick.IsFocused);
+            Capture(main, "find-opened-by-button-focused");
+
+            folder.FindReplace.Hide();
+            Pump();
+        }
+    }
+
     // Leave the active tab where the later close/reopen assertions expect it.
     folder.ActiveTab = folder.Tabs.First(t => t.Title == "Bank");
     Pump();

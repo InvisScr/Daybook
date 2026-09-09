@@ -437,9 +437,12 @@
                 <TextBlock Grid.Column="0" Text="{Binding StatusMessage}" Classes="muted"
                            VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">
+                    <!-- Click, not the command directly: opening the panel and
+                         landing the caret in it are one action to the person
+                         pressing this, the same as Ctrl+F and the menu item. -->
                     <Button Content="Find" Classes="flat" ToolTip.Tip="Find and replace (Ctrl+F)"
                             IsEnabled="{Binding ShowEditor}"
-                            Command="{Binding FindReplace.ShowCommand}" />
+                            Click="OnShowFind" />
                     <Button Content="Save" Classes="flat" ToolTip.Tip="Ctrl+S"
                             Command="{Binding SaveCommand}" />
                 </StackPanel>
