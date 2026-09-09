@@ -7,8 +7,23 @@
         <Style Selector="ListBox.themes ListBoxItem"><Setter Property="Background" Value="Transparent"/><Setter Property="Padding" Value="4"/><Setter Property="Margin" Value="0,0,8,8"/><Setter Property="CornerRadius" Value="8"/></Style>
         <Style Selector="ListBox.themes ListBoxItem:selected /template/ ContentPresenter"><Setter Property="Background" Value="{DynamicResource AppAccentDim}"/></Style>
         <Style Selector="ListBox.themes ListBoxItem:pointerover /template/ ContentPresenter"><Setter Property="Background" Value="{DynamicResource AppSurfaceHover}"/></Style>
-        <Style Selector="TabControl.settings-tabs TabStrip"><Setter Property="Width" Value="142"/><Setter Property="Margin" Value="0,0,18,0"/></Style>
-        <Style Selector="TabControl.settings-tabs TabItem"><Setter Property="HorizontalContentAlignment" Value="Left"/><Setter Property="FontSize" Value="15"/><Setter Property="Padding" Value="12,9"/></Style>
+        <!-- The tab column down the left side.
+             A TabControl lays its headers out in a WrapPanel by default, so a
+             sixth tab silently started a *second* column beside the first —
+             Storage moved up next to Appearance, and only a screenshot said so.
+             A left-placed strip is one column by definition, hence the
+             StackPanel. (The `TabStrip` selector this replaces matched nothing
+             at all in Avalonia 12: there is no TabStrip in the template, so the
+             width it set was never applied either.) -->
+        <Style Selector="TabControl.settings-tabs">
+            <Setter Property="ItemsPanel">
+                <ItemsPanelTemplate><StackPanel Orientation="Vertical" Width="142" Margin="0,0,18,0"/></ItemsPanelTemplate>
+            </Setter>
+        </Style>
+        <!-- Sized so six tabs fit the card's height in one column. MinHeight is
+             the setter that matters: Fluent gives a TabItem one of its own, and
+             it wins over any padding smaller than it. -->
+        <Style Selector="TabControl.settings-tabs TabItem"><Setter Property="HorizontalContentAlignment" Value="Left"/><Setter Property="FontSize" Value="14"/><Setter Property="Padding" Value="12,7"/><Setter Property="MinHeight" Value="40"/></Style>
         <Style Selector="Border.setting-card"><Setter Property="Background" Value="{DynamicResource AppBackground}"/><Setter Property="BorderBrush" Value="{DynamicResource AppBorder}"/><Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="8"/><Setter Property="Padding" Value="14"/></Style>
     </UserControl.Styles>
 
@@ -40,6 +55,19 @@
                         <TextBlock Classes="faint" TextWrapping="Wrap" Text="Custom themes are marked ✎. Theme changes are visible and saved immediately."/>
                     </StackPanel>
                 </ScrollViewer>
+            </TabItem>
+
+            <TabItem Header="Sorting">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel Spacing="12" Margin="0,0,8,0">
+                    <StackPanel Spacing="3"><TextBlock Text="Sorting" Classes="h2"/><TextBlock Text="How your folders, trackers and documents are listed." Classes="faint"/></StackPanel>
+                    <Border Classes="setting-card"><StackPanel Spacing="7">
+                        <TextBlock Text="Lists"/>
+                        <CheckBox Name="AlwaysSortByRecentBox" Content="Always sort by most recent"
+                                  IsChecked="{Binding AlwaysSortByRecent}"/>
+                        <TextBlock Classes="faint" TextWrapping="Wrap" Text="Folders, trackers and the documents inside a folder are listed newest first, and cannot be dragged into an order while this is on."/>
+                        <TextBlock Classes="faint" TextWrapping="Wrap" Text="Turning it on does not discard an order you have arranged: it is kept, and comes back when you turn this off again."/>
+                    </StackPanel></Border>
+                </StackPanel></ScrollViewer>
             </TabItem>
 
             <TabItem Header="Editor">

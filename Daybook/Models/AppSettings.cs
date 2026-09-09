@@ -46,6 +46,19 @@ public sealed class AppSettings
     [JsonPropertyName("copyOnInsert")] public bool CopyPasswordOnInsert { get; set; } = true;
 
     /// <summary>
+    /// When true, every list — folders, trackers and the documents inside a
+    /// folder — shows most recently changed first and cannot be dragged into an
+    /// order by hand.
+    ///
+    /// Off by default, which is the arrangement the lists were given when they
+    /// became draggable. Turning it on does not discard the manual order: it is
+    /// left in <c>order.json</c> (and, for documents, in the file itself)
+    /// untouched, so switching back restores the arrangement rather than an
+    /// arbitrary one.
+    /// </summary>
+    [JsonPropertyName("alwaysSortByRecent")] public bool AlwaysSortByRecent { get; set; }
+
+    /// <summary>
     /// Point size of the document editor's text. Only the editor scales — the
     /// surrounding chrome is deliberately left alone so a large reading size
     /// does not push the toolbars and lists out of shape.

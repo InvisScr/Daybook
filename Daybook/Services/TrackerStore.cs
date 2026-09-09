@@ -47,7 +47,12 @@ public sealed class TrackerStore
 
         if (createIfMissing) VaultFileIo.CreateRestrictedDirectory(RootDirectory);
         VaultFileIo.TryRestrictDirectory(RootDirectory);
+
+        Order = new ListOrderStore(RootDirectory);
     }
+
+    /// <summary>The order the user has dragged the tracker list into. See <see cref="VaultStore.Order"/>.</summary>
+    public ListOrderStore Order { get; }
 
     public bool RootExists => Directory.Exists(RootDirectory);
 
@@ -55,7 +60,8 @@ public sealed class TrackerStore
     public string DefaultPath => Path.Combine(RootDirectory, DefaultFileName);
 
     /// <summary>
-    /// Lists every tracker file, newest first. Unreadable or corrupt files are
+    /// Lists every tracker file, in the user's order — most recently changed
+    /// first until they arrange it themselves. Unreadable or corrupt files are
     /// skipped rather than taking down the caller.
     /// </summary>
     public List<TrackerEntry> List()
@@ -75,7 +81,8 @@ public sealed class TrackerStore
                 // A malformed file should not hide the healthy ones.
             }
         }
-        return entries.OrderByDescending(e => e.Modified).ToList();
+        return Order.Arrange(
+            ListOrderStore.Kind.Trackers, entries, e => e.FilePath, e => e.Modified);
     }
 
     /// <summary>Reads the envelope. Does not decrypt anything.</summary>

@@ -1724,6 +1724,266 @@ var store = new VaultStore(root);
         Directory.EnumerateFiles(to, "*" + VaultStore.Extension).Count() == 3);
 }
 
+// ---- The order the lists are dragged into ----
+{
+    var orderDir = Path.Combine(root, "order");
+    Directory.CreateDirectory(orderDir);
+
+    var orderStore = new VaultStore(orderDir);
+
+    // Created oldest first, then backdated so "most recent" is unambiguous.
+    // Real files: the whole point is that the order is keyed to what is on disk.
+    var alpha = orderStore.CreateFolder("Alpha");
+    var beta = orderStore.CreateFolder("Beta");
+    var gamma = orderStore.CreateFolder("Gamma");
+
+    void Backdate(string path, int daysAgo)
+    {
+        var file = orderStore.ReadFile(path);
+        file.Modified = DateTime.UtcNow.AddDays(-daysAgo);
+        orderStore.Save(path, file);
+    }
+
+    Backdate(alpha, 3);
+    Backdate(beta, 2);
+    Backdate(gamma, 1);
+
+    string Listed(VaultStore s) => string.Join(", ", s.ListFolders().Select(f => f.Title));
+
+    // The migration case: no order file yet, so the list is exactly the
+    // most-recently-changed order it has always had.
+    Check("with no order file, folders list newest first",
+        Listed(new VaultStore(orderDir)) == "Gamma, Beta, Alpha", Listed(new VaultStore(orderDir)));
+    Check("and no order file is written just by listing",
+        !File.Exists(Path.Combine(orderDir, VaultFileIo.OrderFileName)));
+
+    // Arrange the other way round.
+    var order = new ListOrderStore(orderDir);
+    Check("recording an order reports success",
+        order.Remember(ListOrderStore.Kind.Folders, new[] { alpha, beta, gamma }));
+
+    Check("a fresh store reads the recorded order",
+        Listed(new VaultStore(orderDir)) == "Alpha, Beta, Gamma", Listed(new VaultStore(orderDir)));
+
+    // Recency would put Gamma first; touching it must not move it any more.
+    Backdate(gamma, 0);
+    Check("editing a folder no longer reshuffles the list",
+        Listed(new VaultStore(orderDir)) == "Alpha, Beta, Gamma", Listed(new VaultStore(orderDir)));
+
+    // ---- A new folder has no place in the file yet ----
+    var delta = orderStore.CreateFolder("Delta");
+    Check("a folder the order file has never seen goes to the top",
+        Listed(new VaultStore(orderDir)) == "Delta, Alpha, Beta, Gamma",
+        Listed(new VaultStore(orderDir)));
+
+    // ---- Names left behind by a deletion ----
+    orderStore.DeleteFolder(beta);
+    Check("a deleted folder's name in the file disturbs nothing",
+        Listed(new VaultStore(orderDir)) == "Delta, Alpha, Gamma",
+        Listed(new VaultStore(orderDir)));
+
+    // ---- Folders and trackers share the file without treading on each other ----
+    //
+    // Each store holds its own instance of the order store, so the copy in
+    // memory goes stale the moment the other list saves. Writing that stale copy
+    // back would silently revert the other screen's order — which is why
+    // Remember re-reads before it writes, and is what this pins.
+    var trackerStore = new TrackerStore(orderDir);
+    var one = trackerStore.Create("Steps");
+    var two = trackerStore.Create("Water");
+
+    var foldersNow = new ListOrderStore(orderDir);
+    var trackersNow = new ListOrderStore(orderDir);   // deliberately a second, independent copy
+
+    foldersNow.Remember(ListOrderStore.Kind.Folders, new[] { delta, gamma, alpha });
+    trackersNow.Remember(ListOrderStore.Kind.Trackers, new[] { two, one });
+
+    var reread = new ListOrderStore(orderDir);
+    Check("the tracker order was written",
+        string.Join(", ", reread.Stored(ListOrderStore.Kind.Trackers))
+            == "Water.swt, Steps.swt",
+        string.Join(", ", reread.Stored(ListOrderStore.Kind.Trackers)));
+    // By name, not by count: the stale copy this guards against holds three
+    // folder names too — the previous three, in the previous order — so a count
+    // passes against exactly the bug being tested.
+    Check("and the folder order written a moment earlier survived it",
+        string.Join(", ", reread.Stored(ListOrderStore.Kind.Folders))
+            == string.Join(", ", new[] { delta, gamma, alpha }.Select(Path.GetFileName)),
+        string.Join(", ", reread.Stored(ListOrderStore.Kind.Folders)));
+    Check("both lists come out in their own recorded order",
+        Listed(new VaultStore(orderDir)) == "Delta, Gamma, Alpha"
+        && string.Join(", ", new TrackerStore(orderDir).List().Select(t => t.Title))
+            == "Water, Steps",
+        Listed(new VaultStore(orderDir)) + " | "
+            + string.Join(", ", new TrackerStore(orderDir).List().Select(t => t.Title)));
+
+    // ---- The file counts as one of ours ----
+    //
+    // An unrecognised file in the vault directory switches off the hardening for
+    // every encrypted file beside it, so a new file name has to be registered.
+    Check("the order file is recognised as managed",
+        VaultFileIo.IsManagedFileName(VaultFileIo.OrderFileName));
+
+    if (!OperatingSystem.IsWindows())
+    {
+        Check("the order file is written 0600",
+            File.GetUnixFileMode(Path.Combine(orderDir, VaultFileIo.OrderFileName))
+                == (UnixFileMode.UserRead | UnixFileMode.UserWrite),
+            File.GetUnixFileMode(Path.Combine(orderDir, VaultFileIo.OrderFileName)).ToString());
+
+        var mode = File.GetUnixFileMode(orderDir);
+        Check("and the directory it is in stays owner-only",
+            mode == (UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute),
+            mode.ToString());
+    }
+
+    // ---- A damaged order file costs an arrangement, not the folders ----
+    //
+    // Backdated first so the expected order cannot come out of two files created
+    // milliseconds apart: Delta and Gamma were, and which of them sorted first
+    // was a coin toss.
+    Backdate(delta, 5);
+
+    // Still the recorded order at this point, and deliberately not the recency
+    // one — so the check below can only pass if the damaged file really did
+    // change the answer.
+    Check("the recorded order is in force before the file is damaged",
+        Listed(new VaultStore(orderDir)) == "Delta, Gamma, Alpha",
+        Listed(new VaultStore(orderDir)));
+
+    File.WriteAllText(Path.Combine(orderDir, VaultFileIo.OrderFileName), "{ this is not json");
+    Check("an unreadable order file falls back to newest first",
+        Listed(new VaultStore(orderDir)) == "Gamma, Alpha, Delta",
+        Listed(new VaultStore(orderDir)));
+    Check("and the folders themselves are all still there",
+        new VaultStore(orderDir).ListFolders().Count == 3);
+}
+
+// ---- "Always sort by most recent" ----
+//
+// The preference overrides the arrangement without destroying it. That is the
+// whole promise made in the settings dialog, and the thing that would be
+// expensive to get wrong: an order the user spent time on, silently gone.
+{
+    var sortDir = Path.Combine(root, "always-recent");
+    Directory.CreateDirectory(sortDir);
+
+    var sortStore = new VaultStore(sortDir);
+    var one = sortStore.CreateFolder("One");
+    var two = sortStore.CreateFolder("Two");
+    var three = sortStore.CreateFolder("Three");
+
+    void Stamp(string path, int daysAgo)
+    {
+        var file = sortStore.ReadFile(path);
+        file.Modified = DateTime.UtcNow.AddDays(-daysAgo);
+        sortStore.Save(path, file);
+    }
+
+    Stamp(one, 3);
+    Stamp(two, 2);
+    Stamp(three, 1);
+
+    // An arrangement that is deliberately the opposite of recency.
+    new ListOrderStore(sortDir).Remember(ListOrderStore.Kind.Folders, new[] { one, two, three });
+
+    string Listed() => string.Join(", ", new VaultStore(sortDir).ListFolders().Select(f => f.Title));
+
+    Check("the arrangement is in force with the preference off",
+        Listed() == "One, Two, Three", Listed());
+
+    try
+    {
+        ListOrderStore.AlwaysSortByRecent = true;
+
+        Check("the preference overrides the arrangement",
+            Listed() == "Three, Two, One", Listed());
+
+        // Editing a folder now moves it, which is the point of the preference.
+        Stamp(one, 0);
+        Check("and the newest edit comes to the top",
+            Listed() == "One, Three, Two", Listed());
+
+        Check("the arrangement is still in the file, untouched",
+            string.Join(", ", new ListOrderStore(sortDir).Stored(ListOrderStore.Kind.Folders))
+                == string.Join(", ", new[] { one, two, three }.Select(Path.GetFileName)),
+            string.Join(", ", new ListOrderStore(sortDir).Stored(ListOrderStore.Kind.Folders)));
+    }
+    finally
+    {
+        // A static that leaked into the blocks below would silently re-sort
+        // every list they check.
+        ListOrderStore.AlwaysSortByRecent = false;
+    }
+
+    Check("turning the preference off brings the arrangement back",
+        Listed() == "One, Two, Three", Listed());
+
+    // ---- Documents: the listing may be sorted, the file may not ----
+    //
+    // A document list sorted in place would be written straight back by Flush,
+    // so turning the preference on would rewrite the order in the vault and
+    // turning it off again would restore nothing.
+    {
+        var tabData = new TabData { Title = "Main" };
+        tabData.Documents = new List<DocumentData>
+        {
+            new() { Title = "Oldest", Modified = DateTime.UtcNow.AddDays(-5) },
+            new() { Title = "Middle", Modified = DateTime.UtcNow.AddDays(-3) },
+            new() { Title = "Newest", Modified = DateTime.UtcNow.AddDays(-1) },
+        };
+
+        var tab = new TabViewModel(tabData);
+
+        string Stored() => string.Join(", ", tab.Documents.Select(d => d.Title));
+        string Shown() => string.Join(", ", tab.VisibleDocuments.Select(d => d.Title));
+
+        Check("the listing follows the stored order with the preference off",
+            Shown() == "Oldest, Middle, Newest", Shown());
+
+        try
+        {
+            ListOrderStore.AlwaysSortByRecent = true;
+            tab.RefreshVisibleOrder();
+
+            Check("the listing sorts newest first with it on", Shown() == "Newest, Middle, Oldest",
+                Shown());
+            Check("while the stored order is left alone", Stored() == "Oldest, Middle, Newest",
+                Stored());
+
+            var written = string.Join(", ", tab.Flush().Documents!.Select(d => d.Title));
+            Check("and a save writes the stored order, not the sorted one",
+                written == "Oldest, Middle, Newest", written);
+        }
+        finally
+        {
+            ListOrderStore.AlwaysSortByRecent = false;
+        }
+
+        tab.RefreshVisibleOrder();
+        Check("the listing returns to the stored order", Shown() == "Oldest, Middle, Newest", Shown());
+
+        // The listing is the same objects, so the open document survives a
+        // re-sort rather than being reselected by position.
+        Check("the listing holds the very same documents",
+            tab.VisibleDocuments.SequenceEqual(tab.Documents));
+    }
+
+    // ---- The preference itself has to survive a restart ----
+    {
+        var prefFile = Path.Combine(sortDir, "sorting-settings.json");
+        var service = new SettingsService(prefFile);
+        service.Load();
+        service.Current.AlwaysSortByRecent = true;
+        service.Save();
+
+        var reloaded = new SettingsService(prefFile);
+        reloaded.Load();
+        Check("the sort preference survives a reload", reloaded.Current.AlwaysSortByRecent);
+        Check("and is off by default", !new AppSettings().AlwaysSortByRecent);
+    }
+}
+
 // ---- Directories are not world-readable ----
 if (!OperatingSystem.IsWindows())
 {

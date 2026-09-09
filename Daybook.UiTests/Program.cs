@@ -778,6 +778,324 @@ Capture(main, "editor-after-insert");
     }
 }
 
+// ---- Drag a document to a new place in the listing ----
+//
+// Driven through the headless input stack rather than by calling MoveDocument,
+// so the hit-testing, the threshold and the drop-line arithmetic are exercised
+// rather than assumed. A reorder that can only be reached from the view model is
+// not the feature that was asked for.
+{
+    var docList = main.GetVisualDescendants().OfType<ListBox>()
+        .FirstOrDefault(l => l.Name == "DocList");
+    var layer = main.GetVisualDescendants().OfType<Canvas>()
+        .FirstOrDefault(c => c.Name == "DragLayer");
+    var ghost = main.GetVisualDescendants().OfType<Border>()
+        .FirstOrDefault(b => b.Name == "DragGhost");
+    var dropLine = main.GetVisualDescendants().OfType<Border>()
+        .FirstOrDefault(b => b.Name == "DropLine");
+    var ghostTitle = main.GetVisualDescendants().OfType<TextBlock>()
+        .FirstOrDefault(t => t.Name == "GhostTitle");
+
+    Check("document listing found", docList is not null);
+    Check("drag layer found", layer is not null);
+    Check("drag ghost found", ghost is not null);
+    Check("drop line found", dropLine is not null);
+
+    if (docList is not null && layer is not null && ghost is not null &&
+        dropLine is not null && ghostTitle is not null)
+    {
+        var tab = folder.ActiveTab!;
+        var alpha = folder.ActiveDocument!;          // "Email logins"
+        var bravo = tab.AddDocument("Bravo");
+        var charlie = tab.AddDocument("Charlie");
+        var delta = tab.AddDocument("Delta");
+        Pump();
+
+        string Order() => string.Join(", ", tab.Documents.Select(d => d.Title));
+
+        Check("four documents to reorder", tab.Documents.Count == 4, Order());
+
+        ListBoxItem Row(int index) => (ListBoxItem)docList.ContainerFromIndex(index)!;
+
+        // Window coordinates, which is what the input stack takes.
+        Point RowPoint(int index, double fromTop)
+        {
+            var row = Row(index);
+            var origin = row.TranslatePoint(default, main) ?? default;
+            return origin + new Point(row.Bounds.Width / 2, fromTop);
+        }
+
+        Point RowCentre(int index) => RowPoint(index, Row(index).Bounds.Height / 2);
+
+        double RowHeight() => Row(0).Bounds.Height;
+
+        // Where a window point lands on the drag layer, for the checks that are
+        // about what was drawn over the listing rather than about the pointer.
+        Point OnLayer(Point p) => p - (layer.TranslatePoint(default, main) ?? default);
+
+        // A press, a nudge past the threshold, a move to the target, then the
+        // release — with a hook for asserting on what is drawn while the drag is
+        // still in the air. Everything the ghost and the line do disappears on
+        // release, so it cannot be checked afterwards.
+        void DragRow(int from, double grabFromTop, Point to, Action? midDrag = null)
+        {
+            var start = RowPoint(from, grabFromTop);
+
+            main.MouseDown(start, MouseButton.Left);
+            Pump();
+            main.MouseMove(start + new Point(0, 6));
+            Pump();
+            main.MouseMove(to);
+            Pump();
+
+            midDrag?.Invoke();
+
+            main.MouseUp(to, MouseButton.Left);
+            Pump();
+        }
+
+        // A click is not a drag. Checked *while the button is still down*: a
+        // click barely moves, and a row dropped back between its own two
+        // neighbours does not move either, so after the release a listing with
+        // no threshold at all looks exactly like one that has it. What the
+        // threshold actually buys is that the ghost never flickers up under an
+        // ordinary click — which is only visible mid-click.
+        var clickPoint = RowCentre(0);
+        main.MouseDown(clickPoint, MouseButton.Left);
+        main.MouseMove(clickPoint + new Point(0, 1));
+        Pump();
+
+        Check("the pixel of movement inside a click does not lift the document",
+            !ghost.IsVisible);
+
+        main.MouseUp(clickPoint, MouseButton.Left);
+        Pump();
+
+        Check("clicking a document leaves the order alone",
+            Order() == "Email logins, Bravo, Charlie, Delta", Order());
+        Check("clicking a document opens it",
+            ReferenceEquals(folder.ActiveDocument, alpha), folder.ActiveDocument?.Title);
+
+        // ---- Drag the first document down past the last ----
+        var accent = main.TryFindResource("AppAccent", out var accentRes)
+            ? (accentRes as ISolidColorBrush)?.Color
+            : null;
+        Check("theme accent resolved for the drop line", accent is not null);
+
+        var ghostTop = double.NaN;
+        var lineTop = double.NaN;
+        var lineColour = default(Color?);
+        var sourceOpacity = double.NaN;
+        var ghostPixel = default(Color?);
+        var linePixel = default(Color?);
+
+        // Grabbed at the very bottom of the row rather than at its centre, and
+        // dropped just past the middle of the last one, so the ghost hangs
+        // *above* the pointer and the drop line lands a clear dozen pixels below
+        // it. Left at their natural distance the line is under the ghost's own
+        // accent border, and one pixel probe cannot tell which of them it hit.
+        var grab = RowHeight() - 2;
+        var target = RowPoint(3, RowHeight() * 0.55);
+
+        DragRow(0, grab, target, () =>
+        {
+            Check("the ghost appears while dragging", ghost.IsVisible);
+            Check("the ghost carries the dragged document's title",
+                ghostTitle.Text == "Email logins", ghostTitle.Text);
+            Check("the drop line appears while dragging", dropLine.IsVisible);
+            Check("the drop line spans the listing",
+                dropLine.Bounds.Width > layer.Bounds.Width - 20, $"{dropLine.Bounds.Width}");
+
+            ghostTop = Canvas.GetTop(ghost);
+            lineTop = Canvas.GetTop(dropLine);
+            lineColour = (dropLine.Background as ISolidColorBrush)?.Color;
+            sourceOpacity = Row(0).Opacity;
+
+            // Rendered, not merely positioned: a ghost that is never painted
+            // looks identical from up here.
+            //
+            // Probed well to the right of the title and off its own border. Over
+            // the text the reading is a subpixel-antialiasing fringe — a warm
+            // (210,189,159) on a white glyph — which is not any colour in the
+            // theme and made the first version of this check fail against a
+            // ghost that was drawing perfectly.
+            var ghostOrigin = ghost.TranslatePoint(default, main) ?? default;
+            ghostPixel = Sample(main,
+                (int)(ghostOrigin.X + ghost.Bounds.Width - 12),
+                (int)(ghostOrigin.Y + ghost.Bounds.Height / 2));
+
+            var lineOrigin = dropLine.TranslatePoint(default, main) ?? default;
+            linePixel = Sample(main, (int)(lineOrigin.X + 40), (int)lineOrigin.Y);
+
+            Capture(main, "document-drag-in-progress");
+        });
+
+        Check("the dragged row dims in place while it is lifted",
+            sourceOpacity < 0.9, $"{sourceOpacity}");
+        Check("the ghost hangs where it was grabbed, not at the row it left",
+            Math.Abs(ghostTop - (OnLayer(target).Y - grab)) < 3,
+            $"ghost at {ghostTop}, pointer at {OnLayer(target).Y}");
+        Check("the drop line sits below the last row, where the document would land",
+            Math.Abs(lineTop - (OnLayer(RowCentre(3)).Y + RowHeight() / 2)) < 4,
+            $"line at {lineTop}");
+        Check("the drop line is painted in the theme's accent",
+            lineColour == accent, $"{lineColour} vs {accent}");
+        Check("the ghost really renders over the listing",
+            Near(ghostPixel, ThemeManager.Default.SurfaceRaised, 12), Show(ghostPixel));
+        // A wide tolerance: the ghost's drop shadow reaches down over the line,
+        // and the point of the probe is that an accent-coloured line was drawn
+        // there at all, not its exact value — which the check above already has.
+        Check("the drop line really renders",
+            Near(linePixel, ThemeManager.Default.Accent, 40), Show(linePixel));
+
+        Check("the dragged document lands at the end",
+            Order() == "Bravo, Charlie, Delta, Email logins", Order());
+        Check("the drag reports where it put the document",
+            folder.StatusMessage == "Moved “Email logins” to 4 of 4.", folder.StatusMessage);
+        Check("the ghost is gone once the document is put down", !ghost.IsVisible);
+        Check("the drop line is gone once the document is put down", !dropLine.IsVisible);
+        Check("the row it left is no longer dimmed", Row(3).Opacity == 1, $"{Row(3).Opacity}");
+        Check("the dragged document is the one still open",
+            ReferenceEquals(folder.ActiveDocument, alpha), folder.ActiveDocument?.Title);
+
+        // ---- Drag upwards, to the top ----
+        // Above the first row's middle, which is the only gap that means "first".
+        DragRow(3, RowHeight() / 2, RowPoint(0, 2));
+        Check("a document can be dragged back to the top",
+            Order() == "Email logins, Bravo, Charlie, Delta", Order());
+
+        // ---- Dropped where it started, nothing moves ----
+        folder.StatusMessage = "unchanged";
+        DragRow(1, RowHeight() / 2, RowCentre(1));
+        Check("a document dropped on itself stays put",
+            Order() == "Email logins, Bravo, Charlie, Delta", Order());
+        Check("and nothing is reported as moved",
+            folder.StatusMessage == "unchanged", folder.StatusMessage);
+
+        // ---- Escape abandons a drag in flight ----
+        var escStart = RowPoint(0, RowHeight() / 2);
+        main.MouseDown(escStart, MouseButton.Left);
+        main.MouseMove(escStart + new Point(0, 8));
+        Pump();
+        Check("the drag is in the air before Escape", ghost.IsVisible);
+
+        docList.RaiseEvent(new KeyEventArgs
+        {
+            RoutedEvent = InputElement.KeyDownEvent,
+            Key = Key.Escape,
+        });
+        Pump();
+        Check("Escape puts the ghost away", !ghost.IsVisible);
+
+        main.MouseMove(RowCentre(3));
+        main.MouseUp(RowCentre(3), MouseButton.Left);
+        Pump();
+        Check("Escape abandons the move as well as the ghost",
+            Order() == "Email logins, Bravo, Charlie, Delta", Order());
+
+        // ---- The order is part of the file, not of the view ----
+        //
+        // Also the one drag that ends *between* two rows rather than past the
+        // last one. The two are separate arithmetic — a line drawn at the bottom
+        // of the listing says nothing about where it goes for the gaps in the
+        // middle, which is every gap but one.
+        var innerLine = double.NaN;
+
+        DragRow(0, RowHeight() / 2, RowPoint(2, RowHeight() * 0.75),
+            () => innerLine = Canvas.GetTop(dropLine));
+
+        Check("the drop line lands on the boundary between two rows",
+            Math.Abs(innerLine - OnLayer(RowPoint(3, 0)).Y) < 2,
+            $"line at {innerLine}, row boundary at {OnLayer(RowPoint(3, 0)).Y}");
+
+        Check("dragged into the middle", Order() == "Bravo, Charlie, Email logins, Delta", Order());
+
+        var orderStore = new VaultStore();
+        var orderEntry = orderStore.ListFolders().First(f => f.Title == "Passwords");
+        var onDisk = orderStore.OpenUnprotected(orderStore.ReadFile(orderEntry.FilePath));
+        var diskOrder = string.Join(", ",
+            onDisk.Tabs.First(t => t.Id == tab.Id).Documents!.Select(d => d.Title));
+        Check("the new order is on disk without waiting to be saved",
+            diskOrder == "Bravo, Charlie, Email logins, Delta", diskOrder);
+
+        Capture(main, "document-listing-reordered");
+
+        // ---- "Always sort by most recent", applied to this listing ----
+        //
+        // Asserted on the ListBox rather than on the tab, because what changed
+        // is which collection the listing binds to: the documents are shown in
+        // one order and stored in another, and only the control can say which
+        // one reached the screen.
+        {
+            // Distinct modified times, made by actually saving: a document's
+            // time is stamped when it is flushed, so this is the same path a
+            // real edit takes. Delta ends up newest, then Bravo.
+            bravo.Content = "bravo edit";
+            folder.Save();
+            delta.Content = "delta edit";
+            folder.Save();
+            Pump();
+
+            string Shown() => string.Join(", ", docList.Items
+                .OfType<DocumentViewModel>().Select(d => d.Title));
+
+            var arranged = Shown();
+            Check("the listing shows the arranged order before the preference",
+                arranged == Order(), $"{arranged} vs {Order()}");
+
+            try
+            {
+                ListOrderStore.AlwaysSortByRecent = true;
+                folder.RefreshDocumentOrder();
+                Pump();
+
+                Check("the listing re-sorts newest first",
+                    Shown() == "Delta, Bravo, Charlie, Email logins", Shown());
+                Check("while the stored order is untouched",
+                    Order() == "Bravo, Charlie, Email logins, Delta", Order());
+
+                // A drag now would be undone by the next refresh, so it is
+                // refused outright rather than lifting a row that snaps back.
+                var refusePoint = RowCentre(0);
+                main.MouseDown(refusePoint, MouseButton.Left);
+                main.MouseMove(refusePoint + new Point(0, 30));
+                Pump();
+
+                Check("no row lifts while the preference is on", !ghost.IsVisible);
+
+                main.MouseUp(refusePoint + new Point(0, 30), MouseButton.Left);
+                Pump();
+
+                Check("and nothing moved", Order() == "Bravo, Charlie, Email logins, Delta",
+                    Order());
+                Check("the refusal says which setting to change",
+                    folder.StatusMessage == FolderViewModel.SortLockedMessage,
+                    folder.StatusMessage);
+
+                Capture(main, "documents-sorted-by-recent");
+            }
+            finally
+            {
+                ListOrderStore.AlwaysSortByRecent = false;
+            }
+
+            folder.RefreshDocumentOrder();
+            Pump();
+            Check("turning it off brings the arrangement back", Shown() == arranged, Shown());
+        }
+
+        // Put the listing back to the single document the later blocks expect.
+        foreach (var doc in new[] { bravo, charlie, delta })
+            tab.RemoveDocument(doc);
+
+        folder.ActiveDocument = alpha;
+        Pump();
+
+        Check("listing restored to one document for the blocks below",
+            tab.Documents.Count == 1 && ReferenceEquals(folder.ActiveDocument, alpha), Order());
+    }
+}
+
 // ---- Rename the document in place, by actually clicking its title ----
 {
     // The title is a TextBox at all times now, styled to look like a heading
@@ -2736,9 +3054,276 @@ MouseBack();
 Pump();
 Check("returned to startup after close", vm.Current is StartupViewModel);
 
-var startup2 = vm.Current as StartupViewModel;
-Check("folder listed on startup", startup2!.Folders.Any(f => f.Title == "Passwords"));
+var startup2 = (StartupViewModel)vm.Current!;
+Check("folder listed on startup", startup2.Folders.Any(f => f.Title == "Passwords"));
 Capture(main, "startup-with-folder");
+
+// ---- Drag folders into an order, which then sticks ----
+//
+// A different shape of list from the documents: cards in a plain ItemsControl,
+// each of them a button that opens the folder, scrolled by the page rather than
+// by a list of their own. The gesture is the same class; what is checked here is
+// that it survives all three of those differences, and that the order outlives
+// the process.
+{
+    var orderPath = Path.Combine(vm.Paths.DataDirectory, VaultFileIo.OrderFileName);
+
+    Check("no order file exists before anything is dragged", !File.Exists(orderPath),
+        orderPath);
+
+    // Two more folders, made through the store rather than the dialog so the
+    // shell is left on the startup screen where the drag happens.
+    var seedStore = new VaultStore();
+    seedStore.CreateFolder("Beta");
+    seedStore.CreateFolder("Gamma");
+    startup2.Refresh();
+    Pump();
+
+    string Titles() => string.Join(", ", startup2.Folders.Select(f => f.Title));
+
+    // The order this list has always had, and the one it keeps until a drag.
+    Check("folders start in most-recently-changed order",
+        Titles() == "Gamma, Beta, Passwords", Titles());
+
+    var cards = main.GetVisualDescendants().OfType<ItemsControl>()
+        .FirstOrDefault(c => c.Name == "FolderList");
+    var cardLayer = main.GetVisualDescendants().OfType<Canvas>()
+        .FirstOrDefault(c => c.Name == "DragLayer");
+    var cardGhost = main.GetVisualDescendants().OfType<Border>()
+        .FirstOrDefault(b => b.Name == "DragGhost");
+    var cardGhostTitle = main.GetVisualDescendants().OfType<TextBlock>()
+        .FirstOrDefault(t => t.Name == "GhostTitle");
+    var cardDropLine = main.GetVisualDescendants().OfType<Border>()
+        .FirstOrDefault(b => b.Name == "DropLine");
+
+    Check("folder list found", cards is not null);
+    Check("folder drag layer found", cardLayer is not null);
+    Check("folder drag ghost found", cardGhost is not null);
+
+    if (cards is not null && cardLayer is not null && cardGhost is not null &&
+        cardGhostTitle is not null && cardDropLine is not null)
+    {
+        // Re-resolved on every use, never captured: opening a folder and coming
+        // back rebuilds the startup view, and the ItemsControl found before that
+        // is a detached one whose containers are all null.
+        ItemsControl CardList() => main.GetVisualDescendants().OfType<ItemsControl>()
+            .First(c => c.Name == "FolderList");
+
+        Control CardRow(int index) => (Control)CardList().ContainerFromIndex(index)!;
+
+        Point CardPoint(int index, double fromTop)
+        {
+            var row = CardRow(index);
+            var origin = row.TranslatePoint(default, main) ?? default;
+            return origin + new Point(row.Bounds.Width / 2, fromTop);
+        }
+
+        double CardHeight() => CardRow(0).Bounds.Height;
+
+        void DragCard(int from, Point to, Action? midDrag = null)
+        {
+            var start = CardPoint(from, CardHeight() / 2);
+
+            main.MouseDown(start, MouseButton.Left);
+            Pump();
+            main.MouseMove(start + new Point(0, 6));
+            Pump();
+            main.MouseMove(to);
+            Pump();
+
+            midDrag?.Invoke();
+
+            main.MouseUp(to, MouseButton.Left);
+            Pump();
+        }
+
+        // The whole card is the button that opens a folder. That a press-and-move
+        // never triggers it is the one thing that could not go wrong on the
+        // documents list, and the thing most likely to go wrong here.
+        var ghostSeen = false;
+        var titleSeen = "";
+
+        DragCard(2, CardPoint(0, 2), () =>
+        {
+            ghostSeen = cardGhost.IsVisible;
+            titleSeen = cardGhostTitle.Text ?? "";
+            Capture(main, "folder-drag-in-progress");
+        });
+
+        Check("a card lifts into a ghost", ghostSeen);
+        Check("carrying the folder's own title", titleSeen == "Passwords", titleSeen);
+        Check("dragging a folder does not open it", vm.Current is StartupViewModel,
+            vm.Current?.GetType().Name);
+        Check("the dragged folder lands where it was dropped",
+            Titles() == "Passwords, Gamma, Beta", Titles());
+
+        // ---- And it is on disk, not just on screen ----
+        Check("an order file appears once something is dragged", File.Exists(orderPath));
+
+        var storedOrder = new ListOrderStore(vm.Paths.DataDirectory);
+        var storedTitles = string.Join(", ", storedOrder
+            .Arrange(ListOrderStore.Kind.Folders, new VaultStore().ListFolders(),
+                e => e.FilePath, e => e.Modified)
+            .Select(e => e.Title));
+        Check("a store that has never seen the drag reads the same order",
+            storedTitles == "Passwords, Gamma, Beta", storedTitles);
+
+        // Recency would put Gamma first. Refreshing has to keep the user's order
+        // instead — this is the assertion that the automatic sort is really gone.
+        startup2.Refresh();
+        Pump();
+        Check("refreshing the list does not re-sort it",
+            Titles() == "Passwords, Gamma, Beta", Titles());
+
+        // ---- A click still opens the folder it is on ----
+        var openPoint = CardPoint(1, CardHeight() / 2);
+        main.MouseDown(openPoint, MouseButton.Left);
+        main.MouseUp(openPoint, MouseButton.Left);
+        PumpUntil(() => vm.Current is FolderViewModel, "clicking a card opens the folder");
+
+        Check("clicking a card still opens its folder", vm.Current is FolderViewModel,
+            vm.Current?.GetType().Name);
+        Check("and opens the one that was clicked",
+            (vm.Current as FolderViewModel)?.FolderTitle == "Gamma",
+            (vm.Current as FolderViewModel)?.FolderTitle);
+
+        (vm.Current as FolderViewModel)!.CloseFolderCommand.Execute(null);
+        PumpUntil(() => vm.Current is StartupViewModel, "back to the startup screen");
+        startup2 = (StartupViewModel)vm.Current!;
+        Pump();
+
+        // ---- Sort by recent: the old behaviour, asked for rather than imposed ----
+        startup2.SortByRecentCommand.Execute(null);
+        Pump();
+
+        // Gamma was just opened and closed, but opening does not rewrite a
+        // folder, so the modified times are still the ones the files were
+        // created with.
+        Check("sort by recent puts them back in modified order",
+            Titles() == "Gamma, Beta, Passwords", Titles());
+        Check("and says so", startup2.StatusMessage == "Sorted by most recently changed.",
+            startup2.StatusMessage);
+
+        var afterSort = new VaultStore().ListFolders();
+        Check("the sorted order is itself remembered",
+            string.Join(", ", afterSort.Select(e => e.Title)) == "Gamma, Beta, Passwords",
+            string.Join(", ", afterSort.Select(e => e.Title)));
+
+        Capture(main, "folder-list-reordered");
+
+        // ---- The Sorting setting, through the real checkbox ----
+        //
+        // Driven on the control, not the view model: the preference has to
+        // travel binding → dialog → apply callback → settings file → every list,
+        // and setting the property directly skips the first two of those.
+        {
+            // An arrangement that is not the recency order, so the two are
+            // telling apart.
+            DragCard(2, CardPoint(0, 2));
+            Check("arranged against recency before the setting is touched",
+                Titles() == "Passwords, Gamma, Beta", Titles());
+
+            bool SortPrefOnDisk()
+            {
+                var onDisk = new SettingsService(settingsPath);
+                onDisk.Load();
+                return onDisk.Current.AlwaysSortByRecent;
+            }
+
+            var settingsTask = startup2.OpenSettingsCommand.ExecuteAsync(null);
+            Pump();
+
+            // The setting lives on its own tab, and a TabControl only realizes
+            // the selected one — so the tab is found and selected first, which
+            // also pins that it is actually there to be found.
+            var settingsTabs = main.GetVisualDescendants().OfType<TabControl>()
+                .FirstOrDefault(t => t.Items.OfType<TabItem>()
+                    .Any(i => i.Header as string == "Sorting"));
+
+            Check("Settings has a Sorting tab", settingsTabs is not null);
+
+            if (settingsTabs is not null)
+            {
+                // Every tab in one column, and all of them inside the strip.
+                // A left-placed TabStrip wraps into a second column when its
+                // items outgrow it, which is what a sixth tab did — Storage
+                // silently moved up beside Appearance, and nothing but a
+                // screenshot said so.
+                var tabItems = settingsTabs.Items.OfType<TabItem>()
+                    .Where(i => i.IsVisible).ToList();
+
+                // The panel the headers are actually laid out in, whatever the
+                // template calls it.
+                var strip = tabItems.FirstOrDefault()?.GetVisualParent() as Panel;
+
+                var lefts = tabItems
+                    .Select(i => Math.Round((i.TranslatePoint(default, settingsTabs) ?? default).X))
+                    .Distinct().ToList();
+
+                Check("the settings tabs stay in a single column",
+                    lefts.Count == 1, string.Join(" | ", lefts));
+
+                var lowest = tabItems
+                    .Select(i => (i.TranslatePoint(default, settingsTabs) ?? default).Y + i.Bounds.Height)
+                    .DefaultIfEmpty(0).Max();
+
+                Check("and all of them fit inside the strip",
+                    strip is not null && lowest <= strip.Bounds.Height + 1,
+                    $"{lowest:F0} of {strip?.Bounds.Height:F0}");
+
+                settingsTabs.SelectedItem = tabItems.First(i => i.Header as string == "Sorting");
+                Pump();
+            }
+
+            var sortBox = main.GetVisualDescendants().OfType<CheckBox>()
+                .FirstOrDefault(c => c.Name == "AlwaysSortByRecentBox");
+
+            Check("the Sorting setting is in the dialog", sortBox is not null);
+            Check("and starts off", sortBox?.IsChecked == false, $"{sortBox?.IsChecked}");
+
+            if (sortBox is not null)
+            {
+                sortBox.IsChecked = true;
+                Pump();
+
+                Check("ticking it re-sorts the folder list",
+                    Titles() == "Gamma, Beta, Passwords", Titles());
+                Check("and the preference reached the settings file", SortPrefOnDisk(), settingsPath);
+
+                // The one-shot button is redundant while the list sorts itself.
+                var sortButton = main.GetVisualDescendants().OfType<Button>()
+                    .FirstOrDefault(b => b.Content as string == "Sort by recent");
+                Check("the one-shot Sort by recent button goes away",
+                    sortButton is null || !sortButton.IsVisible);
+
+                Capture(main, "settings-sorting");
+
+                sortBox.IsChecked = false;
+                Pump();
+
+                Check("unticking it restores the arrangement",
+                    Titles() == "Passwords, Gamma, Beta", Titles());
+                Check("and the preference is off on disk again", !SortPrefOnDisk());
+            }
+
+            vm.Dialog?.Cancel();
+            Finish(settingsTask, "the settings dialog closes");
+            Pump();
+        }
+
+        // Put the screen back to the single folder the blocks below expect. The
+        // order file keeps naming the deleted ones, which is the ordinary state
+        // of it after any deletion and must not disturb the list.
+        foreach (var gone in startup2.Folders.Where(f => f.Title != "Passwords").ToList())
+            seedStore.DeleteFolder(gone.Entry.FilePath);
+
+        startup2.Refresh();
+        Pump();
+
+        Check("names left over in the order file do not disturb the list",
+            Titles() == "Passwords", Titles());
+    }
+}
 
 // ---- Renaming a folder now lives here, beside Delete ----
 {
@@ -4552,6 +5137,95 @@ if (entry is not null)
             string.Join(" | ", list.Trackers.Select(t => t.Title)));
 
         Capture(trackerWindow, "tracker-list");
+
+        // ---- Drag trackers into an order too ----
+        {
+            // A third, so there is a middle to drag out of.
+            new TrackerStore(trackerDir).Create("Steps");
+            list.Refresh();
+            Pump();
+
+            string Names() => string.Join(", ", list.Trackers.Select(t => t.Title));
+
+            Check("three trackers, newest first", list.Trackers.Count == 3, Names());
+
+            var trackerCards = trackerWindow.GetVisualDescendants().OfType<ItemsControl>()
+                .FirstOrDefault(c => c.Name == "TrackerList");
+            var trackerGhost = trackerWindow.GetVisualDescendants().OfType<Border>()
+                .FirstOrDefault(b => b.Name == "DragGhost");
+
+            Check("tracker list found", trackerCards is not null);
+            Check("tracker drag ghost found", trackerGhost is not null);
+
+            if (trackerCards is not null && trackerGhost is not null)
+            {
+                var last = Names().Split(", ")[2];
+
+                Control Row(int i) => (Control)trackerCards.ContainerFromIndex(i)!;
+
+                Point RowPoint(int i, double fromTop)
+                {
+                    var row = Row(i);
+                    var origin = row.TranslatePoint(default, trackerWindow) ?? default;
+                    return origin + new Point(row.Bounds.Width / 2, fromTop);
+                }
+
+                // Bottom card to the top.
+                var start = RowPoint(2, Row(2).Bounds.Height / 2);
+                var end = RowPoint(0, 2);
+
+                trackerWindow.MouseDown(start, MouseButton.Left);
+                Pump();
+                trackerWindow.MouseMove(start + new Point(0, -6));
+                Pump();
+                trackerWindow.MouseMove(end);
+                Pump();
+
+                Check("a tracker card lifts into a ghost too", trackerGhost.IsVisible);
+                Capture(trackerWindow, "tracker-drag-in-progress");
+
+                trackerWindow.MouseUp(end, MouseButton.Left);
+                Pump();
+
+                Check("dragging a tracker does not open it",
+                    trackerVm.Current is TrackerListViewModel, trackerVm.Current?.GetType().Name);
+                Check("the dragged tracker is first now",
+                    Names().StartsWith(last + ","), Names());
+
+                // Read back through a store that has never seen the drag.
+                var reread = new TrackerStore(trackerDir).List();
+                Check("and that is the order on disk",
+                    reread[0].Title == last, string.Join(", ", reread.Select(t => t.Title)));
+
+                // That the two lists share one file without treading on each
+                // other is checked in Daybook.Tests, not here: this block runs
+                // against a data directory of its own, which has no folder order
+                // in it to be trodden on.
+
+                // ---- Sort by recent, on this list too ----
+                //
+                // It bites because the list is currently the opposite: the drag
+                // above put the *oldest* tracker at the top.
+                var draggedOrder = Names();
+                list.SortByRecentCommand.Execute(null);
+                Pump();
+
+                var times = list.Trackers.Select(t => t.Entry.Modified).ToList();
+                Check("trackers come back in modified order",
+                    times.SequenceEqual(times.OrderByDescending(m => m)), Names());
+                Check("which is not the order they were dragged into",
+                    Names() != draggedOrder, Names());
+                Check("and it reports what it did",
+                    list.StatusMessage == "Sorted by most recently changed.", list.StatusMessage);
+            }
+
+            // Back to the two the blocks below work with.
+            var steps = list.Trackers.FirstOrDefault(t => t.Title == "Steps");
+            if (steps is not null) new TrackerStore(trackerDir).Delete(steps.Entry.FilePath);
+            list.Refresh();
+            Pump();
+            Check("back to two trackers for the blocks below", list.Trackers.Count == 2, Names());
+        }
 
         // ---- Renaming from the list, without opening it ----
         var renameTask = list.RenameCommand.ExecuteAsync(

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
@@ -44,6 +45,20 @@ public partial class FolderView : UserControl, ITextEditorAccess
 
         DataContextChanged += OnDataContextChanged;
         Editor.PropertyChanged += OnEditorPropertyChanged;
+
+        // Documents are dragged into the order the user wants them in. The
+        // gesture is shared with the folder and tracker lists — see ListReorder.
+        _ = new ListReorder(
+            DocList, DragLayer, DragGhost, GhostTitle, DropLine,
+            item => (item as DocumentViewModel)?.Title ?? "",
+            (item, gap) =>
+            {
+                if (item is DocumentViewModel doc) Vm?.MoveDocument(doc, gap);
+            },
+            GhostLock,
+            item => item is DocumentViewModel { IsProtected: true },
+            () => Vm?.CanArrangeDocuments != false,
+            () => { if (Vm is { } vm) vm.StatusMessage = FolderViewModel.SortLockedMessage; });
     }
 
     /// <summary>

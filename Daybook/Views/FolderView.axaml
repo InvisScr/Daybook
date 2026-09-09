@@ -193,6 +193,7 @@
                 <Grid RowDefinitions="Auto,*">
                     <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="14,12,8,6">
                         <TextBlock Grid.Column="0" Text="Documents" Classes="muted"
+                                   ToolTip.Tip="Drag a document to reorder the list"
                                    VerticalAlignment="Center" />
                         <Button Grid.Column="1" Content="+ New" Classes="flat"
                                 ToolTip.Tip="New document (Ctrl+N)"
@@ -200,27 +201,61 @@
                                 Command="{Binding NewDocumentCommand}" />
                     </Grid>
 
-                    <ListBox Grid.Row="1" Name="DocList" Classes="docs"
-                             ItemsSource="{Binding ActiveTab.Documents}"
-                             SelectedItem="{Binding ActiveDocument, Mode=TwoWay}">
-                        <ListBox.ItemTemplate>
-                            <DataTemplate x:DataType="vm:DocumentViewModel">
-                                <!-- Single line per document, as a collapsed listing. -->
-                                <Grid ColumnDefinitions="Auto,*,Auto" ToolTip.Tip="{Binding Preview}">
-                                    <TextBlock Grid.Column="0" Text="🔒" FontSize="11"
-                                               Margin="0,0,7,0" VerticalAlignment="Center"
-                                               IsVisible="{Binding IsProtected}" />
-                                    <TextBlock Grid.Column="1" Text="{Binding Title}"
+                    <!-- The listing and the feedback drawn over it while a row is
+                         being dragged to a new position. The canvas is a sibling
+                         of the ListBox rather than something inside it so the
+                         ghost is never a list item, never scrolls with the rows,
+                         and cannot be hit-tested; it clips to the listing so a
+                         row dragged past the ends stops at them. -->
+                    <Panel Grid.Row="1">
+                        <ListBox Name="DocList" Classes="docs"
+                                 ItemsSource="{Binding ActiveTab.VisibleDocuments}"
+                                 SelectedItem="{Binding ActiveDocument, Mode=TwoWay}">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate x:DataType="vm:DocumentViewModel">
+                                    <!-- Single line per document, as a collapsed listing. -->
+                                    <Grid ColumnDefinitions="Auto,*,Auto" ToolTip.Tip="{Binding Preview}">
+                                        <TextBlock Grid.Column="0" Text="🔒" FontSize="11"
+                                                   Margin="0,0,7,0" VerticalAlignment="Center"
+                                                   IsVisible="{Binding IsProtected}" />
+                                        <TextBlock Grid.Column="1" Text="{Binding Title}"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="2" Text="•" Classes="faint"
+                                                   VerticalAlignment="Center"
+                                                   ToolTip.Tip="Unsaved changes"
+                                                   IsVisible="{Binding IsDirty}" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+
+                        <Canvas Name="DragLayer" IsHitTestVisible="False" ClipToBounds="True">
+                            <!-- Where the document would land. Accent-coloured
+                                 because it is the one thing on this screen that
+                                 answers "what will this click do", the same job
+                                 the accent does on the primary button. -->
+                            <Border Name="DropLine" IsVisible="False"
+                                    Height="2" CornerRadius="1"
+                                    Background="{DynamicResource AppAccent}" />
+
+                            <!-- The row itself, lifted: raised surface, accent
+                                 outline, a shadow to sit it above the listing. -->
+                            <Border Name="DragGhost" IsVisible="False" Opacity="0.92"
+                                    Padding="10,7" CornerRadius="6" BorderThickness="1"
+                                    Background="{DynamicResource AppSurfaceRaised}"
+                                    BorderBrush="{DynamicResource AppAccent}"
+                                    BoxShadow="0 3 12 0 #66000000">
+                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                    <TextBlock Name="GhostLock" Text="🔒" FontSize="11"
+                                               VerticalAlignment="Center" IsVisible="False" />
+                                    <TextBlock Name="GhostTitle" VerticalAlignment="Center"
                                                TextTrimming="CharacterEllipsis"
-                                               VerticalAlignment="Center" />
-                                    <TextBlock Grid.Column="2" Text="•" Classes="faint"
-                                               VerticalAlignment="Center"
-                                               ToolTip.Tip="Unsaved changes"
-                                               IsVisible="{Binding IsDirty}" />
-                                </Grid>
-                            </DataTemplate>
-                        </ListBox.ItemTemplate>
-                    </ListBox>
+                                               Foreground="{DynamicResource AppText}" />
+                                </StackPanel>
+                            </Border>
+                        </Canvas>
+                    </Panel>
                 </Grid>
             </Border>
 

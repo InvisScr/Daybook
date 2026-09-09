@@ -41,14 +41,27 @@ public sealed class VaultStore
         // world-readable forever, and a directory listing is a list of folder
         // titles.
         TryRestrictDirectory(RootDirectory);
+
+        Order = new ListOrderStore(RootDirectory);
     }
 
     /// <summary>False when the directory this store reads from is not there.</summary>
     public bool RootExists => Directory.Exists(RootDirectory);
 
     /// <summary>
-    /// Lists every folder, newest first. Unreadable or corrupt files are
-    /// skipped rather than taking down the startup screen.
+    /// The order the user has dragged the startup screen into.
+    ///
+    /// Applied here rather than on the screen so every caller sees one order.
+    /// <c>LastFolderIndex</c> restores the last-open folder by position, and two
+    /// call sites disagreeing about what position 2 means would reopen the wrong
+    /// folder.
+    /// </summary>
+    public ListOrderStore Order { get; }
+
+    /// <summary>
+    /// Lists every folder, in the user's order — most recently changed first
+    /// until they arrange it themselves. Unreadable or corrupt files are skipped
+    /// rather than taking down the startup screen.
     /// </summary>
     public List<FolderEntry> ListFolders()
     {
@@ -70,7 +83,8 @@ public sealed class VaultStore
                 // A malformed file should not hide the healthy ones.
             }
         }
-        return entries.OrderByDescending(e => e.Modified).ToList();
+        return Order.Arrange(
+            ListOrderStore.Kind.Folders, entries, e => e.FilePath, e => e.Modified);
     }
 
     /// <summary>Reads the envelope. Does not decrypt anything.</summary>

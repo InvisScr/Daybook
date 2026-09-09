@@ -36,10 +36,17 @@ public static class VaultFileIo
     /// suffix of its own, and being unrecognised here would be enough to switch
     /// off the directory hardening for the encrypted files sitting next to it.
     /// </summary>
-    private static readonly string[] ManagedNames = { AlarmsFileName };
+    private static readonly string[] ManagedNames = { AlarmsFileName, OrderFileName };
 
     /// <summary>The alarms file, stored beside the vaults. See <see cref="Services.AlarmStore"/>.</summary>
     public const string AlarmsFileName = "alarms.json";
+
+    /// <summary>
+    /// The order the folder and tracker lists are shown in. Plain JSON for the
+    /// same reason the alarms file is: it holds no content, only the file names
+    /// the directory already shows. See <see cref="Services.ListOrderStore"/>.
+    /// </summary>
+    public const string OrderFileName = "order.json";
 
     /// <summary>
     /// UTF-8 without a BOM. <c>Encoding.UTF8</c> emits one, which every standard

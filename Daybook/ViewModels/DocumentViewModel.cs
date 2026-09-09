@@ -64,6 +64,9 @@ public partial class DocumentViewModel : ViewModelBase
 
     public string Id => _data.Id;
 
+    /// <summary>When the document's contents last changed, for the recency sort.</summary>
+    public DateTime Modified => _data.Modified;
+
     /// <summary>Whether this document carries its own password.</summary>
     [ObservableProperty] private bool _isProtected;
 

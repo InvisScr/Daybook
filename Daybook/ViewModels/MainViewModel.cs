@@ -876,7 +876,13 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         _settings.Current.CustomThemes = updated.CustomThemes.ToList();
         _settings.Current.BackupVersions = updated.BackupVersions;
         _settings.Current.MirrorDirectory = updated.MirrorDirectory;
+        _settings.Current.AlwaysSortByRecent = updated.AlwaysSortByRecent;
         _settings.Save();
+
+        // Every list in the app reads this, so it is applied before anything is
+        // asked to refresh.
+        ListOrderStore.AlwaysSortByRecent = _settings.Current.AlwaysSortByRecent;
+        RefreshListOrders();
 
         ThemeManager.Apply(_settings.Current.Theme);
         TypographyManager.Apply(_settings.Current.EditorFontSize);
@@ -890,6 +896,21 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
 
         if (OpenTracker is { } tracker)
             tracker.IdleTimeout = _settings.IdleTimeout;
+    }
+
+    /// <summary>
+    /// Re-reads every list that could be showing an order the preference just
+    /// changed.
+    ///
+    /// Both retained screens, not only the visible one: switching modes shows
+    /// the other screen again rather than rebuilding it, so a list left behind
+    /// would keep the order it was built with until something else refreshed it.
+    /// </summary>
+    private void RefreshListOrders()
+    {
+        (_notesScreen as StartupViewModel)?.Refresh();
+        (_notesScreen as FolderViewModel)?.RefreshDocumentOrder();
+        (_trackerScreen as TrackerListViewModel)?.Refresh();
     }
 
     /// <summary>

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.ObjectModel;
+using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -101,6 +102,59 @@ public partial class TrackerListViewModel : ViewModelBase
             Trackers.Add(new TrackerCardViewModel(entry));
 
         OnPropertyChanged(nameof(HasTrackers));
+        OnPropertyChanged(nameof(CanArrange));
+    }
+
+    // ---- The order of the list ---------------------------------------------
+    //
+    // Mirrors the folder list exactly, and for the same reason: trackers keep
+    // most-recently-changed order until one is dragged, after which the
+    // arrangement is the user's and nothing reshuffles it behind them. See
+    // StartupViewModel for the reasoning, ListOrderStore for where it is kept.
+
+    /// <summary>False while the sort preference is on. See <see cref="StartupViewModel.CanArrange"/>.</summary>
+    public bool CanArrange => !ListOrderStore.AlwaysSortByRecent;
+
+    /// <summary>
+    /// Moves a tracker to where it was dropped and records the new order. False
+    /// when nothing moved.
+    /// </summary>
+    public bool MoveTracker(TrackerCardViewModel card, int gap)
+    {
+        if (!CanArrange)
+        {
+            StatusMessage = StartupViewModel.SortLockedMessage;
+            return false;
+        }
+
+        if (!Reorderable.MoveToGap(Trackers, card, gap)) return false;
+
+        StatusMessage = RememberOrder()
+            ? $"Moved “{card.Title}” to {Trackers.IndexOf(card) + 1} of {Trackers.Count}."
+            : "The new order could not be saved.";
+
+        return true;
+    }
+
+    private bool RememberOrder() =>
+        _store.Order.Remember(
+            ListOrderStore.Kind.Trackers, Trackers.Select(t => t.Entry.FilePath));
+
+    /// <summary>Re-sorts by most recently changed and keeps that as the manual order.</summary>
+    [RelayCommand]
+    private void SortByRecent()
+    {
+        var byRecent = Trackers
+            .OrderByDescending(t => t.Entry.Modified)
+            .Select(t => t.Entry.FilePath)
+            .ToList();
+
+        var saved = _store.Order.Remember(ListOrderStore.Kind.Trackers, byRecent);
+        Refresh();
+
+        StatusMessage = saved
+            ? "Sorted by most recently changed."
+            : "Sorted, but the new order could not be saved.";
     }
 
     [RelayCommand]

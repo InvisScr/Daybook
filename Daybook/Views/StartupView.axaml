@@ -32,6 +32,10 @@
             <StackPanel Orientation="Horizontal" Spacing="10">
                 <Button Content="New folder" Classes="primary" Command="{Binding NewFolderCommand}" />
                 <Button Content="Password generator" Command="{Binding GeneratePasswordCommand}" />
+                <Button Content="Sort by recent" Classes="flat"
+                        IsVisible="{Binding CanArrange}"
+                        ToolTip.Tip="Put the folders back in most-recently-changed order. Dragging one into place is what stops the list sorting itself."
+                        Command="{Binding SortByRecentCommand}" />
                 <Button Content="Refresh" Classes="flat" Command="{Binding RefreshCommand}" />
                 <Button Content="Settings" Classes="flat" Command="{Binding OpenSettingsCommand}" />
             </StackPanel>
@@ -49,7 +53,7 @@
                     </StackPanel>
                 </Border>
 
-                <ItemsControl ItemsSource="{Binding Folders}">
+                <ItemsControl Name="FolderList" ItemsSource="{Binding Folders}">
                     <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>
                             <StackPanel Spacing="8" />
@@ -108,6 +112,32 @@
                 </ItemsControl>
             </StackPanel>
         </ScrollViewer>
+
+
+        <!-- Drag feedback, drawn over the list while a card is being moved.
+             Outside the ScrollViewer rather than inside it, so the ghost does
+             not scroll away from the pointer that is holding it; inset by the
+             same 40px the list is, so the drop line lines up with the cards. -->
+        <Canvas Name="DragLayer" Grid.Row="1" Margin="40,0,40,20"
+                IsHitTestVisible="False" ClipToBounds="True">
+            <Border Name="DropLine" IsVisible="False"
+                    Height="2" CornerRadius="1"
+                    Background="{DynamicResource AppAccent}" />
+
+            <Border Name="DragGhost" IsVisible="False" Opacity="0.92"
+                    Padding="18,14" CornerRadius="8" BorderThickness="1"
+                    Background="{DynamicResource AppSurfaceRaised}"
+                    BorderBrush="{DynamicResource AppAccent}"
+                    BoxShadow="0 3 12 0 #66000000">
+                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                    <TextBlock Name="GhostLock" Text="🔒" FontSize="13"
+                               VerticalAlignment="Center" IsVisible="False" />
+                    <TextBlock Name="GhostTitle" FontSize="15" VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis"
+                               Foreground="{DynamicResource AppText}" />
+                </StackPanel>
+            </Border>
+        </Canvas>
 
         <!-- Status bar -->
         <Border Grid.Row="2" Background="{DynamicResource AppSurface}"

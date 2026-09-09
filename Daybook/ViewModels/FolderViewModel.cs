@@ -398,6 +398,55 @@ public partial class FolderViewModel : ViewModelBase
         SaveQuietly();
     }
 
+    /// <summary>The refusal shown when the sort preference is on; one wording for all three lists.</summary>
+    public const string SortLockedMessage = StartupViewModel.SortLockedMessage;
+
+    /// <summary>
+    /// False while "Always sort by most recent" is on. The listing is then a
+    /// view of the documents rather than their order, and dragging one would be
+    /// undone by the next refresh.
+    /// </summary>
+    public bool CanArrangeDocuments => !ListOrderStore.AlwaysSortByRecent;
+
+    /// <summary>
+    /// Re-applies the sort preference to every tab's listing. Called when the
+    /// preference is switched, which is the one moment nothing else changed.
+    /// </summary>
+    public void RefreshDocumentOrder()
+    {
+        foreach (var tab in Tabs) tab.RefreshVisibleOrder();
+        OnPropertyChanged(nameof(CanArrangeDocuments));
+    }
+
+    /// <summary>
+    /// Puts a document down at a new place in the listing, dragged there by the
+    /// user. <paramref name="gap"/> is an insertion point between rows — see
+    /// <see cref="TabViewModel.MoveDocument"/>.
+    ///
+    /// The order is part of the file rather than a view preference, so like a
+    /// rename it goes to disk as soon as it happens rather than waiting for the
+    /// document to be left. False when nothing moved, which is the ordinary
+    /// outcome of a drop back onto the row's own position.
+    /// </summary>
+    public bool MoveDocument(DocumentViewModel doc, int gap)
+    {
+        if (ActiveTab is not { IsLocked: false } tab) return false;
+
+        if (!CanArrangeDocuments)
+        {
+            StatusMessage = SortLockedMessage;
+            return false;
+        }
+
+        if (!tab.MoveDocument(doc, gap)) return false;
+
+        NoteActivity();
+        SaveQuietly();
+        StatusMessage =
+            $"Moved “{doc.Title}” to {tab.Documents.IndexOf(doc) + 1} of {tab.Documents.Count}.";
+        return true;
+    }
+
     // ---- Renaming a document in place -------------------------------------
     //
     // The header title above the editor *is* the rename field: a text box that

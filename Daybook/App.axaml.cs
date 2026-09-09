@@ -39,6 +39,10 @@ public partial class App : Application
             var settings = new SettingsService(paths.SettingsFile);
 
             // Before the window exists, so it never flashes the default palette.
+            // Before any view model is built: the stores read this the first
+            // time they list anything.
+            ListOrderStore.AlwaysSortByRecent = settings.Current.AlwaysSortByRecent;
+
             ThemeManager.Apply(settings.Current.Theme, this);
             TypographyManager.Apply(settings.Current.EditorFontSize, this);
 

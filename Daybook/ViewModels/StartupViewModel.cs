@@ -1,5 +1,6 @@
 using System;
 using System.Collections.ObjectModel;
+using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -72,6 +73,79 @@ public partial class StartupViewModel : ViewModelBase
             Folders.Add(new FolderCardViewModel(entry));
 
         OnPropertyChanged(nameof(HasFolders));
+        OnPropertyChanged(nameof(CanArrange));
+    }
+
+    // ---- The order of the list ---------------------------------------------
+    //
+    // Folders used to sort themselves most-recently-changed first. They keep
+    // that order until the user drags one, and from then on the list is theirs:
+    // an arrangement that reshuffled itself whenever a folder was edited would
+    // undo the drag that made it, which is worse than not being draggable.
+    //
+    // What replaces the automatic sort is SortByRecent below — the same order,
+    // asked for rather than imposed.
+
+    /// <summary>
+    /// What every list says when a drag is refused. Names the preference and
+    /// where it lives, rather than only reporting that nothing happened — a
+    /// gesture that silently does nothing reads as a broken gesture.
+    /// </summary>
+    public const string SortLockedMessage =
+        "Turn off “Always sort by most recent” in Settings to arrange these yourself.";
+
+    /// <summary>False while the sort preference is on, which is when a drag is refused.</summary>
+    public bool CanArrange => !ListOrderStore.AlwaysSortByRecent;
+
+    /// <summary>
+    /// Moves a folder to where it was dropped and records the new order. False
+    /// when nothing moved.
+    /// </summary>
+    public bool MoveFolder(FolderCardViewModel card, int gap)
+    {
+        if (!CanArrange)
+        {
+            StatusMessage = SortLockedMessage;
+            return false;
+        }
+
+        if (!Reorderable.MoveToGap(Folders, card, gap)) return false;
+
+        StatusMessage = RememberOrder()
+            ? $"Moved “{card.Title}” to {Folders.IndexOf(card) + 1} of {Folders.Count}."
+            : "The new order could not be saved.";
+
+        return true;
+    }
+
+    /// <summary>
+    /// Writes the list's order out beside the vaults. Reported when it fails:
+    /// the drag is on screen either way, and a rearrangement that silently did
+    /// not persist would only be discovered at the next launch.
+    /// </summary>
+    private bool RememberOrder() =>
+        _store.Order.Remember(
+            ListOrderStore.Kind.Folders, Folders.Select(f => f.Entry.FilePath));
+
+    /// <summary>
+    /// Re-sorts by most recently changed and keeps that as the manual order —
+    /// the way back for a list that has been dragged into a mess, and the way to
+    /// get the old automatic behaviour on demand.
+    /// </summary>
+    [RelayCommand]
+    private void SortByRecent()
+    {
+        var byRecent = Folders
+            .OrderByDescending(f => f.Entry.Modified)
+            .Select(f => f.Entry.FilePath)
+            .ToList();
+
+        var saved = _store.Order.Remember(ListOrderStore.Kind.Folders, byRecent);
+        Refresh();
+
+        StatusMessage = saved
+            ? "Sorted by most recently changed."
+            : "Sorted, but the new order could not be saved.";
     }
 
     [RelayCommand]

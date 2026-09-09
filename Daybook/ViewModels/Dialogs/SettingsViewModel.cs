@@ -31,6 +31,13 @@ public partial class SettingsViewModel : DialogViewModelBase
     [ObservableProperty] private ThemePalette? _selectedTheme;
     [ObservableProperty] private double _idleLockMinutes;
     [ObservableProperty] private bool _copyPasswordOnInsert;
+
+    /// <summary>
+    /// When on, every list shows most recently changed first and cannot be
+    /// dragged into an order. The arrangement is kept, not discarded, so turning
+    /// this off brings it back.
+    /// </summary>
+    [ObservableProperty] private bool _alwaysSortByRecent;
     [ObservableProperty] private double _editorFontSize;
 
     /// <summary>How many previous versions of each stored file to keep.</summary>
@@ -65,6 +72,7 @@ public partial class SettingsViewModel : DialogViewModelBase
         _editorFontSize = settings.EditorFontSize;
         _idleLockMinutes = settings.IdleLockMinutes;
         _copyPasswordOnInsert = settings.CopyPasswordOnInsert;
+        _alwaysSortByRecent = settings.AlwaysSortByRecent;
         _backupVersions = settings.BackupVersions;
         _mirrorDirectory = settings.MirrorDirectory ?? "";
 
@@ -174,6 +182,8 @@ public partial class SettingsViewModel : DialogViewModelBase
 
     partial void OnCopyPasswordOnInsertChanged(bool value) => ApplyCurrent();
 
+    partial void OnAlwaysSortByRecentChanged(bool value) => ApplyCurrent();
+
     /// <summary>Applying a theme immediately is the only honest way to preview it.</summary>
     partial void OnSelectedThemeChanged(ThemePalette? value)
     {
@@ -260,6 +270,7 @@ public partial class SettingsViewModel : DialogViewModelBase
         EditorFontSize = EditorFontSizeAsInt,
         IdleLockMinutes = IdleLockMinutesAsInt,
         CopyPasswordOnInsert = CopyPasswordOnInsert,
+        AlwaysSortByRecent = AlwaysSortByRecent,
         CustomThemes = CustomThemes.ToList(),
 
         // Carried through explicitly. Anything this dialog forgets to copy is
