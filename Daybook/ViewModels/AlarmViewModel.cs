@@ -74,6 +74,7 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
 {
     private readonly AlarmService _alarms;
     private readonly IDialogHost _host;
+    private readonly Action<Alarm>? _silence;
 
     /// <summary>Suppresses the write-through while the constructor seeds the editors.</summary>
     private bool _loading = true;
@@ -100,11 +101,17 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private bool _banner;
     [ObservableProperty] private string? _soundProblem;
 
-    public AlarmViewModel(Alarm alarm, AlarmService alarms, IDialogHost host)
+    /// <param name="silence">
+    /// Dismisses this alarm if it is ringing, so the switch here behaves as the
+    /// one on the list does. Null in harnesses that never ring one.
+    /// </param>
+    public AlarmViewModel(Alarm alarm, AlarmService alarms, IDialogHost host,
+        Action<Alarm>? silence = null)
     {
         Alarm = alarm;
         _alarms = alarms;
         _host = host;
+        _silence = silence;
 
         _label = alarm.Label;
         _labelDraft = alarm.Label;
@@ -503,6 +510,11 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
             // the alarm is for. Moving it would throw that away.
             AlarmOccurrence.RollForward(Alarm.Schedule, DateTimeOffset.Now);
         }
+
+        // As on the list's switch: turning off an alarm that is going off right
+        // now stops it. The two switches are the same control on two screens and
+        // must not mean different things.
+        if (!value) _silence?.Invoke(Alarm);
 
         Commit();
     }

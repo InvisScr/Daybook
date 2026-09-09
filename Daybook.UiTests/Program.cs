@@ -5254,7 +5254,7 @@ if (entry is not null)
         !File.Exists(Path.Combine(alarmVm.Paths.DataDirectory, "alarms.json")),
         alarmVm.Paths.DataDirectory);
 
-    Check("no alarm is ringing on a quiet launch", !alarmVm.HasAlarmBanner);
+    Check("no alarm is ringing on a quiet launch", !alarmVm.IsRinging);
     // The banner is a list of banners now — one per ringing alarm — so "not
     // showing" is an empty list rather than a hidden Border.
     var banner = alarmWindow.GetVisualDescendants().OfType<ItemsControl>()
@@ -5938,14 +5938,14 @@ if (entry is not null)
         alarmVm.Alarms.Start();
         Pump();
         Check("choosing an interval does not set the alarm off",
-            !alarmVm.HasAlarmBanner, alarmVm.AlarmBannerText);
+            !alarmVm.IsRinging, alarmVm.RingingText);
 
         openAlarm.EveryMinutes = 45;
         Pump();
         alarmVm.Alarms.Start();
         Pump();
         Check("and neither does changing how many minutes",
-            !alarmVm.HasAlarmBanner, alarmVm.AlarmBannerText);
+            !alarmVm.IsRinging, alarmVm.RingingText);
         Check("and nothing is making a noise",
             !SoundService.IsPlaying);
 
@@ -6426,7 +6426,7 @@ if (entry is not null)
         alarmVm.Alarms.Start();
         Pump();
 
-        Check("the live alarm raises its banner", alarmVm.HasAlarmBanner, alarmVm.AlarmBannerText);
+        Check("the live alarm raises its banner", alarmVm.IsRinging, alarmVm.RingingText);
 
         Check("and the missed summary is still there underneath it",
             alarmsScreen.HasMissed, alarmsScreen.MissedText);
@@ -6444,7 +6444,7 @@ if (entry is not null)
         alarmVm.DismissAlarmCommand.Execute(null);
         Pump();
 
-        Check("dismissing the ringing alarm clears the banner", !alarmVm.HasAlarmBanner);
+        Check("dismissing the ringing alarm clears the banner", !alarmVm.IsRinging);
         Check("and still leaves the missed summary alone",
             alarmsScreen.HasMissed && alarmsScreen.Missed.Count == missedBefore,
             $"{alarmsScreen.Missed.Count}");
@@ -6549,9 +6549,9 @@ if (entry is not null)
     service.Tick(now);
     Pump();
 
-    Check("an alarm going off shows the banner", ringVm.HasAlarmBanner);
+    Check("an alarm going off shows the banner", ringVm.IsRinging);
     Check("and the banner names the alarm",
-        ringVm.AlarmBannerText?.Contains("Take pills") == true, ringVm.AlarmBannerText);
+        ringVm.RingingText?.Contains("Take pills") == true, ringVm.RingingText);
 
     var ringBanner = ringWindow.GetVisualDescendants().OfType<ItemsControl>()
         .FirstOrDefault(c => c.Name == "AlarmBanner");
@@ -6578,7 +6578,7 @@ if (entry is not null)
     ringVm.DismissAlarmCommand.Execute(null);
     Pump();
 
-    Check("dismissing clears the banner", !ringVm.HasAlarmBanner);
+    Check("dismissing clears the banner", !ringVm.IsRinging);
     Check("and the banner leaves the tree", BannersUp() == 0);
     Check("and the alarm is marked acknowledged", service.Data.Alarms[0].Acknowledged);
     Check("which reached the disk",
@@ -6719,7 +6719,7 @@ if (entry is not null)
     // A second tick must not ring it all over again.
     service.Tick(now.AddMinutes(1));
     Pump();
-    Check("it does not go off a second time", !ringVm.HasAlarmBanner);
+    Check("it does not go off a second time", !ringVm.IsRinging);
 
     ringWindow.Close();
 }
@@ -6760,7 +6760,7 @@ if (entry is not null)
     Pump();
 
     // Every channel was asked for, and every one of them must stay quiet.
-    Check("a missed alarm shows no banner", !missedVm.HasAlarmBanner);
+    Check("a missed alarm shows no banner", !missedVm.IsRinging);
     Check("and plays no sound", !SoundService.IsPlaying);
     Check("but it is recorded as missed",
         missedVm.Alarms.Data.Alarms[0].Outcome == AlarmOutcome.Missed,
@@ -6839,7 +6839,7 @@ if (entry is not null)
         Pump();
 
         Check("an alarm three minutes overdue still rings after an absence",
-            lateVm.HasAlarmBanner, lateVm.AlarmBannerText);
+            lateVm.IsRinging, lateVm.RingingText);
         Check("it is recorded as late rather than missed",
             lateVm.Alarms.Data.Alarms[0].Outcome == AlarmOutcome.Late,
             lateVm.Alarms.Data.Alarms[0].Outcome);
@@ -6847,11 +6847,11 @@ if (entry is not null)
         // A noise arriving three minutes after the moment has to explain
         // itself, or it reads as an alarm going off at the wrong time.
         Check("and the banner names the time it was meant to be",
-            lateVm.AlarmBannerText?.Contains("due at", StringComparison.OrdinalIgnoreCase) == true
-            && lateVm.AlarmBannerText.Contains("Take pills")
+            lateVm.RingingText?.Contains("due at", StringComparison.OrdinalIgnoreCase) == true
+            && lateVm.RingingText.Contains("Take pills")
             // The alarm's own time, rendered locally — not the moment it was found.
-            && lateVm.AlarmBannerText.Contains(due.ToLocalTime().ToString("h:mm tt")),
-            lateVm.AlarmBannerText);
+            && lateVm.RingingText.Contains(due.ToLocalTime().ToString("h:mm tt")),
+            lateVm.RingingText);
 
         // Zero means never — the same alarm, the same absence, no noise.
         var offStore = new AlarmStore(missedPaths.DataDirectory);
@@ -6873,7 +6873,7 @@ if (entry is not null)
         Pump();
 
         Check("with the wake grace off, the same alarm stays silent",
-            !offVm.HasAlarmBanner, offVm.AlarmBannerText);
+            !offVm.IsRinging, offVm.RingingText);
         Check("and is filed as missed instead",
             offVm.Alarms.Data.Alarms[0].Outcome == AlarmOutcome.Missed,
             offVm.Alarms.Data.Alarms[0].Outcome);

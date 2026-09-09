@@ -19,6 +19,7 @@ namespace Daybook.ViewModels;
 public partial class AlarmCardViewModel : ObservableObject
 {
     private readonly Action<AlarmCardViewModel> _changed;
+    private readonly Action<Alarm>? _silence;
 
     /// <summary>Suppresses the write-through while the constructor seeds the row.</summary>
     private bool _loading = true;
@@ -30,15 +31,29 @@ public partial class AlarmCardViewModel : ObservableObject
 
     [ObservableProperty] private bool _isEnabled;
 
+    /// <summary>
+    /// True while this alarm is one of the ones going off, which is the only
+    /// time its Dismiss button is any use. Pushed in by the list rather than read
+    /// from the alarm: ringing is a fact about the running application, not
+    /// something stored on the alarm.
+    /// </summary>
+    [ObservableProperty] private bool _isRinging;
+
     /// <param name="changed">
     /// Called after the switch is used, to save the file. Carries the row, since
     /// a switch that refused has something to say and the list is where it is
     /// shown.
     /// </param>
-    public AlarmCardViewModel(Alarm alarm, Action<AlarmCardViewModel> changed)
+    /// <param name="silence">
+    /// Dismisses this alarm if it is ringing. Separate from
+    /// <paramref name="changed"/> because it is not about persisting anything.
+    /// </param>
+    public AlarmCardViewModel(Alarm alarm, Action<AlarmCardViewModel> changed,
+        Action<Alarm>? silence = null)
     {
         Alarm = alarm;
         _changed = changed;
+        _silence = silence;
         _isEnabled = alarm.IsEnabled;
 
         // Seeded, or the first tick after the row is built always reports a
@@ -94,6 +109,13 @@ public partial class AlarmCardViewModel : ObservableObject
 
         Refusal = null;
         Alarm.IsEnabled = value;
+
+        // Turning off an alarm that is going off right now stops it going off.
+        // Without this the switch wrote IsEnabled, saved, and left the sound
+        // playing — so the one control anybody reaches for to make the noise
+        // stop appeared to do nothing at all, and the alarm stayed unacknowledged
+        // underneath it.
+        if (!value) _silence?.Invoke(Alarm);
 
         // Switching one back on is asking it to go off again, so a spent one
         // starts waiting rather than staying stuck on its old outcome — and a

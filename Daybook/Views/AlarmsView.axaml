@@ -108,7 +108,7 @@
                                  ends hard against the summary. -->
                             <Border Classes="card alarmCard" Classes.off="{Binding !IsEnabled}"
                                     Padding="0">
-                                <Grid ColumnDefinitions="*,Auto,Auto">
+                                <Grid ColumnDefinitions="*,Auto,Auto,Auto">
                                     <Button Grid.Column="0" Classes="flat"
                                             Name="AlarmRow"
                                             HorizontalAlignment="Stretch"
@@ -133,9 +133,22 @@
                                                Margin="0,0,12,0" MaxWidth="340"
                                                TextTrimming="CharacterEllipsis" />
 
+                                    <!-- Only while this alarm is actually going
+                                         off, which is the only time it is any
+                                         use. Outside the row button for the same
+                                         reason the switch is: silencing an alarm
+                                         must not also open it. -->
+                                    <Button Grid.Column="2" Classes="flat" Name="DismissRow"
+                                            Content="Dismiss"
+                                            IsVisible="{Binding IsRinging}"
+                                            VerticalAlignment="Center" Margin="0,0,12,0"
+                                            ToolTip.Tip="Silence this alarm"
+                                            Command="{Binding $parent[ItemsControl].((vm:AlarmsViewModel)DataContext).DismissRingingCommand}"
+                                            CommandParameter="{Binding}" />
+
                                     <!-- Outside the button on purpose: flipping
                                          the switch must not also open the alarm. -->
-                                    <ToggleSwitch Grid.Column="2" IsChecked="{Binding IsEnabled}"
+                                    <ToggleSwitch Grid.Column="3" IsChecked="{Binding IsEnabled}"
                                                   VerticalAlignment="Center" Margin="0,0,14,0"
                                                   OnContent="" OffContent=""
                                                   ToolTip.Tip="Turn this alarm on or off" />

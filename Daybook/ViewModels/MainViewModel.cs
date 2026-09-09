@@ -479,9 +479,15 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
                 {
                     _settings.Current.AlarmWakeGraceMinutes = minutes;
                     _settings.Save();
-                });
+                },
+                DismissRinging,
+                IsAlarmRinging);
 
             _alarmsList.AlarmOpened += OnAlarmOpened;
+
+            // The list is built once and kept, so this subscribes once. It is
+            // the shell that knows what is ringing, so the shell pushes.
+            RingingChanged += () => _alarmsList?.RefreshRinging();
         }
 
         // An alarm coming back from its own screen may have been renamed,
@@ -494,7 +500,7 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
 
     private void OnAlarmOpened(Alarm alarm)
     {
-        var screen = new AlarmViewModel(alarm, Alarms, this);
+        var screen = new AlarmViewModel(alarm, Alarms, this, DismissRinging);
 
         // Back to the list it came from, not to another mode: the mode switcher
         // and the screen have to agree about where you are.
@@ -516,14 +522,35 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     /// almost always goes off while you are somewhere else — the banner has to
     /// be part of the window, not of one mode's content.
     /// </summary>
-    [ObservableProperty] private string? _alarmBannerText;
+    /// <remarks>
+    /// Named for ringing rather than for banners, because it is about the former
+    /// and was never about the latter. It used to be called AlarmBannerText and
+    /// read the banner list, which meant an alarm asking only for a sound left it
+    /// null: no banner, no text, and — since the tray hangs "Dismiss alarm" off
+    /// this — a greyed-out menu item while the noise played. A sound-only alarm
+    /// could not be stopped at all short of quitting.
+    /// </remarks>
+    [ObservableProperty] private string? _ringingText;
 
-    public bool HasAlarmBanner => AlarmBannerText is not null;
+    public bool IsRinging => RingingText is not null;
 
-    partial void OnAlarmBannerTextChanged(string? value) => OnPropertyChanged(nameof(HasAlarmBanner));
+    partial void OnRingingTextChanged(string? value) => OnPropertyChanged(nameof(IsRinging));
 
-    /// <summary>The alarms currently asking for attention, so dismissing can mark them all.</summary>
+    /// <summary>
+    /// The alarms currently asking for attention — every one of them, whether or
+    /// not it drew a banner. This is the list that decides what "ringing" means.
+    /// </summary>
     private readonly List<Alarm> _ringing = new();
+
+    /// <summary>
+    /// Raised whenever the ringing set changes, so the alarms list can show or
+    /// hide each row's Dismiss button. A plain event rather than a property:
+    /// what the list needs is per-alarm, and there is no single value to bind.
+    /// </summary>
+    public event Action? RingingChanged;
+
+    /// <summary>True while this particular alarm is one of the ones going off.</summary>
+    public bool IsAlarmRinging(Alarm alarm) => _ringing.Contains(alarm);
 
     /// <summary>
     /// Announces an alarm through whichever channels it asked for.
@@ -576,7 +603,7 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
                 Ringing.Add(new RingingAlarmViewModel(alarm, text, DismissOne));
         }
 
-        RefreshBanner();
+        RefreshRinging();
     }
 
     /// <summary>
@@ -588,39 +615,71 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     /// <summary>
     /// Silences one alarm and takes its banner away, leaving any others up.
     ///
+    /// The single dismiss path: the banner's button, the tray's menu item, the
+    /// row's button and the switch that turns an alarm off all end up here, so
+    /// there is one place that decides what dismissing means.
+    ///
     /// The sound is the awkward part: there is only ever one playing, because
     /// <see cref="SoundService"/> holds one process. So it is stopped when no
     /// alarm still ringing asked for a sound, rather than the moment any one of
     /// them is dismissed — dismissing a silent alarm should not silence a noisy
     /// one that is still going.
     /// </summary>
-    private void DismissOne(RingingAlarmViewModel banner)
+    /// <remarks>
+    /// Idempotent, and that is load-bearing rather than tidiness. With four ways
+    /// in, two of them can name the same alarm — flicking its switch off while
+    /// its banner is still on screen, say — and the second must do nothing at
+    /// all rather than re-save an already-dismissed alarm or stop a sound that
+    /// now belongs to a different one.
+    /// </remarks>
+    public void DismissRinging(Alarm alarm)
     {
-        banner.Alarm.Acknowledged = true;
+        if (!_ringing.Remove(alarm)) return;
 
-        _ringing.Remove(banner.Alarm);
-        Ringing.Remove(banner);
+        alarm.Acknowledged = true;
+
+        // Only alarms that asked for one have a banner; a sound-only alarm is in
+        // the ringing list with nothing to remove here.
+        if (Ringing.FirstOrDefault(r => ReferenceEquals(r.Alarm, alarm)) is { } banner)
+            Ringing.Remove(banner);
 
         if (!_ringing.Exists(a => a.Delivery.PlaySound)) SoundService.Stop();
 
-        RefreshBanner();
+        RefreshRinging();
         _alarms?.Save();
     }
 
+    private void DismissOne(RingingAlarmViewModel banner) => DismissRinging(banner.Alarm);
+
     /// <summary>
-    /// Keeps the one-line summary in step with the banners.
+    /// Keeps the one-line summary in step with what is ringing.
     ///
-    /// It is no longer what the window shows — that is <see cref="Ringing"/> —
-    /// but the tray still needs a single string for its tooltip and something to
-    /// decide whether "Dismiss alarm" is enabled.
+    /// It is not what the window shows — that is <see cref="Ringing"/> — but the
+    /// tray needs a single string for its tooltip and something to decide whether
+    /// "Dismiss alarm" is enabled.
+    ///
+    /// Counted over <see cref="_ringing"/> rather than over the banners. Those
+    /// two are not the same set: an alarm that asked for a sound and no banner is
+    /// in the first and not the second, and reading the second is what left the
+    /// tray unable to silence it.
     /// </summary>
-    private void RefreshBanner() =>
-        AlarmBannerText = Ringing.Count switch
+    private void RefreshRinging()
+    {
+        RingingText = _ringing.Count switch
         {
             0 => null,
-            1 => Ringing[0].Text,
-            _ => $"{Ringing.Count} alarms",
+
+            // The banner's wording when there is one — it carries the due time
+            // and anything that went wrong — and otherwise just the name, which
+            // is all a silent alarm has to offer.
+            1 => Ringing.FirstOrDefault(r => ReferenceEquals(r.Alarm, _ringing[0]))?.Text
+                 ?? _ringing[0].Label,
+
+            _ => $"{_ringing.Count} alarms",
         };
+
+        RingingChanged?.Invoke();
+    }
 
     /// <summary>
     /// Silences and acknowledges everything that is ringing.
@@ -633,21 +692,17 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     [RelayCommand]
     public void DismissAlarm()
     {
-        SoundService.Stop();
-
         // Acknowledges the noise happening now, and deliberately nothing else.
         // Clearing the missed report here would mean silencing this morning's
         // alarm also wiped the record of the mornings nobody was there for —
         // which is what used to take the missed summary off the screen the
         // moment anything rang.
-        foreach (var alarm in _ringing)
-            alarm.Acknowledged = true;
-
-        _ringing.Clear();
-        Ringing.Clear();
-        AlarmBannerText = null;
-
-        _alarms?.Save();
+        //
+        // Over a copy, because each of these removes itself from the list being
+        // read. Through the one dismiss path rather than clearing the collections
+        // by hand, so the tray cannot drift from what the banners do.
+        foreach (var alarm in _ringing.ToList())
+            DismissRinging(alarm);
     }
 
     /// <summary>Brings the alarms up, for the tray menu.</summary>

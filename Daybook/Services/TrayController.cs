@@ -119,7 +119,7 @@ public sealed class TrayController
         // is the only moment they are any use.
         _model.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName == nameof(MainViewModel.AlarmBannerText)) RefreshLogLabel();
+            if (e.PropertyName == nameof(MainViewModel.RingingText)) RefreshLogLabel();
         };
 
         RefreshLogLabel();
@@ -250,7 +250,12 @@ public sealed class TrayController
         // seconds. Keeping one writer is simpler than two racing: the alarm text
         // is shown here instead of the log status, and goes away when the alarm
         // is dismissed.
-        var ringing = _model.AlarmBannerText;
+        //
+        // Any ringing alarm, not merely one that drew a banner. An alarm asking
+        // only for a sound reads as ringing here now, which is what lets the
+        // item below be pressed — it is the case with no other way out, since
+        // there is no banner in the window to reach for either.
+        var ringing = _model.RingingText;
 
         if (_dismissItem is not null) _dismissItem.IsEnabled = ringing is not null;
 

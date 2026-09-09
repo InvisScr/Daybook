@@ -28,6 +28,8 @@ public partial class AlarmsViewModel : ViewModelBase
     private readonly IDialogHost _host;
     private readonly Func<int> _readWakeGrace;
     private readonly Action<int> _writeWakeGrace;
+    private readonly Action<Alarm>? _silence;
+    private readonly Func<Alarm, bool>? _isRinging;
 
     [ObservableProperty] private string? _statusMessage;
 
@@ -42,16 +44,22 @@ public partial class AlarmsViewModel : ViewModelBase
         if (card is not null) AlarmOpened?.Invoke(card.Alarm);
     }
 
+    /// <param name="silence">Dismisses a ringing alarm. Null in harnesses that never ring one.</param>
+    /// <param name="isRinging">Asks the shell whether an alarm is going off right now.</param>
     public AlarmsViewModel(
         AlarmService alarms,
         IDialogHost host,
         Func<int> readWakeGrace,
-        Action<int> writeWakeGrace)
+        Action<int> writeWakeGrace,
+        Action<Alarm>? silence = null,
+        Func<Alarm, bool>? isRinging = null)
     {
         _alarms = alarms;
         _host = host;
         _readWakeGrace = readWakeGrace;
         _writeWakeGrace = writeWakeGrace;
+        _silence = silence;
+        _isRinging = isRinging;
         _wakeGraceMinutes = readWakeGrace();
 
         // The service fires this when an alarm goes off or is found missed, so
@@ -162,9 +170,38 @@ public partial class AlarmsViewModel : ViewModelBase
         Alarms.Clear();
 
         foreach (var alarm in _alarms.Data.Alarms.OrderBy(a => a.Schedule.At ?? DateTimeOffset.MaxValue))
-            Alarms.Add(new AlarmCardViewModel(alarm, OnCardChanged));
+            Alarms.Add(new AlarmCardViewModel(alarm, OnCardChanged, _silence));
 
+        RefreshRinging();
         RefreshCounts();
+    }
+
+    /// <summary>
+    /// Marks the rows whose alarms are going off, so each one shows its Dismiss
+    /// button for exactly as long as it is any use.
+    ///
+    /// Called by the shell whenever the ringing set changes, and again on every
+    /// <see cref="Refresh"/> — the rows are rebuilt there, and a freshly built
+    /// row knows nothing about a noise already happening.
+    /// </summary>
+    public void RefreshRinging()
+    {
+        if (_isRinging is null) return;
+
+        foreach (var card in Alarms) card.IsRinging = _isRinging(card.Alarm);
+    }
+
+    /// <summary>
+    /// Silences one alarm from its row.
+    ///
+    /// Beside the switch rather than instead of it: turning an alarm off also
+    /// stops it, but that is a different thing to ask for — a repeating alarm
+    /// you want again tomorrow should be silenced, not disarmed.
+    /// </summary>
+    [RelayCommand]
+    private void DismissRinging(AlarmCardViewModel? card)
+    {
+        if (card is not null) _silence?.Invoke(card.Alarm);
     }
 
     private void RefreshCounts()
