@@ -30,7 +30,6 @@ public partial class SettingsViewModel : DialogViewModelBase
     /// </summary>
     [ObservableProperty] private ThemePalette? _selectedTheme;
     [ObservableProperty] private double _idleLockMinutes;
-    [ObservableProperty] private bool _copyPasswordOnInsert;
 
     /// <summary>
     /// When on, every list shows most recently changed first and cannot be
@@ -71,7 +70,6 @@ public partial class SettingsViewModel : DialogViewModelBase
         Storage = storage;
         _editorFontSize = settings.EditorFontSize;
         _idleLockMinutes = settings.IdleLockMinutes;
-        _copyPasswordOnInsert = settings.CopyPasswordOnInsert;
         _alwaysSortByRecent = settings.AlwaysSortByRecent;
         _backupVersions = settings.BackupVersions;
         _mirrorDirectory = settings.MirrorDirectory ?? "";
@@ -180,8 +178,6 @@ public partial class SettingsViewModel : DialogViewModelBase
         ApplyCurrent();
     }
 
-    partial void OnCopyPasswordOnInsertChanged(bool value) => ApplyCurrent();
-
     partial void OnAlwaysSortByRecentChanged(bool value) => ApplyCurrent();
 
     /// <summary>Applying a theme immediately is the only honest way to preview it.</summary>
@@ -269,7 +265,6 @@ public partial class SettingsViewModel : DialogViewModelBase
         Theme = (SelectedTheme ?? ThemeManager.Default).Key,
         EditorFontSize = EditorFontSizeAsInt,
         IdleLockMinutes = IdleLockMinutesAsInt,
-        CopyPasswordOnInsert = CopyPasswordOnInsert,
         AlwaysSortByRecent = AlwaysSortByRecent,
         CustomThemes = CustomThemes.ToList(),
 

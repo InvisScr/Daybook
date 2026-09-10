@@ -2171,7 +2171,6 @@ int anchorToSurviveDisk;
             st.IdleLockDescription);
 
         st.IdleLockMinutes = 25;
-        st.CopyPasswordOnInsert = false;
         Pump();
         Check("idle description reads naturally", st.IdleLockDescription == "Lock after 25 minutes of inactivity",
             st.IdleLockDescription);
@@ -2190,15 +2189,13 @@ int anchorToSurviveDisk;
     Check("theme persisted to settings", settingsService.Current.Theme == "Light",
         settingsService.Current.Theme);
     Check("idle minutes persisted", settingsService.Current.IdleLockMinutes == 25);
-    Check("copy-on-insert persisted", !settingsService.Current.CopyPasswordOnInsert);
     Check("open folder picked up the new idle timeout",
         folder.IdleTimeout == TimeSpan.FromMinutes(25), $"{folder.IdleTimeout}");
 
     // Settings must survive a restart.
     var rehydrated = new SettingsService(settingsPath);
     Check("settings survive reload", rehydrated.Current.Theme == "Light"
-        && rehydrated.Current.IdleLockMinutes == 25
-        && !rehydrated.Current.CopyPasswordOnInsert);
+        && rehydrated.Current.IdleLockMinutes == 25);
 
     // Closing must keep an immediately applied preference.
     var cancelTask = vm.ShowSettingsAsync();
@@ -5923,7 +5920,7 @@ if (entry is not null)
     // Anything the dialog forgets to carry is reset to its default on save.
     // For the second location that would silently switch backups off, which is
     // the sort of thing nobody notices until they need the copy.
-    backupDialog.CopyPasswordOnInsert = !backupDialog.CopyPasswordOnInsert;
+    backupDialog.IdleLockMinutes = backupDialog.IdleLockMinutes + 1;
     backupDialog.CloseCommand.Execute(null);
     Settle(backupDialog.Completion, "the settings dialog closes");
 

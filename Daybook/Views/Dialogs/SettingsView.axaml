@@ -84,12 +84,11 @@
 
             <TabItem Header="Security">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel Spacing="12" Margin="0,0,8,0">
-                    <StackPanel Spacing="3"><TextBlock Text="Security" Classes="h2"/><TextBlock Text="Control automatic locking and generated passwords." Classes="faint"/></StackPanel>
+                    <StackPanel Spacing="3"><TextBlock Text="Security" Classes="h2"/><TextBlock Text="Control automatic locking." Classes="faint"/></StackPanel>
                     <Border Classes="setting-card"><StackPanel Spacing="8">
                         <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Idle lock"/><TextBlock Grid.Column="1" Text="{Binding IdleLockLabel}" Classes="muted"/></Grid>
                         <Slider Minimum="0" Maximum="120" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding IdleLockMinutes, Mode=TwoWay}"/><TextBlock Text="{Binding IdleLockDescription}" Classes="faint"/>
                     </StackPanel></Border>
-                    <Border Classes="setting-card"><StackPanel Spacing="7"><TextBlock Text="Password generator"/><CheckBox Content="Copy to clipboard as well as inserting" IsChecked="{Binding CopyPasswordOnInsert}"/><TextBlock Classes="faint" TextWrapping="Wrap" Text="When off, generated passwords are inserted only at the caret."/></StackPanel></Border>
                 </StackPanel></ScrollViewer>
             </TabItem>
 

@@ -876,7 +876,6 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     {
         _settings.Current.Theme = updated.Theme;
         _settings.Current.IdleLockMinutes = updated.IdleLockMinutes;
-        _settings.Current.CopyPasswordOnInsert = updated.CopyPasswordOnInsert;
         _settings.Current.EditorFontSize = updated.EditorFontSize;
 
         // Themes before the save: normalization registers the new set, which is

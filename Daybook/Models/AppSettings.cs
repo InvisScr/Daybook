@@ -40,12 +40,6 @@ public sealed class AppSettings
     [JsonPropertyName("idleLockMinutes")] public int IdleLockMinutes { get; set; } = 10;
 
     /// <summary>
-    /// When true, inserting a generated password also puts it on the clipboard —
-    /// the common case when filling in a website at the same time.
-    /// </summary>
-    [JsonPropertyName("copyOnInsert")] public bool CopyPasswordOnInsert { get; set; } = true;
-
-    /// <summary>
     /// When true, every list — folders, trackers and the documents inside a
     /// folder — shows most recently changed first and cannot be dragged into an
     /// order by hand.

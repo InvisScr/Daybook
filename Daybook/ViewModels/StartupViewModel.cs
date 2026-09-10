@@ -243,8 +243,8 @@ public partial class StartupViewModel : ViewModelBase
     [RelayCommand]
     private async Task GeneratePassword()
     {
-        var result = await _host.ShowDialogAsync(new PasswordGeneratorViewModel(_host.Settings));
-        if (result is not string password) return;
+        var result = await _host.ShowDialogAsync(new PasswordGeneratorViewModel());
+        if (result is not PasswordGeneratorResult(var password, _)) return;
 
         // No document is open here, so the clipboard is the only useful target.
         StatusMessage = await ClipboardService.SetTextAsync(password)

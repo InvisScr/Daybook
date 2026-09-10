@@ -658,12 +658,10 @@ public partial class FolderViewModel : ViewModelBase
     [RelayCommand]
     private async Task GeneratePassword()
     {
-        var result = await _host.ShowDialogAsync(new PasswordGeneratorViewModel(_host.Settings));
-        if (result is not string password) return;
+        var result = await _host.ShowDialogAsync(new PasswordGeneratorViewModel());
+        if (result is not PasswordGeneratorResult(var password, var alsoCopy)) return;
 
-        // "Copy + Insert" is the common case: you are filling a login form at the
-        // same time as recording the password here.
-        var copied = _host.Settings.CopyPasswordOnInsert && await ClipboardService.SetTextAsync(password);
+        var copied = alsoCopy && await ClipboardService.SetTextAsync(password);
 
         // Insert at the caret when a document is open and editable.
         var doc = ActiveDocument;

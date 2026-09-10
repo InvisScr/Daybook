@@ -263,6 +263,20 @@ var fast = new KdfParams { MemoryKib = 8192, Iterations = 1, Parallelism = 1 };
     var digitsOnly = PasswordGenerator.Generate(new PasswordRecipe
         { Length = 12, Lowercase = false, Uppercase = false, Digits = true, Symbols = false });
     Check("respects disabled classes", digitsOnly.All(char.IsDigit), digitsOnly);
+
+    // The two insert buttons differ only in whether the clipboard is asked for,
+    // so a caller that ignored the flag would still look like it worked.
+    var dialog = new Daybook.ViewModels.Dialogs.PasswordGeneratorViewModel();
+    dialog.InsertCommand.Execute(null);
+    Check("Insert hands back the password without asking for the clipboard",
+        dialog.Completion.Result is Daybook.ViewModels.Dialogs.PasswordGeneratorResult
+            { Copy: false } plain && plain.Password == dialog.Generated);
+
+    var both = new Daybook.ViewModels.Dialogs.PasswordGeneratorViewModel();
+    both.CopyAndInsertCommand.Execute(null);
+    Check("Copy + Insert asks for it",
+        both.Completion.Result is Daybook.ViewModels.Dialogs.PasswordGeneratorResult
+            { Copy: true } copied && copied.Password == both.Generated);
 }
 
 // ---- 3. Vault store: unprotected folder ----
@@ -898,13 +912,11 @@ var store = new VaultStore(root);
 
     var svc = new SettingsService(cfg);
     Check("defaults when no file exists", svc.Current.Theme == "Dark"
-        && svc.Current.IdleLockMinutes == 10
-        && svc.Current.CopyPasswordOnInsert);
+        && svc.Current.IdleLockMinutes == 10);
     Check("default idle timeout is 10 minutes", svc.IdleTimeout == TimeSpan.FromMinutes(10));
 
     svc.Current.Theme = "Sepia";
     svc.Current.IdleLockMinutes = 3;
-    svc.Current.CopyPasswordOnInsert = false;
     svc.Current.Window = new WindowPlacement
         { X = -1280, Y = 40, Width = 1000, Height = 720, IsMaximized = false, IsValid = true };
     svc.Save();
@@ -915,7 +927,6 @@ var store = new VaultStore(root);
     var reloaded = new SettingsService(cfg);
     Check("theme round trips", reloaded.Current.Theme == "Sepia", reloaded.Current.Theme);
     Check("idle minutes round trip", reloaded.Current.IdleLockMinutes == 3);
-    Check("copy-on-insert round trips", !reloaded.Current.CopyPasswordOnInsert);
     Check("negative X round trips (left-hand monitor)", reloaded.Current.Window.X == -1280,
         $"{reloaded.Current.Window.X}");
     Check("window size round trips",

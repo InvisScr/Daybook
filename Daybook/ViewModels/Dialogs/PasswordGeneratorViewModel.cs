@@ -2,10 +2,12 @@ using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Daybook.Security;
-using Daybook.Models;
 using Daybook.Services;
 
 namespace Daybook.ViewModels.Dialogs;
+
+/// <summary>What the generator was asked to do with the password it produced.</summary>
+public sealed record PasswordGeneratorResult(string Password, bool Copy);
 
 /// <summary>
 /// Standalone strong-password generator. Completes with the generated string so
@@ -18,12 +20,9 @@ public partial class PasswordGeneratorViewModel : DialogViewModelBase
 
     public PasswordRecipeViewModel Recipe { get; } = new();
 
-    private readonly bool _copyOnInsert;
-
-    public PasswordGeneratorViewModel(AppSettings? settings = null)
+    public PasswordGeneratorViewModel()
     {
         Title = "Password generator";
-        _copyOnInsert = settings?.CopyPasswordOnInsert ?? true;
         Recipe.PropertyChanged += (_, _) => Regenerate();
         Regenerate();
     }
@@ -47,16 +46,16 @@ public partial class PasswordGeneratorViewModel : DialogViewModelBase
             : "Clipboard unavailable.";
     }
 
-    /// <summary>Reflects the Copy + Insert preference so the button says what it will do.</summary>
-    public string InsertLabel => _copyOnInsert ? "Copy + Insert" : "Insert";
-
-    public string InsertTooltip => _copyOnInsert
-        ? "Copy to the clipboard and insert at the caret"
-        : "Insert at the caret in the open document";
-
     /// <summary>Hands the password back to the caller to insert into the editor.</summary>
     [RelayCommand]
-    private void Insert() => Complete(Generated);
+    private void Insert() => Complete(new PasswordGeneratorResult(Generated, Copy: false));
+
+    /// <summary>
+    /// The common case: you are filling in a login form at the same time as
+    /// recording the password here, so it wants to be on the clipboard too.
+    /// </summary>
+    [RelayCommand]
+    private void CopyAndInsert() => Complete(new PasswordGeneratorResult(Generated, Copy: true));
 
     partial void OnGeneratedChanged(string value) => OnPropertyChanged(nameof(StrengthText));
 }
