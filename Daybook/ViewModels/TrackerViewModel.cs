@@ -25,17 +25,38 @@ public sealed partial class TrackerEntryViewModel : ViewModelBase
 {
     private readonly TrackerLog _log;
     private readonly Action<TrackerLog, string?> _remarkChanged;
+    private readonly Action<TrackerLog, double?> _amountChanged;
 
     [ObservableProperty] private string _remark;
 
+    /// <summary>
+    /// The entry's amount, as the amount box wants it. Nullable decimal for the
+    /// same reason the goal fields are — see the note on
+    /// <see cref="TrackerViewModel.GoalDays"/>.
+    /// </summary>
+    [ObservableProperty] private decimal? _amount;
+
     public TrackerEntryViewModel(TrackerLog log, TimeSpan? sincePrevious,
-        Action<TrackerLog, string?> remarkChanged)
+        Action<TrackerLog, string?> remarkChanged,
+        Action<TrackerLog, double?> amountChanged,
+        string? unit)
     {
         _log = log;
         _remarkChanged = remarkChanged;
+        _amountChanged = amountChanged;
         _remark = log.Remark ?? "";
+        _amount = (decimal)log.Value;
+        Unit = unit;
         SincePrevious = sincePrevious;
     }
+
+    /// <summary>
+    /// The item's unit, or null when it only counts occurrences — in which case
+    /// the row hides its amount entirely rather than showing a column of 1s.
+    /// </summary>
+    public string? Unit { get; }
+
+    public bool HasUnit => !string.IsNullOrWhiteSpace(Unit);
 
     /// <summary>The entry this row stands for, addressed by id rather than by time.</summary>
     public TrackerLog Log => _log;
@@ -54,6 +75,31 @@ public sealed partial class TrackerEntryViewModel : ViewModelBase
     /// </summary>
     public void CommitRemark() =>
         _remarkChanged(_log, string.IsNullOrWhiteSpace(Remark) ? null : Remark.Trim());
+
+    /// <summary>
+    /// Writes the edited amount back, on leaving the field rather than per
+    /// keystroke.
+    ///
+    /// A blank box settles back to what the entry already held rather than to
+    /// zero: clearing the field is the first thing anyone does when retyping a
+    /// number, and treating that transient state as "none of it" would silently
+    /// erase the entry's value if focus moved away mid-edit.
+    /// </summary>
+    public void CommitAmount()
+    {
+        if (Amount is null)
+        {
+            Amount = (decimal)_log.Value;
+            return;
+        }
+
+        var amount = (double)Amount.Value;
+        _amountChanged(_log, amount);
+
+        // Re-read: the parent clamps, and the box must show what was stored
+        // rather than what was typed.
+        Amount = (decimal)_log.Value;
+    }
 }
 
 /// <summary>
@@ -163,6 +209,36 @@ public partial class TrackerViewModel : ViewModelBase
     /// </summary>
     public decimal GoalDaysMaximum => TrackerData.MaxGoalDays;
 
+    /// <summary>
+    /// How much to log with the next entry. Only reachable when the active item
+    /// has a unit; an item that counts occurrences always logs one.
+    ///
+    /// Deliberately *not* truncated to a whole number the way the goal fields
+    /// are — half a litre is the entire point of the field.
+    /// </summary>
+    [ObservableProperty] private decimal? _entryAmount = 1;
+
+    /// <summary>How much to reach in a day, or zero for no daily goal.</summary>
+    [ObservableProperty] private decimal? _dailyGoal;
+
+    /// <summary>
+    /// The active item's unit, as the text box holds it. Empty rather than null
+    /// here — a TextBox has no use for null — and mapped back to null on commit.
+    /// </summary>
+    [ObservableProperty] private string _unit = "";
+
+    /// <summary>
+    /// The amount spinners' ceiling, for the same reason as
+    /// <see cref="GoalDaysMaximum"/>: an <c>x:Static</c> would hand
+    /// <c>NumericUpDown.Maximum</c> a double, which it refuses.
+    /// </summary>
+    public decimal AmountMaximum => (decimal)TrackerData.MaxAmount;
+
+    /// <summary>The active item's unit, for captioning the cards and the log row.</summary>
+    public string? ActiveUnit => ActiveItem.Unit;
+
+    public bool ActiveItemHasUnit => ActiveItem.HasUnit;
+
     public ObservableCollection<TrackerItem> Items { get; } = new();
     public ObservableCollection<TrackerEntryViewModel> TodayLog { get; } = new();
 
@@ -171,12 +247,15 @@ public partial class TrackerViewModel : ViewModelBase
 
     public IReadOnlyList<StatWindowOption> CountWindows { get; } = new[]
     {
-        new StatWindowOption("Today's count", StatWindow.Today),
-        new StatWindowOption("7-day count", StatWindow.Rolling(7)),
-        new StatWindowOption("14-day count", StatWindow.Rolling(14)),
-        new StatWindowOption("21-day count", StatWindow.Rolling(21)),
-        new StatWindowOption("30-day count", StatWindow.Rolling(30)),
-        new StatWindowOption("All-time count", StatWindow.AllTime),
+        // "Total" rather than "count": the figure sums amounts now, and "count
+        // 3.2 L" does not read. Fixed labels, not rebuilt per unit — replacing
+        // entries in a bound collection clears the drop-down's own selection.
+        new StatWindowOption("Today's total", StatWindow.Today),
+        new StatWindowOption("7-day total", StatWindow.Rolling(7)),
+        new StatWindowOption("14-day total", StatWindow.Rolling(14)),
+        new StatWindowOption("21-day total", StatWindow.Rolling(21)),
+        new StatWindowOption("30-day total", StatWindow.Rolling(30)),
+        new StatWindowOption("All-time total", StatWindow.AllTime),
     };
 
     public IReadOnlyList<StatWindowOption> AverageWindows { get; } = new[]
@@ -495,13 +574,38 @@ public partial class TrackerViewModel : ViewModelBase
 
     // ---- Commands -------------------------------------------------------
 
-    /// <summary>Records an entry against the active item, now.</summary>
+    /// <summary>
+    /// Records an entry against the active item, now, for whatever the amount
+    /// box currently holds — or simply one, on an item that has no unit.
+    ///
+    /// The unit check is not redundant with hiding the box. The box keeps its
+    /// value while hidden, so an item that had its unit cleared — or a switch
+    /// to an item that never had one — would otherwise log whatever quantity
+    /// was last typed against something else, from a control the user cannot
+    /// see to correct.
+    /// </summary>
     [RelayCommand]
-    public void Log()
+    public void Log() =>
+        LogEntry(ActiveItem.HasUnit ? (double)(EntryAmount ?? 1) : 1);
+
+    /// <summary>
+    /// Records an entry of a stated size.
+    ///
+    /// Separate from <see cref="Log"/> so the tray can log exactly one without
+    /// picking up whatever sits in an amount box that, by definition, nobody is
+    /// looking at.
+    /// </summary>
+    internal void LogEntry(double amount)
     {
         NoteActivity();
 
-        _data.Logs.Add(new TrackerLog { ItemId = ActiveItem.Id, Timestamp = Now });
+        _data.Logs.Add(new TrackerLog
+        {
+            ItemId = ActiveItem.Id,
+            Timestamp = Now,
+            Amount = Store(amount),
+        });
+
         Save();
         RebuildAll();
         Report(null);
@@ -689,7 +793,7 @@ public partial class TrackerViewModel : ViewModelBase
     private async Task ExportCsv()
     {
         var name = Sanitise(ActiveItem.Name);
-        var csv = TrackerCsv.Write(ActiveItem.Name, ActiveLogs);
+        var csv = TrackerCsv.Write(ActiveItem.Name, ActiveItem.Unit, ActiveLogs);
 
         try
         {
@@ -732,7 +836,7 @@ public partial class TrackerViewModel : ViewModelBase
             _adopting = false;
         }
 
-        OnPropertyChanged(nameof(LogButtonText));
+        NotifyActiveItemChanged();
         LoadGoalFrom(ActiveItem);
     }
 
@@ -791,7 +895,7 @@ public partial class TrackerViewModel : ViewModelBase
     {
         ActiveItem.Name = string.IsNullOrWhiteSpace(name) ? TrackerData.DefaultItemName : name.Trim();
         Save();
-        OnPropertyChanged(nameof(LogButtonText));
+        NotifyActiveItemChanged();
     }
 
     private void LoadGoalFrom(TrackerItem item)
@@ -800,6 +904,15 @@ public partial class TrackerViewModel : ViewModelBase
         GoalDays = item.GoalMinutes / (24 * 60);
         GoalHours = item.GoalMinutes / 60 % 24;
         GoalMinutes = item.GoalMinutes % 60;
+        DailyGoal = (decimal)item.DailyGoal;
+        Unit = item.Unit ?? "";
+
+        // The amount box starts where the last entry left it rather than at one,
+        // because the same measure tends to recur — the same glass, the same
+        // dose. Read back off the log instead of being stored: there is then no
+        // second copy of the figure that could disagree with the history, and
+        // it survives a restart for free.
+        EntryAmount = (decimal)(_data.LogsFor(item.Id).LastOrDefault()?.Value ?? 1);
         _loadingItem = false;
     }
 
@@ -834,6 +947,67 @@ public partial class TrackerViewModel : ViewModelBase
         GoalDays ??= 0;
         GoalHours ??= 0;
         GoalMinutes ??= 0;
+    }
+
+    /// <summary>Settles a blank daily-goal box to zero — no goal — when it is left.</summary>
+    public void CommitDailyGoal() => DailyGoal ??= 0;
+
+    /// <summary>Settles a blank amount box back to one when it is left.</summary>
+    public void CommitEntryAmount() => EntryAmount ??= 1;
+
+    /// <summary>
+    /// Writes the edited unit back.
+    ///
+    /// This is the one edit that genuinely needs the whole screen rebuilt:
+    /// gaining or losing a unit changes every card's caption *and* whether the
+    /// log rows carry an amount column at all. It is safe to do so here because
+    /// it is committed from the card, not from inside a row.
+    /// </summary>
+    public void CommitUnit()
+    {
+        var trimmed = Unit.Trim();
+        if (trimmed.Length > TrackerData.MaxUnitLength)
+            trimmed = trimmed[..TrackerData.MaxUnitLength];
+
+        var stored = trimmed.Length == 0 ? null : trimmed;
+        if (ActiveItem.Unit == stored)
+        {
+            // Still settle the box, so surrounding whitespace does not sit there
+            // looking like an unsaved edit.
+            Unit = trimmed;
+            return;
+        }
+
+        ActiveItem.Unit = stored;
+        Unit = trimmed;
+
+        Save();
+        NotifyActiveItemChanged();
+        RebuildAll();
+    }
+
+    private void SaveDailyGoal()
+    {
+        if (_loadingItem) return;
+
+        var value = (double)Math.Max(0, DailyGoal ?? 0);
+        ActiveItem.DailyGoal = Math.Min(value, TrackerData.MaxAmount);
+
+        Save();
+        RefreshStats();
+    }
+
+    partial void OnDailyGoalChanged(decimal? value) => SaveDailyGoal();
+
+    /// <summary>
+    /// Raises the properties that read off the active item, together, so a
+    /// caller cannot update the button label and forget the unit beside it.
+    /// </summary>
+    private void NotifyActiveItemChanged()
+    {
+        OnPropertyChanged(nameof(LogButtonText));
+        OnPropertyChanged(nameof(ActiveUnit));
+        OnPropertyChanged(nameof(ActiveItemHasUnit));
     }
 
     /// <summary>
@@ -890,7 +1064,7 @@ public partial class TrackerViewModel : ViewModelBase
         LoadGoalFrom(value);
         Save();
         RebuildAll();
-        OnPropertyChanged(nameof(LogButtonText));
+        NotifyActiveItemChanged();
     }
 
     partial void OnCountWindowChanged(StatWindowOption value)
@@ -915,6 +1089,37 @@ public partial class TrackerViewModel : ViewModelBase
         Save();
     }
 
+    /// <summary>
+    /// Writes an edited amount back and moves every figure that depends on it —
+    /// but deliberately not the row list, which is mid-edit. See
+    /// <see cref="RefreshDerived"/>.
+    /// </summary>
+    private void OnAmountChanged(TrackerLog log, double? amount)
+    {
+        var stored = Store(amount);
+        if (log.Amount.Equals(stored)) return;
+
+        log.Amount = stored;
+        Save();
+        RefreshDerived();
+    }
+
+    /// <summary>
+    /// How an amount is put on an entry: clamped, and left off entirely when it
+    /// is the implicit one, so an ordinary entry stays free of the field on
+    /// disk exactly as it was before amounts existed.
+    /// </summary>
+    private static double? Store(double? amount)
+    {
+        if (amount is not { } value) return null;
+
+        var clamped = !double.IsFinite(value) || value < 0
+            ? 0
+            : Math.Min(value, TrackerData.MaxAmount);
+
+        return clamped == 1 ? null : clamped;
+    }
+
     // ---- Derived state --------------------------------------------------
 
     /// <summary>
@@ -930,13 +1135,33 @@ public partial class TrackerViewModel : ViewModelBase
 
     public string LogButtonText => $"Log {ActiveItem.Name}";
 
-    [ObservableProperty] private int _countValue;
+    /// <summary>
+    /// The headline total. A double now that entries carry amounts, but still
+    /// named for the count it is on a tracker that sets none.
+    /// </summary>
+    [ObservableProperty] private double _countValue;
+
+    /// <summary>The same figure formatted and captioned with the unit — what the card binds.</summary>
+    [ObservableProperty] private string _countText = "0";
+
     [ObservableProperty] private string _overallAverageText = "0.0";
     [ObservableProperty] private string _windowAverageText = "0.0";
     [ObservableProperty] private string _monthAverageText = "0.0";
     [ObservableProperty] private string _sinceLastText = "0s";
     [ObservableProperty] private string _goalRemainingText = "0s";
+
+    /// <summary>
+    /// Whether the *interval* goal has elapsed. Kept distinct from
+    /// <see cref="IsDailyGoalReached"/> rather than merged into one flag: the
+    /// two goals are independent, and a single flag would put a ring around a
+    /// card whose own number had not been reached — worse than no ring at all.
+    /// </summary>
     [ObservableProperty] private bool _isGoalReached;
+
+    /// <summary>Whether today's total has reached the daily goal.</summary>
+    [ObservableProperty] private bool _isDailyGoalReached;
+
+    [ObservableProperty] private string _dailyProgressText = "No daily goal";
 
     public bool HasEntriesToday => TodayLog.Count > 0;
 
@@ -1018,22 +1243,31 @@ public partial class TrackerViewModel : ViewModelBase
                     e.Log.Remark))
                 .ToList();
 
-        void Add(int count, bool timeKnown, int hour, int minute)
+        void Add(int count, double amount, bool timeKnown, int hour, int minute)
         {
             var local = date.ToDateTime(new TimeOnly(timeKnown ? hour : 12, timeKnown ? minute : 0));
             var at = new DateTimeOffset(local, TimeZoneInfo.Local.GetUtcOffset(local));
+            var stored = Store(amount);
+
             for (var i = 0; i < count; i++)
                 _data.Logs.Add(new TrackerLog
                 {
                     ItemId = ActiveItem.Id,
                     Timestamp = at,
                     TimeKnown = timeKnown ? null : false,
+                    Amount = stored,
                 });
 
             _data.Logs = _data.Logs.OrderBy(l => l.Timestamp).ToList();
             Save();
             RebuildAll();
-            Report($"Added {count} corrected entr{(count == 1 ? "y" : "ies")} to {date:d MMM yyyy}.");
+
+            // Names both figures, so "3" and "0.5 L" cannot be read as one
+            // number that meant something else.
+            var each = ActiveItem.Unit is { } unit
+                ? $" of {amount.ToString(TrackerStats.TotalFormat)} {unit}"
+                : "";
+            Report($"Added {count} corrected entr{(count == 1 ? "y" : "ies")}{each} to {date:d MMM yyyy}.");
         }
 
         void Remove(string id)
@@ -1048,7 +1282,8 @@ public partial class TrackerViewModel : ViewModelBase
         var defaultKnown = date == today;
         await _host.ShowDialogAsync(new DayEntriesViewModel(
             date.ToString("dddd d MMMM yyyy"), LoadRows, Add, Remove,
-            defaultKnown, defaultKnown ? Now.Hour : 12, defaultKnown ? Now.Minute : 0));
+            defaultKnown, defaultKnown ? Now.Hour : 12, defaultKnown ? Now.Minute : 0,
+            ActiveItem.Unit));
     }
 
     private void RefreshGraphs()
@@ -1077,11 +1312,11 @@ public partial class TrackerViewModel : ViewModelBase
         NextWeekdayHeader = WeekdayHeader(logs, next, now);
     }
 
-    private static string WeekdayHeader(IReadOnlyList<TrackerLog> logs, DayOfWeek day, DateTimeOffset now)
+    private string WeekdayHeader(IReadOnlyList<TrackerLog> logs, DayOfWeek day, DateTimeOffset now)
     {
         var average = TrackerStats.AverageFor(logs, day, now);
         var plural = day == DayOfWeek.Sunday ? "Sundays" : $"{day}s";
-        return $"{plural}: {(average ?? 0).ToString(TrackerStats.AverageFormat)} a day";
+        return $"{plural}: {Format(average)} a day";
     }
 
     private void RefreshMonth()
@@ -1118,12 +1353,29 @@ public partial class TrackerViewModel : ViewModelBase
         foreach (var item in items) target.Add(item);
     }
 
-    private void RebuildAll()
+    /// <summary>
+    /// Everything that is a function of the numbers rather than of the list of
+    /// rows: the stat cards, the graphs and the month grid.
+    ///
+    /// Separate from <see cref="RefreshTodayLog"/> because that one clears
+    /// <see cref="TodayLog"/> and builds fresh row view models. Calling it from
+    /// inside a row's own commit — which is what editing an amount or a remark
+    /// does — destroys the row midway through handling its own event, taking
+    /// the focus with it. An edit to an existing entry therefore calls this and
+    /// not the full rebuild: the row already displays what was typed, so there
+    /// is nothing in it left to rebuild.
+    /// </summary>
+    private void RefreshDerived()
     {
         RefreshStats();
-        RefreshTodayLog();
         RefreshGraphs();
         RefreshMonth();
+    }
+
+    private void RebuildAll()
+    {
+        RefreshDerived();
+        RefreshTodayLog();
         RefreshElapsed();
     }
 
@@ -1132,22 +1384,39 @@ public partial class TrackerViewModel : ViewModelBase
         var logs = ActiveLogs;
         var now = Now;
 
-        CountValue = TrackerStats.Count(logs, CountWindow.Window, now);
+        CountValue = TrackerStats.Total(logs, CountWindow.Window, now);
+        CountText = WithUnit(CountValue.ToString(TrackerStats.TotalFormat));
         OverallAverageText = Format(TrackerStats.AveragePerDay(logs, StatWindow.AllTime, now));
         WindowAverageText = Format(TrackerStats.AveragePerDay(logs, AverageWindow.Window, now));
         MonthAverageText = Format(TrackerStats.AveragePerDay(logs, StatWindow.Rolling(30), now));
+
+        // The daily goal belongs here rather than in the per-second tick: it
+        // only moves when something is logged or the day rolls over, and both
+        // of those already rebuild.
+        var today = TrackerStats.Total(logs, StatWindow.Today, now);
+        var goal = ActiveItem.DailyGoal;
+
+        IsDailyGoalReached = goal > 0 && today >= goal;
+        DailyProgressText = goal > 0
+            ? $"{today.ToString(TrackerStats.TotalFormat)} of {goal.ToString(TrackerStats.TotalFormat)}"
+            : "No daily goal";
     }
 
     private void RefreshTodayLog()
     {
         TodayLog.Clear();
 
+        var unit = ActiveItem.Unit;
         var today = TrackerStats.InWindow(ActiveLogs, StatWindow.Today, Now);
         foreach (var (log, gap) in TrackerStats.WithGaps(today))
-            TodayLog.Add(new TrackerEntryViewModel(log, gap, OnRemarkChanged));
+            TodayLog.Add(new TrackerEntryViewModel(log, gap, OnRemarkChanged, OnAmountChanged, unit));
 
         OnPropertyChanged(nameof(HasEntriesToday));
     }
+
+    /// <summary>Appends the active item's unit to a number, when it has one.</summary>
+    private string WithUnit(string number) =>
+        ActiveItem.Unit is { } unit ? $"{number} {unit}" : number;
 
     /// <summary>
     /// The per-second work: elapsed time and the goal countdown, and nothing
@@ -1173,8 +1442,8 @@ public partial class TrackerViewModel : ViewModelBase
         IsGoalReached = goal > 0 && remaining == TimeSpan.Zero;
     }
 
-    private static string Format(double? average) =>
-        (average ?? 0).ToString(TrackerStats.AverageFormat);
+    private string Format(double? average) =>
+        WithUnit((average ?? 0).ToString(TrackerStats.AverageFormat));
 
     /// <summary>
     /// A duration in the largest units that carry information — seconds matter

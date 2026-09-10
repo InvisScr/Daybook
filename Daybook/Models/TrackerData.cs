@@ -17,7 +17,7 @@ namespace Daybook.Models;
 /// </summary>
 public sealed class TrackerData
 {
-    public const int CurrentVersion = 4;
+    public const int CurrentVersion = 5;
 
     /// <summary>
     /// The longest goal interval the tracker will hold, in days.
@@ -36,6 +36,24 @@ public sealed class TrackerData
     /// history stored beside it. Comfortably inside int: about 5.3 million.
     /// </summary>
     public const int MaxGoalMinutes = MaxGoalDays * 24 * 60;
+
+    /// <summary>
+    /// The largest amount a single entry may carry, and the largest daily goal.
+    ///
+    /// A million of anything worth tracking by hand is already past the point
+    /// where a typo is likelier than an intention. Like the goal ceiling this is
+    /// clamped rather than rejected, so a bad value costs one number instead of
+    /// the history stored beside it.
+    /// </summary>
+    public const double MaxAmount = 1_000_000;
+
+    /// <summary>
+    /// How long a unit may be. It is drawn inside a fixed-width stat card and
+    /// again beside the log button, so a pasted sentence would break both
+    /// layouts. Item names have no such cap: they live in a drop-down, which
+    /// can scroll.
+    /// </summary>
+    public const int MaxUnitLength = 16;
 
     [JsonPropertyName("v")] public int Version { get; set; } = CurrentVersion;
 
@@ -106,6 +124,15 @@ public sealed class TrackerData
 
             if (string.IsNullOrWhiteSpace(item.Name)) item.Name = DefaultItemName;
             item.GoalMinutes = Math.Clamp(item.GoalMinutes, 0, MaxGoalMinutes);
+
+            // A blank unit and a null one must not be different states, or
+            // HasUnit would be true for an item showing nothing.
+            var unit = item.Unit?.Trim();
+            item.Unit = string.IsNullOrEmpty(unit)
+                ? null
+                : unit.Length > MaxUnitLength ? unit[..MaxUnitLength] : unit;
+
+            item.DailyGoal = Clamp(item.DailyGoal);
         }
 
         var fallbackItemId = Items[0].Id;
@@ -122,6 +149,10 @@ public sealed class TrackerData
             // correctable; dropping it would silently delete the user's data.
             if (log.ItemId is null || !seen.Contains(log.ItemId))
                 log.ItemId = fallbackItemId;
+
+            // Left null when it is null, so an ordinary entry stays free of the
+            // field rather than gaining a stored 1 on its first load.
+            if (log.Amount is { } amount) log.Amount = Clamp(amount);
         }
 
         // Sorted once here so every consumer — the stats, the CSV writer, the
@@ -134,6 +165,23 @@ public sealed class TrackerData
         Version = CurrentVersion;
         return this;
     }
+
+    /// <summary>
+    /// Forces an amount into the range every statistic is allowed to assume.
+    ///
+    /// The finite check is the one that matters. A single NaN — from a
+    /// hand-edited file, or an import that divided by zero — makes every sum it
+    /// touches NaN too, so the entire screen of statistics would read as
+    /// nothing at all, permanently, with no visible cause and nothing to point
+    /// at. Negatives go the same way: an entry cannot record less than nothing.
+    ///
+    /// Zero is allowed, and means an entry that genuinely recorded none of the
+    /// thing. Such an entry is absent from the bars and the calendar while
+    /// still holding its row in the log and still resetting the interval goal,
+    /// which is what "it happened, and it was nothing" should look like.
+    /// </summary>
+    private static double Clamp(double amount) =>
+        !double.IsFinite(amount) || amount < 0 ? 0 : Math.Min(amount, MaxAmount);
 
     /// <summary>The item currently being logged into. Never null after <see cref="Normalize"/>.</summary>
     public TrackerItem ActiveItem =>
@@ -157,6 +205,8 @@ public sealed class TrackerItem : ObservableObject
 {
     private string _name = TrackerData.DefaultItemName;
     private int _goalMinutes = 60;
+    private string? _unit;
+    private double _dailyGoal;
 
     [JsonPropertyName("id")] public string Id { get; set; } = Guid.NewGuid().ToString("n");
 
@@ -176,6 +226,41 @@ public sealed class TrackerItem : ObservableObject
     {
         get => _goalMinutes;
         set => SetProperty(ref _goalMinutes, value);
+    }
+
+    /// <summary>
+    /// What one unit of this item is measured in — "L", "km", "mg" — or null
+    /// when the item simply counts occurrences.
+    ///
+    /// This is the switch the whole feature turns on, and it is deliberately a
+    /// presentation setting rather than a mode: because an absent
+    /// <see cref="TrackerLog.Amount"/> reads as one, every statistic computes
+    /// identically whether or not a unit is set. All the unit decides is
+    /// whether an amount can be entered and how the numbers are captioned.
+    /// </summary>
+    [JsonPropertyName("unit")]
+    public string? Unit
+    {
+        get => _unit;
+        set => SetProperty(ref _unit, value);
+    }
+
+    [JsonIgnore] public bool HasUnit => !string.IsNullOrWhiteSpace(Unit);
+
+    /// <summary>
+    /// How much of this item to reach in a calendar day. Zero means no daily
+    /// goal, matching how <see cref="GoalMinutes"/> switches itself off rather
+    /// than carrying a separate flag — and, being non-nullable, it leaves no
+    /// second "off" value for callers to disagree about.
+    ///
+    /// Independent of the interval goal: an item may have either, both, or
+    /// neither, and they light their own cards separately.
+    /// </summary>
+    [JsonPropertyName("dailyGoal")]
+    public double DailyGoal
+    {
+        get => _dailyGoal;
+        set => SetProperty(ref _dailyGoal, value);
     }
 }
 
@@ -215,6 +300,28 @@ public sealed class TrackerLog
     [JsonPropertyName("timeKnown")] public bool? TimeKnown { get; set; }
 
     [JsonIgnore] public bool HasKnownTime => TimeKnown != false;
+
+    /// <summary>
+    /// How much this entry recorded, or null for an entry that is simply one
+    /// occurrence.
+    ///
+    /// Null rather than a stored 1 for the same reason <see cref="TimeKnown"/>
+    /// is null by default: every entry written before this field existed reads
+    /// correctly without a migration, and an ordinary entry costs nothing on
+    /// disk. See <see cref="Value"/> for what the absence means.
+    /// </summary>
+    [JsonPropertyName("amount")] public double? Amount { get; set; }
+
+    /// <summary>
+    /// What this entry contributes to a total: its amount, or one.
+    ///
+    /// This is the whole design in one line. Because a missing amount reads as
+    /// one, every statistic can sum this instead of counting rows and get an
+    /// identical answer for a tracker that never sets an amount — so there is
+    /// one code path through the statistics rather than two, and the unit is
+    /// left to decide only how the result is displayed.
+    /// </summary>
+    [JsonIgnore] public double Value => Amount ?? 1;
 
     [JsonPropertyName("remark")] public string? Remark { get; set; }
 }

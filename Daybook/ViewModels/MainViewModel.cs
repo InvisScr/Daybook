@@ -734,11 +734,13 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         {
             if (open is not null && string.Equals(open.FilePath, entry.FilePath, StringComparison.Ordinal))
                 return new TrackerQuickLog.Target(
-                    entry.FilePath, open.Title, open.ActiveItem.Name, open.GoalRemaining, false);
+                    entry.FilePath, open.Title, open.ActiveItem.Name, open.GoalRemaining, false,
+                    open.ActiveItem.Unit);
 
             var status = TrackerQuickLog.ReadAt(store, entry.FilePath, DateTimeOffset.Now);
             return new TrackerQuickLog.Target(
-                entry.FilePath, entry.Title, status.ItemName, status.GoalRemaining, entry.IsProtected);
+                entry.FilePath, entry.Title, status.ItemName, status.GoalRemaining, entry.IsProtected,
+                status.Unit);
         }).ToList();
     }
 
@@ -759,9 +761,14 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         if (OpenTracker is { } tracker
             && (target is null || string.Equals(tracker.FilePath, target, StringComparison.Ordinal)))
         {
-            tracker.Log();
-            var name = tracker.ActiveItem.Name;
-            return new TrackerQuickLog.Result(true, $"Logged {name}.", name);
+            // Explicitly one, not tracker.Log(): that would pick up whatever
+            // sits in the on-screen amount box, and a tray click must mean the
+            // same thing whether or not the tracker happens to be open.
+            tracker.LogEntry(TrackerQuickLog.Amount);
+
+            var item = tracker.ActiveItem;
+            return new TrackerQuickLog.Result(
+                true, $"Logged {TrackerQuickLog.Describe(item.Name, item.Unit)}.", item.Name);
         }
 
         return target is null
@@ -778,7 +785,8 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     /// </summary>
     public TrackerQuickLog.Status QuickLogStatus() =>
         OpenTracker is { } tracker
-            ? new TrackerQuickLog.Status(tracker.ActiveItem.Name, tracker.GoalRemaining)
+            ? new TrackerQuickLog.Status(
+                tracker.ActiveItem.Name, tracker.GoalRemaining, tracker.ActiveItem.Unit)
             : TrackerQuickLog.Read(OpenTrackerStore(_paths), DateTimeOffset.Now);
 
     /// <summary>Brings the tracker up, for the tray menu.</summary>

@@ -34,7 +34,31 @@ public static class TrackerQuickLog
     /// explanation — the entry says why it cannot be used.
     /// </param>
     public sealed record Target(string FilePath, string Title, string? ItemName,
-        TimeSpan? GoalRemaining, bool IsProtected);
+        TimeSpan? GoalRemaining, bool IsProtected, string? Unit = null);
+
+    /// <summary>
+    /// How much a tray entry records. Always one, and never configurable.
+    ///
+    /// Choosing an amount needs an input, and an input needs a window — which
+    /// is the one thing the tray exists to avoid. Silently logging some default
+    /// quantity into an item measured in litres would write a number the user
+    /// never chose, which is exactly the mistake a one-click affordance gives
+    /// them no chance to catch. So it logs one, and <see cref="Describe"/> puts
+    /// that in the label rather than leaving it to be discovered.
+    /// </summary>
+    public const double Amount = 1;
+
+    /// <summary>
+    /// What a tray entry calls itself: "Log Water", or "Log 1 L Water" once the
+    /// item is measured in something.
+    ///
+    /// Shared by the menu label and the confirmation message so the two cannot
+    /// come to describe the same click differently.
+    /// </summary>
+    public static string Describe(string itemName, string? unit) =>
+        string.IsNullOrWhiteSpace(unit)
+            ? itemName
+            : $"{Amount.ToString(TrackerStats.TotalFormat)} {unit} {itemName}";
 
     /// <summary>Records an entry against the first tracker's active item.</summary>
     public static Result Append(TrackerStore store, DateTimeOffset now)
@@ -75,12 +99,14 @@ public static class TrackerQuickLog
                 "That tracker is password protected — open it to log an entry.", null);
 
         var item = data.ActiveItem;
+
+        // No Amount written, which reads as one — see the note on the constant.
         data.Logs.Add(new TrackerLog { ItemId = item.Id, Timestamp = now });
 
         store.ApplyData(file, data, null);
         store.Save(path, file);
 
-        return new Result(true, $"Logged {item.Name}.", item.Name);
+        return new Result(true, $"Logged {Describe(item.Name, item.Unit)}.", item.Name);
     }
 
     /// <summary>What the tray menu needs to label its log entry.</summary>
@@ -92,7 +118,13 @@ public static class TrackerQuickLog
     /// Time left before the goal interval elapses, zero once it has, or null
     /// when there is no goal or nothing readable.
     /// </param>
-    public sealed record Status(string? ItemName, TimeSpan? GoalRemaining);
+    /// <param name="Unit">
+    /// What the active item is measured in, or null when it counts occurrences.
+    /// The daily goal deliberately has no place here: the tray line already
+    /// carries a title, an item name and a countdown, and a second progress
+    /// figure would not fit or read.
+    /// </param>
+    public sealed record Status(string? ItemName, TimeSpan? GoalRemaining, string? Unit = null);
 
     /// <summary>Reads the active item and its goal countdown, without a window.</summary>
     public static Status Read(TrackerStore store, DateTimeOffset now)
@@ -129,7 +161,8 @@ public static class TrackerQuickLog
         var item = data.ActiveItem;
         return new Status(
             item.Name,
-            TrackerStats.GoalRemaining(data.LogsFor(item.Id), item.GoalMinutes, now));
+            TrackerStats.GoalRemaining(data.LogsFor(item.Id), item.GoalMinutes, now),
+            item.Unit);
     }
 
     /// <summary>

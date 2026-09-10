@@ -4174,7 +4174,7 @@ if (entry is not null)
             multiline.Logs.Any(l => l.Remark == "line one\nline two"));
 
         // A newline is a field separator in CSV unless the field is quoted.
-        var csv = TrackerCsv.Write("Item", multiline.Logs);
+        var csv = TrackerCsv.Write("Item", null, multiline.Logs);
         Check("csv keeps a multi-line remark in one quoted field",
             csv.Contains("\"line one\nline two\"", StringComparison.Ordinal), csv);
 
@@ -4210,6 +4210,173 @@ if (entry is not null)
 
         firstRow.Remark = "first one";
         firstRow.CommitRemark();
+        Pump();
+    }
+
+    // ---- Amounts: a unit turns the tracker from counting to measuring ----
+    {
+        var amountBox = trackerWindow.GetVisualDescendants().OfType<NumericUpDown>()
+            .FirstOrDefault(n => n.Name == "EntryAmountBox");
+
+        Check("the amount box exists", amountBox is not null);
+        Check("but is hidden until the item is measured in something",
+            amountBox?.IsVisible == false);
+        Check("and the count card reads as a plain number",
+            tracker.CountText == "2", tracker.CountText);
+
+        tracker.Unit = "L";
+        tracker.CommitUnit();
+        Pump();
+
+        Check("setting a unit reveals the amount box", amountBox?.IsVisible == true);
+        Check("the view model agrees the item is measured", tracker.ActiveItemHasUnit);
+        Check("and the count card gains the unit",
+            tracker.CountText == "2 L", tracker.CountText);
+
+        // The stat cards are what these two shots are for — the panel went from
+        // seven cards to nine and where it wraps is the thing most likely to
+        // look wrong. Left where it was, the view is scrolled down to the
+        // calendar and the shot shows none of them.
+        var cardScroll = trackerWindow.GetVisualDescendants().OfType<ScrollViewer>()
+            .FirstOrDefault(s => s.Name == "ContentScroll");
+        Check("the content scroller is findable", cardScroll is not null);
+        cardScroll?.SetCurrentValue(ScrollViewer.OffsetProperty, new Vector(0, 0));
+        Pump();
+
+        Capture(trackerWindow, "tracker-with-unit");
+
+        // A fractional entry, logged through the real command.
+        tracker.EntryAmount = 2.5m;
+        tracker.LogCommand.Execute(null);
+        Pump();
+
+        Check("a fractional amount is logged", Math.Abs(tracker.CountValue - 4.5) < 1e-9,
+            tracker.CountValue.ToString());
+        Check("and the card shows it with its unit",
+            tracker.CountText == "4.5 L", tracker.CountText);
+
+        var measuredRow = tracker.TodayLog.Last();
+        Check("the row carries the amount", measuredRow.Amount == 2.5m);
+        Check("and knows the unit to caption it with",
+            measuredRow.HasUnit && measuredRow.Unit == "L");
+
+        // Editing a row's amount. Two things must happen and one must not:
+        // the figures move, and the rows survive.
+        //
+        // The rows surviving is the point. Refreshing the statistics used to
+        // mean rebuilding the whole day list, which destroys the very row that
+        // is mid-commit — from inside its own LostFocus, taking the focus with
+        // it. Reference equality is the only way to see that from here; every
+        // value check would pass against freshly built replacements.
+        var rowsBefore = tracker.TodayLog.ToList();
+
+        measuredRow.Amount = 0.5m;
+        measuredRow.CommitAmount();
+        Pump();
+
+        Check("editing an amount moves the total",
+            Math.Abs(tracker.CountValue - 2.5) < 1e-9, tracker.CountValue.ToString());
+        Check("and the card with it", tracker.CountText == "2.5 L", tracker.CountText);
+        Check("and it reached the entry itself", measuredRow.Log.Amount == 0.5);
+
+        Check("the day's rows are not rebuilt underneath the edit",
+            tracker.TodayLog.Count == rowsBefore.Count
+            && tracker.TodayLog.Zip(rowsBefore).All(p => ReferenceEquals(p.First, p.Second)));
+
+        // An amount of exactly one is stored as no amount at all, so an
+        // ordinary entry stays as it always was on disk.
+        measuredRow.Amount = 1m;
+        measuredRow.CommitAmount();
+        Pump();
+        Check("an amount of one is stored as no amount", measuredRow.Log.Amount is null);
+        Check("and still counts as one", measuredRow.Log.Value == 1);
+
+        // Take the measured entry back off, so the checks after this block see
+        // the two entries they were written against.
+        tracker.UndoLastCommand.Execute(null);
+        Pump();
+        Check("the tracker is back to where this block found it",
+            tracker.CountText == "2 L", tracker.CountText);
+
+        // ---- Two goals, two rings, neither driving the other ----
+        var dailyPulse = trackerWindow.GetVisualDescendants().OfType<Border>()
+            .FirstOrDefault(b => b.Name == "DailyGoalPulse");
+        var intervalPulse = trackerWindow.GetVisualDescendants().OfType<Border>()
+            .FirstOrDefault(b => b.Name == "GoalPulse");
+
+        Check("both goal rings exist", dailyPulse is not null && intervalPulse is not null);
+        Check("no daily goal, no ring", tracker.IsDailyGoalReached == false);
+        Check("and the card says so", tracker.DailyProgressText == "No daily goal",
+            tracker.DailyProgressText);
+
+        // Today holds 2 so far. A goal of 10 is out of reach; 2 is met.
+        tracker.DailyGoal = 10m;
+        Pump();
+        Check("a daily goal out of reach does not ring", !tracker.IsDailyGoalReached);
+        Check("and the card shows the progress toward it",
+            tracker.DailyProgressText == "2 of 10", tracker.DailyProgressText);
+        Check("its ring is hidden", dailyPulse?.IsVisible == false);
+
+        // Set an interval goal far in the future, so the two flags are being
+        // driven from genuinely different places.
+        tracker.GoalDays = 5;
+        Pump();
+        Check("a fresh interval goal is not reached", !tracker.IsGoalReached);
+
+        tracker.DailyGoal = 2m;
+        Pump();
+        Check("a daily goal that is met rings", tracker.IsDailyGoalReached);
+        Check("and its ring is shown", dailyPulse?.IsVisible == true);
+        Check("without touching the interval goal", !tracker.IsGoalReached);
+        Check("whose ring stays hidden", intervalPulse?.IsVisible == false);
+        cardScroll?.SetCurrentValue(ScrollViewer.OffsetProperty, new Vector(0, 0));
+        Pump();
+        Capture(trackerWindow, "tracker-daily-goal-reached");
+
+        // And the other direction: an elapsed interval goal must not light the
+        // daily card.
+        tracker.DailyGoal = 100m;
+        tracker.GoalDays = 0;
+        tracker.GoalHours = 0;
+        tracker.GoalMinutes = 0;
+        Pump();
+        Check("clearing the interval goal leaves no interval ring", !tracker.IsGoalReached);
+        Check("and the unreachable daily goal is dark again", !tracker.IsDailyGoalReached);
+
+        // ---- A unit is not required to have a daily goal ----
+        tracker.Unit = "";
+        tracker.CommitUnit();
+        Pump();
+
+        Check("clearing the unit hides the amount box", amountBox?.IsVisible == false);
+        Check("and the cards drop the unit", tracker.CountText == "2", tracker.CountText);
+        Check("and the rows drop their amount column",
+            tracker.TodayLog.All(r => !r.HasUnit));
+
+        tracker.DailyGoal = 2m;
+        Pump();
+        Check("an item that only counts can still reach a daily goal",
+            tracker.IsDailyGoalReached);
+        Check("counting its entries as one apiece",
+            tracker.DailyProgressText == "2 of 2", tracker.DailyProgressText);
+
+        tracker.DailyGoal = 0m;
+        Pump();
+        Check("clearing the daily goal puts the card back",
+            !tracker.IsDailyGoalReached && tracker.DailyProgressText == "No daily goal");
+
+        // The amount box keeps its value while hidden, so an item with no unit
+        // must ignore it rather than log whatever was last typed against a
+        // different item — from a control that is not on screen to correct.
+        Check("the stale amount is still in the box", tracker.EntryAmount == 2.5m);
+        tracker.LogCommand.Execute(null);
+        Pump();
+        Check("an item with no unit logs one, not the hidden amount",
+            tracker.CountValue == 3, tracker.CountValue.ToString());
+        Check("and stores no amount on the entry",
+            tracker.TodayLog.Last().Log.Amount is null);
+
+        tracker.UndoLastCommand.Execute(null);
         Pump();
     }
 
@@ -4307,7 +4474,7 @@ if (entry is not null)
     Check("and its own goal", tracker.GoalMinutes == 45,
         $"{tracker.GoalHours}h {tracker.GoalMinutes}m");
     Check("all-time count is per item",
-        TrackerStats.Count(afterImport.LogsFor(tracker.ActiveItem.Id), StatWindow.AllTime,
+        TrackerStats.Total(afterImport.LogsFor(tracker.ActiveItem.Id), StatWindow.AllTime,
             DateTimeOffset.Now) == 1);
 
     Capture(trackerWindow, "tracker-imported");
@@ -4367,7 +4534,7 @@ if (entry is not null)
         Pump();
 
         var today = tracker.MonthDays.FirstOrDefault(d => d.IsToday);
-        Check("today's cell now carries a count", today is { Count: 2 }, today?.Count.ToString());
+        Check("today's cell now carries a count", today is { Total: 2 }, today?.Total.ToString());
 
         var dayTask = tracker.ShowDayCommand.ExecuteAsync(today);
         PumpUntil(() => trackerVm.Dialog is not null, "the day dialog opens");
@@ -4385,7 +4552,7 @@ if (entry is not null)
             dayDialog.Entries[1].SincePreviousText);
 
         var originalIds = dayDialog.Entries.Select(e => e.Id).ToHashSet();
-        var hourlyBeforeCorrection = tracker.AllTimeBars.Sum(b => b.Count);
+        var hourlyBeforeCorrection = tracker.AllTimeBars.Sum(b => b.Total);
 
         dayDialog.Quantity = 2;
         dayDialog.TimeKnown = false;
@@ -4396,7 +4563,7 @@ if (entry is not null)
         Check("unknown-time corrections are labelled honestly",
             dayDialog.Entries.Count(e => e.TimeText == "Time unknown") == 2);
         Check("unknown-time corrections do not alter hourly distributions",
-            tracker.AllTimeBars.Sum(b => b.Count) == hourlyBeforeCorrection);
+            tracker.AllTimeBars.Sum(b => b.Total) == hourlyBeforeCorrection);
 
         dayDialog.Quantity = 1;
         dayDialog.TimeKnown = true;
@@ -4405,14 +4572,14 @@ if (entry is not null)
         dayDialog.AddEntriesCommand.Execute(null);
         Pump();
         Check("a known-time correction enters its chosen hour",
-            tracker.AllTimeBars.Sum(b => b.Count) == hourlyBeforeCorrection + 1);
+            tracker.AllTimeBars.Sum(b => b.Total) == hourlyBeforeCorrection + 1);
 
         foreach (var correction in dayDialog.Entries.Where(e => !originalIds.Contains(e.Id)).ToList())
             correction.RemoveCommand.Execute(null);
         Pump();
         Check("individual corrections can be removed again", dayDialog.Entries.Count == 2);
         Check("removing corrections restores the hourly distribution",
-            tracker.AllTimeBars.Sum(b => b.Count) == hourlyBeforeCorrection);
+            tracker.AllTimeBars.Sum(b => b.Total) == hourlyBeforeCorrection);
 
         // A remark is its own column, so its later lines wrap under the first
         // one rather than back to the left margin under the timestamp.
@@ -4480,7 +4647,7 @@ if (entry is not null)
         Check("closing the day dialog returns to the tracker", trackerVm.Dialog is null);
 
         // A day with nothing on it says so rather than opening an empty list.
-        var quiet = tracker.MonthDays.FirstOrDefault(d => !d.IsBlank && d.Count == 0);
+        var quiet = tracker.MonthDays.FirstOrDefault(d => !d.IsBlank && d.Total == 0);
         var quietTask = tracker.ShowDayCommand.ExecuteAsync(quiet);
         PumpUntil(() => trackerVm.Dialog is not null, "the quiet day dialog opens");
         Check("a day with nothing logged says so",
@@ -4502,7 +4669,7 @@ if (entry is not null)
                     new DayEntryData("first", "12:00:00 AM", "", "first"),
                     new DayEntryData("second", "11:59:59 PM", widest, "a remark right beside it"),
                 },
-                (_, _, _, _) => { }, _ => { }, false, 12, 0));
+                (_, _, _, _, _) => { }, _ => { }, false, 12, 0));
 
             PumpUntil(() => trackerVm.Dialog is DayEntriesViewModel { Title: "Widest case" },
                 "the widest-case day dialog opens");
@@ -4560,7 +4727,13 @@ if (entry is not null)
 
     // ---- Clearing a goal box, which is how you start retyping one ----
     {
-        var goalBoxes = trackerWindow.GetVisualDescendants().OfType<NumericUpDown>().ToList();
+        // Selected by name, not by being "the NumericUpDowns on screen": the
+        // amount box and the daily-goal box are spinners too, and shape-matching
+        // silently picked them up the moment they existed.
+        var goalBoxNames = new[] { "GoalDaysBox", "GoalHoursBox", "GoalMinutesBox" };
+        var goalBoxes = trackerWindow.GetVisualDescendants().OfType<NumericUpDown>()
+            .Where(n => n.Name is not null && goalBoxNames.Contains(n.Name))
+            .ToList();
         Check("all three goal fields are present", goalBoxes.Count == 3, $"{goalBoxes.Count}");
 
         tracker.GoalHours = 2;

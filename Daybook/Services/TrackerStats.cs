@@ -7,7 +7,10 @@ namespace Daybook.Services;
 
 /// <summary>One hour's column in a distribution graph, ready to draw.</summary>
 /// <param name="Hour">Hour of the day, 0–23.</param>
-/// <param name="Count">Entries logged in that hour.</param>
+/// <param name="Total">
+/// How much was logged in that hour: the sum of the entries' amounts, which is
+/// simply how many of them there were when no amount is set.
+/// </param>
 /// <param name="Height">Bar height in device-independent pixels.</param>
 /// <param name="Label">Short hour label, e.g. "9am", or empty for an unlabelled column.</param>
 /// <param name="BandHeight">
@@ -16,9 +19,9 @@ namespace Daybook.Services;
 /// rather than fixed in the view because the graphs are not all the same
 /// height, and the two must not be able to disagree.
 /// </param>
-public sealed record HourBar(int Hour, int Count, double Height, string Label, double BandHeight)
+public sealed record HourBar(int Hour, double Total, double Height, string Label, double BandHeight)
 {
-    public bool HasCount => Count > 0;
+    public bool HasCount => Total > 0;
 
     /// <summary>
     /// True for the hours whose label is drawn on the lower of two lines.
@@ -30,8 +33,8 @@ public sealed record HourBar(int Hour, int Count, double Height, string Label, d
     /// </summary>
     public bool IsLabelLow => Hour % 2 == 1;
 
-    /// <summary>The count, or nothing at all for an empty hour.</summary>
-    public string CountText => Count > 0 ? Count.ToString() : "";
+    /// <summary>The total, or nothing at all for an empty hour.</summary>
+    public string TotalText => Total > 0 ? Total.ToString(TrackerStats.TotalFormat) : "";
 }
 
 /// <summary>
@@ -41,12 +44,12 @@ public sealed record HourBar(int Hour, int Count, double Height, string Label, d
 /// to the correct weekday — a grid position that is not a day of this month,
 /// rather than a day with nothing in it.
 /// </summary>
-public sealed record CalendarDay(DateOnly? Date, int Count, bool IsToday)
+public sealed record CalendarDay(DateOnly? Date, double Total, bool IsToday)
 {
     public bool IsBlank => Date is null;
     public string DayText => Date is { } d ? d.Day.ToString() : "";
-    public string CountText => Count > 0 ? Count.ToString() : "";
-    public bool HasEntries => Count > 0;
+    public string TotalText => Total > 0 ? Total.ToString(TrackerStats.TotalFormat) : "";
+    public bool HasEntries => Total > 0;
 }
 
 /// <summary>Which entries a statistic covers.</summary>
@@ -110,6 +113,13 @@ public readonly record struct StatWindow(StatWindowKind Kind, int Days)
 /// <c>LocalDateTime</c> or <c>UtcDateTime</c> — would re-bucket historical
 /// entries into different hours and different days whenever the zone changed,
 /// which is the whole reason the offset is stored per entry.
+///
+/// Anything that reports a quantity sums <see cref="TrackerLog.Value"/>.
+/// <see cref="InWindow"/>, <see cref="SinceLast"/>, <see cref="LastEntry"/>,
+/// <see cref="GoalRemaining"/>, <see cref="GoalReached"/>, <see cref="OnDay"/>
+/// and <see cref="WithGaps"/> deliberately do not: they answer questions about
+/// *when* things happened, and an entry's size has no bearing on those. An
+/// entry of zero still resets the interval goal, because it still happened.
 /// </summary>
 public static class TrackerStats
 {
@@ -119,6 +129,18 @@ public static class TrackerStats
     /// are a meaningful change and both round to 7.
     /// </summary>
     public const string AverageFormat = "0.0";
+
+    /// <summary>
+    /// How a total is written. Two optional decimals, so a tracker that never
+    /// sets an amount still reads "14" rather than "14.00" and looks exactly as
+    /// it did before amounts existed, while a fractional one reads "3.25".
+    ///
+    /// Rounding here is also what keeps binary floating point out of sight:
+    /// three entries of 0.1 sum to 0.30000000000000004, and this renders that
+    /// "0.3". Every display of a total must go through this format — including
+    /// tooltips, which are the easy ones to miss.
+    /// </summary>
+    public const string TotalFormat = "0.##";
 
     /// <summary>
     /// The shortest denominator any per-day average will use.
@@ -143,9 +165,18 @@ public static class TrackerStats
         _ => logs,
     };
 
-    /// <summary>How many entries fall inside <paramref name="window"/>.</summary>
-    public static int Count(IEnumerable<TrackerLog> logs, StatWindow window, DateTimeOffset now) =>
-        InWindow(logs, window, now).Count();
+    /// <summary>
+    /// How much falls inside <paramref name="window"/>: the sum of the entries'
+    /// amounts, which is exactly how many of them there are when none carries
+    /// one.
+    ///
+    /// Summing rather than counting is what lets a tracker measure litres or
+    /// kilometres instead of only occurrences, and it costs an amount-free
+    /// tracker nothing — <see cref="TrackerLog.Value"/> is one for every entry,
+    /// so this returns the count it always did.
+    /// </summary>
+    public static double Total(IEnumerable<TrackerLog> logs, StatWindow window, DateTimeOffset now) =>
+        InWindow(logs, window, now).Sum(l => l.Value);
 
     /// <summary>
     /// Entries per day over <paramref name="window"/>, or null when nothing has
@@ -161,16 +192,20 @@ public static class TrackerStats
     public static double? AveragePerDay(
         IEnumerable<TrackerLog> logs, StatWindow window, DateTimeOffset now)
     {
+        // A row count, deliberately: this asks whether anything has ever been
+        // logged, which is a question about history existing rather than about
+        // quantity. An item whose every entry recorded zero has averaged zero,
+        // not "no answer".
         var all = logs as IReadOnlyCollection<TrackerLog> ?? logs.ToList();
         if (all.Count == 0) return null;
 
-        var count = Count(all, window, now);
+        var total = Total(all, window, now);
 
         // "Today" is a single day by definition; the general denominator would
         // be measuring elapsed hours since midnight instead.
-        if (window.Kind == StatWindowKind.Today) return count;
+        if (window.Kind == StatWindowKind.Today) return total;
 
-        return count / DenominatorDays(all.Min(l => l.Timestamp), now, window.Length);
+        return total / DenominatorDays(all.Min(l => l.Timestamp), now, window.Length);
     }
 
     /// <summary>
@@ -222,24 +257,24 @@ public static class TrackerStats
         GoalRemaining(logs, goalMinutes, now) == TimeSpan.Zero;
 
     /// <summary>
-    /// Entries per hour of the day, as 24 buckets indexed 0–23, over
-    /// <paramref name="window"/>.
+    /// How much was logged per hour of the day, as 24 buckets indexed 0–23,
+    /// over <paramref name="window"/>.
     /// </summary>
-    public static int[] HourlyDistribution(
+    public static double[] HourlyDistribution(
         IEnumerable<TrackerLog> logs, StatWindow window, DateTimeOffset now)
     {
-        var hours = new int[24];
+        var hours = new double[24];
         foreach (var log in InWindow(logs, window, now).Where(l => l.HasKnownTime))
-            hours[log.Timestamp.Hour]++;
+            hours[log.Timestamp.Hour] += log.Value;
         return hours;
     }
 
-    /// <summary>Entries per hour of the day, counting only one weekday.</summary>
-    public static int[] HourlyDistributionFor(IEnumerable<TrackerLog> logs, DayOfWeek weekday)
+    /// <summary>The same, counting only one weekday.</summary>
+    public static double[] HourlyDistributionFor(IEnumerable<TrackerLog> logs, DayOfWeek weekday)
     {
-        var hours = new int[24];
+        var hours = new double[24];
         foreach (var log in logs.Where(l => l.HasKnownTime && l.Timestamp.DayOfWeek == weekday))
-            hours[log.Timestamp.Hour]++;
+            hours[log.Timestamp.Hour] += log.Value;
         return hours;
     }
 
@@ -252,13 +287,14 @@ public static class TrackerStats
     /// </summary>
     public static double? AverageFor(IEnumerable<TrackerLog> logs, DayOfWeek weekday, DateTimeOffset now)
     {
+        // Again a row count — see the note in AveragePerDay.
         var all = logs as IReadOnlyCollection<TrackerLog> ?? logs.ToList();
         if (all.Count == 0) return null;
 
         var occurrences = WeekdayOccurrences(all.Min(l => l.Timestamp).Date, now.Date, weekday);
         if (occurrences == 0) return null;
 
-        return all.Count(l => l.Timestamp.DayOfWeek == weekday) / (double)occurrences;
+        return all.Where(l => l.Timestamp.DayOfWeek == weekday).Sum(l => l.Value) / occurrences;
     }
 
     /// <summary>
@@ -300,7 +336,7 @@ public static class TrackerStats
     /// the columns are laid out uniformly and every one of them takes the width
     /// of the widest — see <paramref name="compactLabels"/> for that.
     /// </param>
-    public static IReadOnlyList<HourBar> ToBars(int[] hourly, double maxHeight, int labelEvery = 1)
+    public static IReadOnlyList<HourBar> ToBars(double[] hourly, double maxHeight, int labelEvery = 1)
     {
         var peak = hourly.Length == 0 ? 0 : hourly.Max();
         var step = Math.Max(1, labelEvery);
@@ -308,16 +344,18 @@ public static class TrackerStats
         var bars = new List<HourBar>(hourly.Length);
         for (var hour = 0; hour < hourly.Length; hour++)
         {
-            var count = hourly[hour];
+            var total = hourly[hour];
 
             // An empty graph has no peak to scale against; every bar is zero
-            // rather than a division by zero.
-            var height = count == 0 || peak == 0
+            // rather than a division by zero. Tested against zero rather than
+            // for equality with it, because these are sums of fractions now and
+            // a float peak is not something to compare exactly.
+            var height = total <= 0 || peak <= 0
                 ? 0
-                : Math.Max(MinimumVisibleBar, count / (double)peak * maxHeight);
+                : Math.Max(MinimumVisibleBar, total / peak * maxHeight);
 
             var label = hour % step == 0 ? FormatHour(hour) : "";
-            bars.Add(new HourBar(hour, count, height, label, maxHeight));
+            bars.Add(new HourBar(hour, total, height, label, maxHeight));
         }
         return bars;
     }
@@ -330,17 +368,17 @@ public static class TrackerStats
     }
 
     /// <summary>
-    /// Entry counts per calendar day, for the month grid. Days with no entries
-    /// are absent rather than zero — the caller is drawing a fixed grid and
-    /// already knows which dates it needs.
+    /// Daily totals, for the month grid. Days with no entries are absent rather
+    /// than zero — the caller is drawing a fixed grid and already knows which
+    /// dates it needs.
     /// </summary>
-    public static Dictionary<DateOnly, int> DailyCounts(IEnumerable<TrackerLog> logs)
+    public static Dictionary<DateOnly, double> DailyCounts(IEnumerable<TrackerLog> logs)
     {
-        var counts = new Dictionary<DateOnly, int>();
+        var counts = new Dictionary<DateOnly, double>();
         foreach (var log in logs)
         {
             var day = DateOnly.FromDateTime(log.Timestamp.Date);
-            counts[day] = counts.GetValueOrDefault(day) + 1;
+            counts[day] = counts.GetValueOrDefault(day) + log.Value;
         }
         return counts;
     }

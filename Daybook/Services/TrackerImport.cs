@@ -116,6 +116,7 @@ public static class TrackerImport
                     ? itemId
                     : null,
                 Timestamp = at,
+                Amount = ReadDouble(entry, "amount"),
                 Remark = ReadNonEmptyString(entry, "remark"),
             });
         }
@@ -153,6 +154,12 @@ public static class TrackerImport
                 Id = id,
                 Name = ReadNonEmptyString(element, "name") ?? TrackerData.DefaultItemName,
                 GoalMinutes = ReadInt(element, "goalMinutes") ?? 60,
+
+                // The source format never carried these. They are read anyway
+                // because this parser's job is to be tolerant of hand-edited
+                // and re-exported files, and Normalize clamps whatever arrives.
+                Unit = ReadNonEmptyString(element, "unit"),
+                DailyGoal = ReadDouble(element, "dailyGoal") ?? 0,
             });
 
             ids.Add(id);
@@ -235,5 +242,29 @@ public static class TrackerImport
                 value.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) => n,
             _ => null,
         };
+    }
+
+    /// <summary>
+    /// The same tolerance for a fractional value, since an exporter is as free
+    /// to write 0.5 as a JSON number as it is to quote it.
+    ///
+    /// Non-finite values are rejected here rather than carried in and clamped
+    /// later, so a NaN never reaches a statistic even by way of a file that is
+    /// otherwise perfectly readable.
+    /// </summary>
+    private static double? ReadDouble(JsonElement parent, string name)
+    {
+        if (!parent.TryGetProperty(name, out var value)) return null;
+
+        double? parsed = value.ValueKind switch
+        {
+            JsonValueKind.Number when value.TryGetDouble(out var n) => n,
+            JsonValueKind.String when double.TryParse(
+                value.GetString(), NumberStyles.Float | NumberStyles.AllowThousands,
+                CultureInfo.InvariantCulture, out var n) => n,
+            _ => null,
+        };
+
+        return parsed is { } d && double.IsFinite(d) ? d : null;
     }
 }

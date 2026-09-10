@@ -2213,6 +2213,59 @@ if (!OperatingSystem.IsWindows())
     var empty = new TrackerData().Normalize();
     Check("an empty tracker gains an item to log into", empty.Items.Count == 1);
     Check("and an active item that resolves", empty.ActiveItem is not null);
+
+    // Units and amounts, with every way a hand-edited file can get them wrong.
+    // NaN is the one that matters: it is not merely a bad number, it spreads —
+    // one of these in a Sum makes every statistic on the screen read as nothing
+    // at all, permanently, with nothing visible to blame.
+    var amounts = new TrackerData
+    {
+        Items =
+        {
+            new TrackerItem { Id = "a", Name = "Water", Unit = "  litres and litres and litres  " },
+            new TrackerItem { Id = "b", Name = "Steps", Unit = "   ", DailyGoal = double.NaN },
+            new TrackerItem { Id = "c", Name = "Rent", DailyGoal = -5 },
+            new TrackerItem { Id = "d", Name = "Runs", DailyGoal = 1e30 },
+        },
+        Logs =
+        {
+            new TrackerLog { Id = "l1", ItemId = "a", Timestamp = When(2026, 3, 1, 9, 0), Amount = -3 },
+            new TrackerLog { Id = "l2", ItemId = "a", Timestamp = When(2026, 3, 1, 10, 0), Amount = double.PositiveInfinity },
+            new TrackerLog { Id = "l3", ItemId = "a", Timestamp = When(2026, 3, 1, 11, 0), Amount = double.NaN },
+            new TrackerLog { Id = "l4", ItemId = "a", Timestamp = When(2026, 3, 1, 12, 0), Amount = 1e30 },
+            new TrackerLog { Id = "l5", ItemId = "a", Timestamp = When(2026, 3, 1, 13, 0), Amount = 0.25 },
+            new TrackerLog { Id = "l6", ItemId = "a", Timestamp = When(2026, 3, 1, 14, 0) },
+        },
+    }.Normalize();
+
+    Check("a unit is trimmed and truncated to what a card can show",
+        amounts.Items[0].Unit == "litres and litre", amounts.Items[0].Unit);
+    Check("and its length is the model's own ceiling",
+        amounts.Items[0].Unit!.Length == TrackerData.MaxUnitLength);
+    Check("a blank unit becomes no unit at all",
+        amounts.Items[1].Unit is null && !amounts.Items[1].HasUnit);
+    Check("an item with a real unit reports having one", amounts.Items[0].HasUnit);
+
+    Check("a NaN daily goal becomes no goal", amounts.Items[1].DailyGoal == 0);
+    Check("a negative daily goal becomes no goal", amounts.Items[2].DailyGoal == 0);
+    Check("an absurd daily goal is clamped", amounts.Items[3].DailyGoal == TrackerData.MaxAmount);
+
+    var byId = amounts.Logs.ToDictionary(l => l.Id);
+    Check("a negative amount is floored at zero", byId["l1"].Amount == 0);
+    Check("an infinite amount is floored at zero", byId["l2"].Amount == 0);
+    Check("a NaN amount is floored at zero, not left to poison every sum",
+        byId["l3"].Amount == 0);
+    Check("an absurd amount is clamped", byId["l4"].Amount == TrackerData.MaxAmount);
+    Check("an honest fractional amount is left alone", byId["l5"].Amount == 0.25);
+
+    // The field stays absent rather than gaining a stored 1 on first load,
+    // which is what keeps an amount-free tracker's file unchanged.
+    Check("an entry that set no amount still has none after normalising",
+        byId["l6"].Amount is null);
+    Check("and counts as one", byId["l6"].Value == 1);
+    Check("a fresh log counts as one", new TrackerLog().Value == 1);
+    Check("a zero amount is a real value, not an absent one",
+        byId["l1"].Value == 0);
 }
 
 // ---- Tracker store: round trip ----
@@ -2263,6 +2316,78 @@ var trackers = new TrackerStore(trackerRoot);
     var (againPath, _, again) = trackers.OpenOrCreateDefault();
     Check("reopening returns the same file", againPath == path);
     Check("reopening does not lose the entry", again!.Logs.Count == 1);
+
+    // Units, daily goals and fractional amounts survive the same trip.
+    again.ActiveItem.Unit = "L";
+    again.ActiveItem.DailyGoal = 2.5;
+    again.Logs.Add(new TrackerLog
+    {
+        ItemId = again.ActiveItem.Id,
+        Timestamp = logged.AddHours(1),
+        Amount = 0.375,
+    });
+
+    var againFile = trackers.ReadFile(path);
+    trackers.ApplyData(againFile, again, null);
+    trackers.Save(path, againFile);
+
+    var measured = trackers.OpenUnprotected(trackers.ReadFile(path));
+    Check("a unit persists", measured.ActiveItem.Unit == "L");
+    Check("a fractional daily goal persists", measured.ActiveItem.DailyGoal == 2.5);
+    Check("a fractional amount persists",
+        measured.Logs.Any(l => l.Amount == 0.375));
+    Check("and the older entry still carries no amount",
+        measured.Logs.Any(l => l.Amount is null && l.Remark == "after dinner"));
+}
+
+// ---- A tracker written before amounts existed still reads correctly ----
+//
+// This is the migration test, and the whole reason there is no migration code:
+// the format grew a field, and an older file gets the right answer purely
+// because an absent amount means one. If this ever fails, the "null reads as
+// one" contract has been broken somewhere and every historical tracker in
+// existence quietly changed its numbers.
+{
+    var legacyDir = Path.Combine(root, "legacy-tracker");
+    Directory.CreateDirectory(legacyDir);
+    var legacy = new TrackerStore(legacyDir);
+
+    var (path, file, data) = legacy.OpenOrCreateDefault();
+    data!.ActiveItem.Name = "Coffee";
+    data.Logs.Add(new TrackerLog
+    {
+        ItemId = data.ActiveItem.Id,
+        Timestamp = When(2026, 4, 1, 9, 0),
+        Remark = "before amounts",
+    });
+
+    legacy.ApplyData(file, data, null);
+    legacy.Save(path, file);
+
+    // Prove the field really is absent from the payload rather than written as
+    // a null — a stored "amount":null would pass every check below while
+    // meaning something different on disk.
+    var payload = File.ReadAllText(path);
+    Check("no amount is written for an ordinary entry",
+        !payload.Contains("\"amount\"", StringComparison.Ordinal));
+
+    // Now rewrite the version stamp to the pre-amount value, so what is read
+    // back really is a file from before this change rather than one this build
+    // just produced.
+    File.WriteAllText(path, payload.Replace("\"v\":5", "\"v\":4", StringComparison.Ordinal));
+
+    var reread = legacy.OpenUnprotected(legacy.ReadFile(path));
+    var entry = reread.Logs.Single();
+
+    Check("an entry from before amounts still has none", entry.Amount is null);
+    Check("and counts as exactly one", entry.Value == 1);
+    Check("its item has no unit", reread.ActiveItem.Unit is null);
+    Check("and no daily goal", reread.ActiveItem.DailyGoal == 0);
+    Check("the file is stamped forward on load", reread.Version == TrackerData.CurrentVersion);
+
+    var now = When(2026, 4, 1, 12, 0);
+    Check("and every statistic reads exactly as it did",
+        TrackerStats.Total(reread.Logs, StatWindow.AllTime, now) == 1);
 }
 
 // ---- Tracker store: protection reuses the vault mechanism ----
@@ -2447,6 +2572,152 @@ if (!OperatingSystem.IsWindows())
         catch (TrackerImportException) { rejected++; }
     }
     Check("junk is rejected with a usable error", rejected == 3, rejected.ToString());
+
+    // Amounts and units. The source format never carried them, but this parser
+    // is also what reads a file someone has hand-edited or re-exported, so it
+    // takes a number or a quoted one, and leans on Normalize for the rest.
+    var (measured, measuredReport) = TrackerImport.Parse("""
+        {
+          "items": [
+            {"id":"a","name":"Water","unit":"L","dailyGoal":2.5},
+            {"id":"b","name":"Steps"}
+          ],
+          "logs": [
+            {"itemId":"a","timestamp":1767139200000,"amount":0.5},
+            {"itemId":"a","timestamp":1767142800000,"amount":"1.25"},
+            {"itemId":"a","timestamp":1767146400000},
+            {"itemId":"a","timestamp":1767150000000,"amount":"not a number"},
+            {"itemId":"b","timestamp":1767153600000,"amount":-4}
+          ]
+        }
+        """);
+
+    var water = measured.Items.Single(i => i.Name == "Water");
+    Check("an imported unit is kept", water.Unit == "L");
+    Check("an imported daily goal is kept", water.DailyGoal == 2.5);
+    Check("an item with no unit gets none",
+        measured.Items.Single(i => i.Name == "Steps").Unit is null);
+
+    var waterLogs = measured.LogsFor(water.Id).ToList();
+    Check("a numeric amount is read", waterLogs[0].Amount == 0.5);
+    Check("a quoted amount is read too", waterLogs[1].Amount == 1.25);
+    Check("an entry with no amount keeps none", waterLogs[2].Amount is null);
+    Check("and counts as one", waterLogs[2].Value == 1);
+
+    // An unreadable amount costs the amount, not the entry: the timestamp is
+    // the part that makes it history, and dropping the row would be dropping
+    // the very thing the import exists to rescue.
+    Check("an unparseable amount leaves the entry intact",
+        waterLogs[3].Amount is null && waterLogs[3].Value == 1);
+
+    Check("a negative waterLogs amount is clamped by Normalize",
+        measured.Logs.Single(l => l.ItemId != water.Id).Amount == 0);
+
+    // The report counts records, and an amount neither creates nor destroys
+    // one — so it deliberately gains no new figure.
+    Check("the report still counts rows, not quantity", measuredReport.Logs == 5,
+        measuredReport.Logs.ToString());
+    Check("and nothing was treated as invalid", measuredReport.SkippedInvalid == 0);
+}
+
+// ---- Amounts fold into every statistic ----
+//
+// The claim this whole design rests on: because an absent amount reads as one,
+// summing amounts and counting rows are the same operation on a tracker that
+// sets none. That equality is what makes "opt in with a unit" a decision about
+// presentation rather than a second code path through the statistics — so it is
+// asserted directly rather than left implied.
+{
+    var now = When(2026, 4, 15, 12, 0);
+
+    // Three copies of one history: no amounts, every amount explicitly 1, and
+    // real fractional amounts. The first two must agree on every figure.
+    TrackerLog At(DateTimeOffset at, double? amount = null) =>
+        new() { ItemId = "x", Timestamp = at, Amount = amount };
+
+    var when = new[]
+    {
+        When(2026, 4, 13, 9, 0),
+        When(2026, 4, 13, 9, 30),
+        When(2026, 4, 14, 17, 0),
+        When(2026, 4, 15, 8, 0),
+        When(2026, 4, 15, 8, 15),
+        When(2026, 4, 15, 21, 0),
+    };
+
+    var bare = when.Select(w => At(w)).ToList();
+    var ones = when.Select(w => At(w, 1)).ToList();
+
+    Check("a bare history and an all-ones history agree on the total",
+        TrackerStats.Total(bare, StatWindow.AllTime, now)
+            == TrackerStats.Total(ones, StatWindow.AllTime, now));
+    Check("and on today's total",
+        TrackerStats.Total(bare, StatWindow.Today, now)
+            == TrackerStats.Total(ones, StatWindow.Today, now));
+    Check("and on the rolling average",
+        Near(TrackerStats.AveragePerDay(bare, StatWindow.Rolling(7), now),
+            TrackerStats.AveragePerDay(ones, StatWindow.Rolling(7), now) ?? -1));
+    Check("and on the weekday average",
+        Near(TrackerStats.AverageFor(bare, DayOfWeek.Wednesday, now),
+            TrackerStats.AverageFor(ones, DayOfWeek.Wednesday, now) ?? -1));
+    Check("and on the hourly distribution",
+        TrackerStats.HourlyDistribution(bare, StatWindow.AllTime, now)
+            .SequenceEqual(TrackerStats.HourlyDistribution(ones, StatWindow.AllTime, now)));
+    Check("and on the daily counts",
+        TrackerStats.DailyCounts(bare).OrderBy(p => p.Key)
+            .SequenceEqual(TrackerStats.DailyCounts(ones).OrderBy(p => p.Key)));
+    Check("and on the month grid",
+        TrackerStats.Month(bare, 2026, 4, now).Select(d => d.Total)
+            .SequenceEqual(TrackerStats.Month(ones, 2026, 4, now).Select(d => d.Total)));
+
+    // And the figure a bare history gives is still the entry count it always
+    // was, so nothing about an existing tracker moved.
+    Check("a bare history's total is its entry count",
+        TrackerStats.Total(bare, StatWindow.AllTime, now) == 6);
+
+    // Now real amounts, against sums worked out by hand.
+    var measured = new List<TrackerLog>
+    {
+        At(when[0], 0.5),
+        At(when[1], 0.25),
+        At(when[2], 2),
+        At(when[3], 0.5),
+        At(when[4], 1.25),
+        At(when[5]),          // no amount: counts as 1
+    };
+
+    Check("amounts are summed, not counted",
+        Near(TrackerStats.Total(measured, StatWindow.AllTime, now), 5.5));
+    Check("today's total sums only today's amounts",
+        Near(TrackerStats.Total(measured, StatWindow.Today, now), 2.75));
+
+    var hourly = TrackerStats.HourlyDistribution(measured, StatWindow.AllTime, now);
+    Check("an hour holding two entries sums them",
+        Near(hourly[9], 0.75), hourly[9].ToString());
+    Check("and an hour holding one carries its amount",
+        Near(hourly[17], 2), hourly[17].ToString());
+
+    var daily = TrackerStats.DailyCounts(measured);
+    Check("a day's total sums its amounts",
+        Near(daily[new DateOnly(2026, 4, 13)], 0.75));
+
+    var april = TrackerStats.Month(measured, 2026, 4, now);
+    Check("a calendar cell carries the day's total",
+        Near(april.Single(d => d.Date == new DateOnly(2026, 4, 14)).Total, 2));
+
+    // An entry that recorded nothing is still history: it holds its row and
+    // still resets the interval goal, but contributes nothing to a total. The
+    // average must therefore be zero rather than "no answer" — that guard asks
+    // whether anything was ever logged, which is a question about rows.
+    var zeros = new List<TrackerLog> { At(when[0], 0), At(when[1], 0) };
+    Check("an all-zero history still has an average",
+        TrackerStats.AveragePerDay(zeros, StatWindow.AllTime, now) is not null);
+    Check("and that average is zero",
+        Near(TrackerStats.AveragePerDay(zeros, StatWindow.AllTime, now), 0));
+    Check("a zero entry still counts as history for the interval goal",
+        TrackerStats.SinceLast(zeros, now) is not null);
+    Check("but contributes nothing to a total",
+        TrackerStats.Total(zeros, StatWindow.AllTime, now) == 0);
 }
 
 // ---- Tracker statistics ----
@@ -2478,24 +2749,24 @@ if (!OperatingSystem.IsWindows())
     };
 
     Check("today counts the calendar day, not the last 24 hours",
-        TrackerStats.Count(logs, StatWindow.Today, now) == 3,
-        TrackerStats.Count(logs, StatWindow.Today, now).ToString());
+        TrackerStats.Total(logs, StatWindow.Today, now) == 3,
+        TrackerStats.Total(logs, StatWindow.Today, now).ToString());
 
     // 168 hours back is 04-08 12:00. That takes in the 04-08 18:00 entry and
     // leaves out the 04-08 08:00 one — a calendar reading would exclude both,
     // so the answer here is 6 only if the window is genuinely measured in hours.
     Check("a 7-day window is 168 rolling hours, not seven calendar days",
-        TrackerStats.Count(logs, StatWindow.Rolling(7), now) == 6,
-        TrackerStats.Count(logs, StatWindow.Rolling(7), now).ToString());
+        TrackerStats.Total(logs, StatWindow.Rolling(7), now) == 6,
+        TrackerStats.Total(logs, StatWindow.Rolling(7), now).ToString());
 
     // 14 days is 336 hours; the 2026-04-01 08:00 entry is 340 back, so it falls
     // outside for the same reason. The 04-08 08:00 entry is inside this one.
     Check("a 14-day window reaches further back but is still 336 rolling hours",
-        TrackerStats.Count(logs, StatWindow.Rolling(14), now) == 7,
-        TrackerStats.Count(logs, StatWindow.Rolling(14), now).ToString());
+        TrackerStats.Total(logs, StatWindow.Rolling(14), now) == 7,
+        TrackerStats.Total(logs, StatWindow.Rolling(14), now).ToString());
 
     Check("all time counts everything, including entries no window reaches",
-        TrackerStats.Count(logs, StatWindow.AllTime, now) == 8);
+        TrackerStats.Total(logs, StatWindow.AllTime, now) == 8);
 
     // Stated directly, so the distinction survives a later refactor even if
     // every count above is renumbered: this entry is inside the window, and it
@@ -2510,7 +2781,7 @@ if (!OperatingSystem.IsWindows())
     // The count and the average must describe the same set of entries. That
     // they did not is the bug this replaces.
     Check("count and average share one window definition",
-        TrackerStats.Count(logs, StatWindow.Rolling(7), now)
+        TrackerStats.Total(logs, StatWindow.Rolling(7), now)
         == TrackerStats.InWindow(logs, StatWindow.Rolling(7), now).Count());
 
     // 6 entries over the full 7 days of window — the first entry is 14 days
@@ -2675,8 +2946,8 @@ if (!OperatingSystem.IsWindows())
 
         var across = new List<TrackerLog> { inside, outside };
         Check("a rolling window measures elapsed time across a DST shift",
-            TrackerStats.Count(across, StatWindow.Rolling(7), after) == 1,
-            TrackerStats.Count(across, StatWindow.Rolling(7), after).ToString());
+            TrackerStats.Total(across, StatWindow.Rolling(7), after) == 1,
+            TrackerStats.Total(across, StatWindow.Rolling(7), after).ToString());
     }
 
     // ---- Window round trips through the stored form ----
@@ -2716,7 +2987,7 @@ if (!OperatingSystem.IsWindows())
 
 // ---- Distribution bars ----
 {
-    var hourly = new int[24];
+    var hourly = new double[24];
     hourly[9] = 100;
     hourly[10] = 50;
     hourly[11] = 1;
@@ -2736,8 +3007,44 @@ if (!OperatingSystem.IsWindows())
     Check("a lone entry is still drawn", bars[11].Height >= 3, bars[11].Height.ToString());
     Check("but is still shorter than a busy hour", bars[11].Height < bars[10].Height);
 
-    Check("an empty hour shows no number", bars[0].CountText == "");
-    Check("a counted hour shows its number", bars[9].CountText == "100");
+    Check("an empty hour shows no number", bars[0].TotalText == "");
+    Check("a counted hour shows its number", bars[9].TotalText == "100");
+
+    // Fractional totals, which is what an hour on a measured tracker holds.
+    {
+        var fractional = new double[24];
+        fractional[8] = 2.5;
+        fractional[9] = 1.25;
+
+        // Three tenths, summed the way an hour bucket sums them. In binary this
+        // is 0.30000000000000004, and rendering that in a graph — or worse, in
+        // the tooltip, which is where it escaped before — is the visible face of
+        // a float bug. The format is what hides it.
+        fractional[10] = 0.1 + 0.1 + 0.1;
+
+        var frac = TrackerStats.ToBars(fractional, 150);
+
+        Check("a fractional peak fills the graph",
+            Math.Abs(frac[8].Height - 150) < 1e-9, frac[8].Height.ToString());
+        Check("and half of it is half as tall",
+            Math.Abs(frac[9].Height - 75) < 1e-9, frac[9].Height.ToString());
+        Check("a fractional total is written without trailing zeros",
+            frac[8].TotalText == "2.5", frac[8].TotalText);
+        Check("and keeps its decimals when it has them",
+            frac[9].TotalText == "1.25", frac[9].TotalText);
+        Check("float noise never reaches the screen",
+            frac[10].TotalText == "0.3", frac[10].TotalText);
+
+        // The visibility floor still applies when the small value is a
+        // fraction rather than a lone entry.
+        var tiny = new double[24];
+        tiny[1] = 100;
+        tiny[2] = 0.1;
+        var tinyBars = TrackerStats.ToBars(tiny, 150);
+        Check("a tiny fractional total is still drawn",
+            tinyBars[2].Height >= 3, tinyBars[2].Height.ToString());
+        Check("and still reads as itself", tinyBars[2].TotalText == "0.1");
+    }
 
     // Every column carrying a label gives the row a minimum width of 24 labels,
     // which is what pushed two side-by-side graphs past the right of the window.
@@ -2771,7 +3078,7 @@ if (!OperatingSystem.IsWindows())
         $"{bars[0].Label} {bars[12].Label} {bars[23].Label}");
 
     // An entirely empty graph must not divide by its own zero peak.
-    var empty = TrackerStats.ToBars(new int[24], 150);
+    var empty = TrackerStats.ToBars(new double[24], 150);
     Check("an empty graph draws no bars and does not divide by zero",
         empty.Count == 24 && empty.All(b => b.Height == 0));
 }
@@ -2795,22 +3102,22 @@ if (!OperatingSystem.IsWindows())
     Check("April has 30 days plus its padding", april.Count == 33, april.Count.ToString());
 
     Check("a day carries its entry count",
-        april.Single(d => d.Date == new DateOnly(2026, 4, 15)).Count == 2);
+        april.Single(d => d.Date == new DateOnly(2026, 4, 15)).Total == 2);
     Check("a day with one entry counts one",
-        april.Single(d => d.Date == new DateOnly(2026, 4, 1)).Count == 1);
+        april.Single(d => d.Date == new DateOnly(2026, 4, 1)).Total == 1);
     Check("a quiet day counts zero and shows nothing",
-        april.Single(d => d.Date == new DateOnly(2026, 4, 2)) is { Count: 0, CountText: "" });
+        april.Single(d => d.Date == new DateOnly(2026, 4, 2)) is { Total: 0, TotalText: "" });
 
     // The entry on 31 March belongs to March, not to April's first cell.
     Check("a neighbouring month's entry does not leak in",
-        april.Where(d => !d.IsBlank).Sum(d => d.Count) == 3);
+        april.Where(d => !d.IsBlank).Sum(d => d.Total) == 3);
 
     Check("today is marked", april.Single(d => d.Date == new DateOnly(2026, 4, 15)).IsToday);
     Check("and nothing else is",
         april.Count(d => d.IsToday) == 1);
 
     Check("a padding cell is not a day",
-        april[0] is { IsBlank: true, DayText: "", CountText: "" });
+        april[0] is { IsBlank: true, DayText: "", TotalText: "" });
 
     // A Monday-start week shifts the padding by one, which is the whole reason
     // the start day is a parameter rather than assumed.
@@ -2843,7 +3150,7 @@ if (!OperatingSystem.IsWindows())
         new() { ItemId = "x", Timestamp = When(2026, 4, 2, 9, 0), Remark = "line\nbreak" },
     };
 
-    var csv = TrackerCsv.Write("Coffee", logs);
+    var csv = TrackerCsv.Write("Coffee", null, logs);
     var lines = csv.Split('\n', StringSplitOptions.RemoveEmptyEntries);
 
     Check("csv starts with a header", lines[0] == TrackerCsv.Header, lines[0]);
@@ -2856,6 +3163,14 @@ if (!OperatingSystem.IsWindows())
     Check("the first entry has no gap", lines[1].EndsWith(",,plain", StringComparison.Ordinal), lines[1]);
     Check("a gap is written in hours",
         lines[2].Contains(",6.50,", StringComparison.Ordinal), lines[2]);
+
+    // An item with no unit leaves the column empty but still writes an amount
+    // of 1 on every row, so SUM(Amount) over the file equals the entry count
+    // rather than nothing.
+    Check("an item with no unit writes an empty unit column",
+        lines[1].Contains("Coffee,,2026-04-01", StringComparison.Ordinal), lines[1]);
+    Check("and still writes an amount of one",
+        lines[1].Contains(",08:00:00,1,", StringComparison.Ordinal), lines[1]);
 
     // The HTML tracker replaced commas with semicolons, quietly rewriting the
     // user's own text. Quoting keeps the remark intact.
@@ -2874,7 +3189,7 @@ if (!OperatingSystem.IsWindows())
     Check("a field needing no quoting is left bare",
         lines[1].Contains("Coffee,", StringComparison.Ordinal) && !lines[1].Contains("\"Coffee\""));
 
-    var itemQuoted = TrackerCsv.Write("Tea, black", new List<TrackerLog>
+    var itemQuoted = TrackerCsv.Write("Tea, black", null, new List<TrackerLog>
     {
         new() { ItemId = "x", Timestamp = When(2026, 4, 1, 8, 0) },
     });
@@ -2882,7 +3197,23 @@ if (!OperatingSystem.IsWindows())
         itemQuoted.Contains("\"Tea, black\"", StringComparison.Ordinal));
 
     Check("an empty tracker still exports its header",
-        TrackerCsv.Write("Coffee", new List<TrackerLog>()).Trim() == TrackerCsv.Header);
+        TrackerCsv.Write("Coffee", null, new List<TrackerLog>()).Trim() == TrackerCsv.Header);
+
+    // An item measured in something writes its unit on every row and the
+    // entries' real amounts, fractions included.
+    var measured = TrackerCsv.Write("Water", "L", new List<TrackerLog>
+    {
+        new() { ItemId = "x", Timestamp = When(2026, 4, 1, 8, 0), Amount = 0.25 },
+        new() { ItemId = "x", Timestamp = When(2026, 4, 1, 9, 0) },
+    });
+    var measuredLines = measured.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+
+    Check("a unit is written on every row",
+        measuredLines[1].StartsWith("Water,L,", StringComparison.Ordinal), measuredLines[1]);
+    Check("a fractional amount survives export",
+        measuredLines[1].Contains(",08:00:00,0.25,", StringComparison.Ordinal), measuredLines[1]);
+    Check("and an entry that set none still reads as one",
+        measuredLines[2].Contains(",09:00:00,1,", StringComparison.Ordinal), measuredLines[2]);
 }
 
 // ---- Quick log: the tray's one-click entry, with no UI in the way ----
@@ -2908,6 +3239,44 @@ if (!OperatingSystem.IsWindows())
     TrackerQuickLog.Append(quickStore, When(2026, 5, 1, 10, 0));
     var afterSecond = quickStore.OpenUnprotected(quickStore.ReadFile(quickStore.DefaultPath));
     Check("a second entry appends rather than replacing", afterSecond.Logs.Count == 2);
+
+    // The tray records exactly one, even on an item measured in something, and
+    // says so in the label. Anything else would write a quantity the user never
+    // chose, from a click that gives them no chance to correct it.
+    {
+        var measuredFile = quickStore.ReadFile(quickStore.DefaultPath);
+        var measuredData = quickStore.OpenUnprotected(measuredFile);
+        measuredData.ActiveItem.Unit = "L";
+        measuredData.ActiveItem.Name = "Water";
+        quickStore.ApplyData(measuredFile, measuredData, null);
+        quickStore.Save(quickStore.DefaultPath, measuredFile);
+
+        var measuredLog = TrackerQuickLog.Append(quickStore, When(2026, 5, 1, 11, 0));
+        Check("the tray names the amount it logged",
+            measuredLog.Message == "Logged 1 L Water.", measuredLog.Message);
+
+        var afterMeasured = quickStore.OpenUnprotected(quickStore.ReadFile(quickStore.DefaultPath));
+        var newest = afterMeasured.Logs.Last();
+        Check("and writes no amount at all", newest.Amount is null);
+        Check("which reads as one", newest.Value == 1);
+
+        var status = TrackerQuickLog.Read(quickStore, When(2026, 5, 1, 11, 30));
+        Check("the tray status carries the unit", status.Unit == "L", status.Unit);
+
+        Check("an item with no unit is described plainly",
+            TrackerQuickLog.Describe("Coffee", null) == "Coffee");
+        Check("and one with a unit names the amount",
+            TrackerQuickLog.Describe("Water", "L") == "1 L Water");
+
+        // Put it back, so the checks after this see the item they expect.
+        var restoreFile = quickStore.ReadFile(quickStore.DefaultPath);
+        var restore = quickStore.OpenUnprotected(restoreFile);
+        restore.ActiveItem.Unit = null;
+        restore.ActiveItem.Name = TrackerData.DefaultItemName;
+        restore.Logs.RemoveAll(l => l.Timestamp == When(2026, 5, 1, 11, 0));
+        quickStore.ApplyData(restoreFile, restore, null);
+        quickStore.Save(quickStore.DefaultPath, restoreFile);
+    }
 
     // It must follow the item the user selected, not always the first one.
     var renamed = quickStore.OpenUnprotected(quickStore.ReadFile(quickStore.DefaultPath));

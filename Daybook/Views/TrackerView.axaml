@@ -68,9 +68,9 @@
                  The count row is reserved even when empty, so the bands line up
                  across all twenty-four columns instead of stepping up and down
                  with whichever hours happen to have entries. -->
-            <Grid Margin="1,0" ToolTip.Tip="{Binding Count}"
+            <Grid Margin="1,0" ToolTip.Tip="{Binding TotalText}"
                   RowDefinitions="Auto,Auto,Auto">
-                <TextBlock Grid.Row="0" Text="{Binding CountText}"
+                <TextBlock Grid.Row="0" Text="{Binding TotalText}"
                            Foreground="{DynamicResource AppTextMuted}"
                            FontSize="13" FontWeight="SemiBold" MinHeight="18"
                            HorizontalAlignment="Center" />
@@ -101,9 +101,9 @@
              The column carries an explicit MinWidth instead, chosen so that two
              of them are wider than one label. -->
         <DataTemplate x:Key="HourBarStaggeredTemplate" x:DataType="services:HourBar">
-            <Grid Margin="1,0" MinWidth="16" ToolTip.Tip="{Binding Count}"
+            <Grid Margin="1,0" MinWidth="16" ToolTip.Tip="{Binding TotalText}"
                   RowDefinitions="Auto,Auto,17,17">
-                <TextBlock Grid.Row="0" Text="{Binding CountText}"
+                <TextBlock Grid.Row="0" Text="{Binding TotalText}"
                            Foreground="{DynamicResource AppTextMuted}"
                            FontSize="13" FontWeight="SemiBold" MinHeight="18"
                            HorizontalAlignment="Center" />
@@ -354,6 +354,30 @@
                     </ComboBox.ItemTemplate>
                 </ComboBox>
 
+                <!-- How much this entry records. Present only once the item is
+                     measured in something; an item that counts occurrences has
+                     nothing to ask about and shows no box.
+
+                     Note the absence of ParsingNumberStyle: the goal spinners
+                     nearby all set it to Integer to keep fractions out, and
+                     copying that here would silently refuse the half-litre this
+                     field exists to accept. -->
+                <NumericUpDown Name="EntryAmountBox"
+                               Value="{Binding EntryAmount, Mode=TwoWay}"
+                               IsVisible="{Binding ActiveItemHasUnit}"
+                               Minimum="0"
+                               Maximum="{Binding AmountMaximum}"
+                               ShowButtonSpinner="False"
+                               LostFocus="OnEntryAmountLostFocus"
+                               FormatString="0.##" Increment="1"
+                               Padding="4,4" Width="70" MinWidth="0"
+                               VerticalAlignment="Center"
+                               ToolTip.Tip="How much to record with this entry" />
+                <TextBlock Text="{Binding ActiveUnit}"
+                           IsVisible="{Binding ActiveItemHasUnit}"
+                           VerticalAlignment="Center"
+                           Foreground="{DynamicResource AppTextMuted}" />
+
                 <Button Content="{Binding LogButtonText}" Classes="primary"
                         Command="{Binding LogCommand}" />
                 <Button Content="Undo last" Classes="destructive"
@@ -399,7 +423,7 @@
                             <ComboBox ItemsSource="{Binding CountWindows}"
                                       SelectedItem="{Binding CountWindow, Mode=TwoWay}"
                                       HorizontalAlignment="Stretch" />
-                            <TextBlock Classes="stat" Text="{Binding CountValue}" />
+                            <TextBlock Classes="stat" Text="{Binding CountText}" />
                         </StackPanel>
                     </Border>
 
@@ -449,6 +473,59 @@
                                 IsVisible="{Binding IsGoalReached}" />
                     </Panel>
 
+                    <!-- The daily goal rings its own card rather than sharing
+                         the interval goal's flag. The two are independent — an
+                         item may have either, both or neither — and one shared
+                         ring would light a card whose number had not been
+                         reached, which reads worse than no ring at all. -->
+                    <Panel>
+                        <Border Classes="card stat">
+                            <StackPanel Spacing="4">
+                                <TextBlock Classes="statLabel" Text="Daily goal" />
+                                <NumericUpDown Name="DailyGoalBox"
+                                               Value="{Binding DailyGoal, Mode=TwoWay}"
+                                               Minimum="0"
+                                               Maximum="{Binding AmountMaximum}"
+                                               ShowButtonSpinner="False"
+                                               LostFocus="OnDailyGoalLostFocus"
+                                               FormatString="0.##" Increment="1"
+                                               Padding="4,4" Width="70" MinWidth="0"
+                                               HorizontalAlignment="Center" />
+                                <TextBlock Classes="statLabel"
+                                           Text="{Binding DailyProgressText}" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border Name="DailyGoalHalo" Classes="goalHalo"
+                                IsVisible="{Binding IsDailyGoalReached}" />
+                        <Border Name="DailyGoalPulse" Classes="goalPulse"
+                                IsVisible="{Binding IsDailyGoalReached}" />
+                    </Panel>
+
+                    <!-- What this item is measured in. Edited in place on a card
+                         beside the goal, rather than behind a dialog: it is the
+                         switch that turns amounts on, and a setting nobody can
+                         find is a feature nobody uses. -->
+                    <Border Classes="card stat">
+                        <StackPanel Spacing="4">
+                            <TextBlock Classes="statLabel" Text="Unit" />
+                            <!-- Centred to match the eight cards around it,
+                                 whose values all sit centred under their
+                                 captions. Left-aligned, this one read as
+                                 misaligned rather than as a different kind of
+                                 card. -->
+                            <TextBox Name="UnitBox" Classes="inline"
+                                     Text="{Binding Unit, Mode=TwoWay}"
+                                     Watermark="e.g. L, km, mg"
+                                     MaxLength="16"
+                                     TextAlignment="Center"
+                                     GotFocus="OnFieldGotFocus"
+                                     LostFocus="OnUnitLostFocus"
+                                     KeyDown="OnFieldKeyDown"
+                                     HorizontalAlignment="Stretch" />
+                        </StackPanel>
+                    </Border>
+
                     <Border Classes="card stat">
                         <StackPanel Spacing="4">
                             <TextBlock Classes="statLabel" Text="Goal interval" />
@@ -481,7 +558,7 @@
                             <StackPanel Orientation="Horizontal" Spacing="4"
                                         HorizontalAlignment="Center">
                                 <StackPanel Spacing="1">
-                                    <NumericUpDown Value="{Binding GoalDays, Mode=TwoWay}"
+                                    <NumericUpDown Name="GoalDaysBox" Value="{Binding GoalDays, Mode=TwoWay}"
                                                    Minimum="0"
                                                    Maximum="{Binding GoalDaysMaximum}"
                                                    ShowButtonSpinner="False"
@@ -492,7 +569,7 @@
                                     <TextBlock Classes="statLabel" Text="d" />
                                 </StackPanel>
                                 <StackPanel Spacing="1">
-                                    <NumericUpDown Value="{Binding GoalHours, Mode=TwoWay}"
+                                    <NumericUpDown Name="GoalHoursBox" Value="{Binding GoalHours, Mode=TwoWay}"
                                                    Minimum="0" Maximum="23"
                                                    ShowButtonSpinner="False"
                                                    LostFocus="OnGoalLostFocus"
@@ -502,7 +579,7 @@
                                     <TextBlock Classes="statLabel" Text="h" />
                                 </StackPanel>
                                 <StackPanel Spacing="1">
-                                    <NumericUpDown Value="{Binding GoalMinutes, Mode=TwoWay}"
+                                    <NumericUpDown Name="GoalMinutesBox" Value="{Binding GoalMinutes, Mode=TwoWay}"
                                                    Minimum="0" Maximum="59"
                                                    ShowButtonSpinner="False"
                                                    LostFocus="OnGoalLostFocus"
@@ -685,7 +762,7 @@
                                             <TextBlock Text="{Binding DayText}" Classes="faint"
                                                        FontSize="11"
                                                        HorizontalAlignment="Center" />
-                                            <TextBlock Text="{Binding CountText}" FontSize="24"
+                                            <TextBlock Text="{Binding TotalText}" FontSize="24"
                                                        FontWeight="Bold"
                                                        Foreground="{DynamicResource AppAccent}"
                                                        HorizontalAlignment="Center" />
@@ -724,11 +801,33 @@
                                          the time floating halfway down the row
                                          instead of beside the line it belongs
                                          to. -->
-                                    <Grid ColumnDefinitions="130,190,*" Margin="0,6">
+                                    <!-- The amount column is Auto rather than a
+                                         fixed width, so on an item with no unit
+                                         it collapses to nothing instead of
+                                         leaving a hole where a box would be. -->
+                                    <Grid ColumnDefinitions="130,Auto,190,*" Margin="0,6">
                                         <TextBlock Grid.Column="0" Text="{Binding TimeText}"
                                                    FontSize="15" Margin="0,4,0,0"
                                                    VerticalAlignment="Top" />
-                                        <TextBlock Grid.Column="1"
+
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal"
+                                                    Spacing="4" Margin="0,0,12,0"
+                                                    VerticalAlignment="Top"
+                                                    IsVisible="{Binding HasUnit}">
+                                            <NumericUpDown Name="EntryRowAmount"
+                                                           Value="{Binding Amount, Mode=TwoWay}"
+                                                           Minimum="0"
+                                                           ShowButtonSpinner="False"
+                                                           LostFocus="OnEntryRowAmountLostFocus"
+                                                           FormatString="0.##" Increment="1"
+                                                           Padding="4,2" Width="70" MinWidth="0" />
+                                            <TextBlock Text="{Binding Unit}"
+                                                       Foreground="{DynamicResource AppTextMuted}"
+                                                       FontSize="14" Margin="0,5,0,0"
+                                                       VerticalAlignment="Top" />
+                                        </StackPanel>
+
+                                        <TextBlock Grid.Column="2"
                                                    Foreground="{DynamicResource AppTextMuted}"
                                                    FontSize="14" Margin="0,5,0,0"
                                                    Text="{Binding SincePreviousText}"
@@ -742,7 +841,7 @@
                                              line rather than committing. It is
                                              still written back when the box is
                                              left. -->
-                                        <TextBox Grid.Column="2" Name="RemarkBox"
+                                        <TextBox Grid.Column="3" Name="RemarkBox"
                                                  Classes="inline"
                                                  FontSize="14"
                                                  AcceptsReturn="True"

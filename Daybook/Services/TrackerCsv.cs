@@ -16,13 +16,18 @@ namespace Daybook.Services;
 /// </summary>
 public static class TrackerCsv
 {
-    public const string Header = "Item,Date,Time,Hours since previous,Remark";
+    public const string Header = "Item,Unit,Date,Time,Amount,Hours since previous,Remark";
 
     /// <summary>
     /// Writes <paramref name="logs"/> oldest first, with the gap to the
     /// previous entry expressed in hours.
     /// </summary>
-    public static string Write(string itemName, IEnumerable<TrackerLog> logs)
+    /// <param name="unit">
+    /// What the amounts are measured in, or null for an item that counts
+    /// occurrences — in which case the column is written empty rather than
+    /// omitted, so every export has the same shape.
+    /// </param>
+    public static string Write(string itemName, string? unit, IEnumerable<TrackerLog> logs)
     {
         var csv = new StringBuilder();
         csv.Append(Header).Append('\n');
@@ -40,9 +45,18 @@ public static class TrackerCsv
                 ? g.TotalHours.ToString("0.00", CultureInfo.InvariantCulture)
                 : "";
 
+            // Written on every row, including the implicit 1 an amount-free
+            // entry carries. A column that is only sometimes filled in makes
+            // SUM() over the file wrong in a way nobody notices; a column of 1s
+            // simply totals to the entry count, which is the right answer.
+            var amount = log.Value.ToString(
+                TrackerStats.TotalFormat, CultureInfo.InvariantCulture);
+
             csv.Append(Quote(itemName)).Append(',')
+               .Append(Quote(unit ?? "")).Append(',')
                .Append(date).Append(',')
                .Append(time).Append(',')
+               .Append(amount).Append(',')
                .Append(hours).Append(',')
                .Append(Quote(log.Remark ?? ""))
                .Append('\n');

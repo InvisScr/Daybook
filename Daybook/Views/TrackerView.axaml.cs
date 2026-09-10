@@ -156,6 +156,27 @@ public partial class TrackerView : UserControl
     /// </summary>
     private void OnGoalLostFocus(object? sender, RoutedEventArgs e) => Model?.CommitGoal();
 
+    /// <summary>Settles an emptied daily-goal box to zero — no goal — once it is left.</summary>
+    private void OnDailyGoalLostFocus(object? sender, RoutedEventArgs e) => Model?.CommitDailyGoal();
+
+    /// <summary>Settles an emptied amount box back to one once it is left.</summary>
+    private void OnEntryAmountLostFocus(object? sender, RoutedEventArgs e) =>
+        Model?.CommitEntryAmount();
+
+    /// <summary>Commits the unit when its box is left.</summary>
+    private void OnUnitLostFocus(object? sender, RoutedEventArgs e) => Model?.CommitUnit();
+
+    /// <summary>
+    /// Commits one entry's amount when its box is left. As with a remark, the
+    /// row's own view model owns the write-back, so this does not have to work
+    /// out which entry was edited.
+    /// </summary>
+    private void OnEntryRowAmountLostFocus(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Control { DataContext: TrackerEntryViewModel entry })
+            entry.CommitAmount();
+    }
+
     /// <summary>
     /// Commits a remark when its box is left. The row's own view model owns the
     /// write-back, so this does not need to work out which entry was edited.

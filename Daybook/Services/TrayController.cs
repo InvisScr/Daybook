@@ -277,7 +277,9 @@ public sealed class TrayController
 
         var status = _model.QuickLogStatus();
         _logItem.Header = Describe(
-            string.IsNullOrWhiteSpace(status.ItemName) ? null : $"Log {status.ItemName}",
+            string.IsNullOrWhiteSpace(status.ItemName)
+                ? null
+                : $"Log {TrackerQuickLog.Describe(status.ItemName, status.Unit)}",
             status.GoalRemaining) ?? "Log entry";
     }
 
@@ -293,7 +295,9 @@ public sealed class TrayController
             var label = target.IsProtected
                 ? $"{target.Title} — locked"
                 : Describe(target.Title, target.GoalRemaining)
-                  + (target.ItemName is null ? "" : $" ({target.ItemName})");
+                  + (target.ItemName is null
+                      ? ""
+                      : $" ({TrackerQuickLog.Describe(target.ItemName, target.Unit)})");
 
             var entry = new NativeMenuItem(label);
 

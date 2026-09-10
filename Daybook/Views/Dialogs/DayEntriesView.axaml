@@ -26,6 +26,25 @@
                     <Button Grid.Column="6" Content="Add" HorizontalAlignment="Right"
                             Command="{Binding AddEntriesCommand}" />
                 </Grid>
+
+                <!-- On its own line rather than squeezed in beside the time
+                     fields: the row above is already at the dialog's fixed
+                     width, and stealing from the correction spinners clips
+                     their two-digit values.
+
+                     Labelled apart from "Count" deliberately. Three entries of
+                     half a litre and one entry of 1.5 are different history,
+                     and a single box that meant either depending on the item is
+                     how a correction gets filed wrongly. -->
+                <StackPanel Orientation="Horizontal" Spacing="8"
+                            IsVisible="{Binding HasUnit}">
+                    <TextBlock Text="Amount each" VerticalAlignment="Center" />
+                    <NumericUpDown Minimum="0" Increment="1" Width="116"
+                                   FormatString="0.##"
+                                   Value="{Binding EntryAmount, Mode=TwoWay}" />
+                    <TextBlock Text="{Binding Unit}" VerticalAlignment="Center"
+                               Classes="faint" />
+                </StackPanel>
                 <CheckBox Content="I know the approximate time"
                           IsChecked="{Binding TimeKnown}" />
                 <TextBlock Classes="faint" TextWrapping="Wrap"

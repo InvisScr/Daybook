@@ -38,19 +38,30 @@ public sealed record DayEntryData(string Id, string TimeText, string GapText, st
 public sealed partial class DayEntriesViewModel : DialogViewModelBase
 {
     private readonly Func<IReadOnlyList<DayEntryData>> _load;
-    private readonly Action<int, bool, int, int> _add;
+    private readonly Action<int, double, bool, int, int> _add;
     private readonly Action<string> _remove;
 
     public ObservableCollection<DayEntryRow> Entries { get; } = new();
 
+    /// <summary>How many entries to add. Not how much each one records — see <see cref="EntryAmount"/>.</summary>
     [ObservableProperty] private decimal? _quantity = 1;
+
+    /// <summary>
+    /// How much each added entry records. Kept separate from
+    /// <see cref="Quantity"/> rather than folded into it: three entries of half
+    /// a litre and one entry of 1.5 are different history, and one box that
+    /// silently meant either depending on the item is how corrections get filed
+    /// wrongly.
+    /// </summary>
+    [ObservableProperty] private decimal? _entryAmount = 1;
+
     [ObservableProperty] private bool _timeKnown;
     [ObservableProperty] private decimal? _hour;
     [ObservableProperty] private decimal? _minute;
 
     public DayEntriesViewModel(string title, Func<IReadOnlyList<DayEntryData>> load,
-        Action<int, bool, int, int> add, Action<string> remove,
-        bool timeKnown, int hour, int minute)
+        Action<int, double, bool, int, int> add, Action<string> remove,
+        bool timeKnown, int hour, int minute, string? unit = null)
     {
         Title = title;
         _load = load;
@@ -59,8 +70,14 @@ public sealed partial class DayEntriesViewModel : DialogViewModelBase
         _timeKnown = timeKnown;
         _hour = hour;
         _minute = minute;
+        Unit = unit;
         Refresh();
     }
+
+    /// <summary>The item's unit, or null when it only counts occurrences.</summary>
+    public string? Unit { get; }
+
+    public bool HasUnit => !string.IsNullOrWhiteSpace(Unit);
 
     public bool IsEmpty => Entries.Count == 0;
 
@@ -86,10 +103,12 @@ public sealed partial class DayEntriesViewModel : DialogViewModelBase
         var count = Math.Clamp((int)(Quantity ?? 1), 1, 50);
         var hour = Math.Clamp((int)(Hour ?? 0), 0, 23);
         var minute = Math.Clamp((int)(Minute ?? 0), 0, 59);
+        var amount = Math.Clamp((double)(EntryAmount ?? 1), 0, Models.TrackerData.MaxAmount);
         Quantity = count;
         Hour = hour;
         Minute = minute;
-        _add(count, TimeKnown, hour, minute);
+        EntryAmount = (decimal)amount;
+        _add(count, amount, TimeKnown, hour, minute);
         Refresh();
     }
 
