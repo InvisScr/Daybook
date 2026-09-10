@@ -133,6 +133,12 @@ public sealed class TrackerData
                 : unit.Length > MaxUnitLength ? unit[..MaxUnitLength] : unit;
 
             item.DailyGoal = Clamp(item.DailyGoal);
+
+            // Round-tripped through the parser, so an unknown or oddly-cased
+            // word is rewritten as the one it was read as. Without this the file
+            // keeps a value the app silently ignores, and the next reader has no
+            // way to tell a typo from a setting.
+            item.DailyGoalKind = Models.DailyGoals.Format(item.DailyGoalReading);
         }
 
         var fallbackItemId = Items[0].Id;
@@ -207,6 +213,7 @@ public sealed class TrackerItem : ObservableObject
     private int _goalMinutes = 60;
     private string? _unit;
     private double _dailyGoal;
+    private string _dailyGoalKind = Models.DailyGoals.DefaultKind;
 
     [JsonPropertyName("id")] public string Id { get; set; } = Guid.NewGuid().ToString("n");
 
@@ -262,6 +269,22 @@ public sealed class TrackerItem : ObservableObject
         get => _dailyGoal;
         set => SetProperty(ref _dailyGoal, value);
     }
+
+    /// <summary>
+    /// Which way <see cref="DailyGoal"/> is read, as the stored lowercase word.
+    /// Kept as the string rather than the enum for the same reason
+    /// <c>CustomTheme.BackgroundMode</c> is: it is what lands in the file, and
+    /// callers go through <see cref="Models.DailyGoals.Parse"/>, which cannot
+    /// throw on a value it does not know.
+    /// </summary>
+    [JsonPropertyName("dailyGoalKind")]
+    public string DailyGoalKind
+    {
+        get => _dailyGoalKind;
+        set => SetProperty(ref _dailyGoalKind, value);
+    }
+
+    [JsonIgnore] public DailyGoalKind DailyGoalReading => Models.DailyGoals.Parse(DailyGoalKind);
 }
 
 /// <summary>A single logged entry.</summary>
@@ -342,6 +365,64 @@ public sealed class TrackerUiState
 
     /// <summary>Rolling average window, in days.</summary>
     [JsonPropertyName("avgWindow")] public int AverageWindowDays { get; set; } = 7;
+}
+
+/// <summary>
+/// Which way a daily goal is meant to be read.
+///
+/// The distinction is not cosmetic. A goal to *reach* something starts the day
+/// unmet and becomes met; a goal to *stay under* something starts the day
+/// already satisfied and can only be broken. They want opposite things from the
+/// screen, which is why <see cref="TrackerStats.DailyGoalMet"/> and
+/// <see cref="TrackerStats.DailyGoalExceeded"/> are separate questions rather
+/// than one flag and its negation.
+/// </summary>
+public enum DailyGoalKind
+{
+    /// <summary>Reach the figure, or pass it. Met at exactly the figure.</summary>
+    AtLeast,
+
+    /// <summary>Stay at or under the figure. Broken only past it.</summary>
+    AtMost,
+
+    /// <summary>Land on the figure. Met there, and over it is an overshoot.</summary>
+    Exactly,
+}
+
+/// <summary>
+/// Parsing and formatting for <see cref="DailyGoalKind"/>.
+///
+/// Stored as a lowercase word rather than a number, for the reason the
+/// background enums are: a tracker file is hand-editable and
+/// <c>"atMost"</c> is guessable where <c>1</c> is not. The parse is forgiving —
+/// anything unrecognised reads as <see cref="DailyGoalKind.AtLeast"/>, which is
+/// what every tracker written before this field existed means.
+/// </summary>
+public static class DailyGoals
+{
+    public const string DefaultKind = "atLeast";
+
+    public static DailyGoalKind Parse(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        "atmost" or "at-most" => DailyGoalKind.AtMost,
+        "exactly" => DailyGoalKind.Exactly,
+        _ => DailyGoalKind.AtLeast,
+    };
+
+    public static string Format(DailyGoalKind kind) => kind switch
+    {
+        DailyGoalKind.AtMost => "atMost",
+        DailyGoalKind.Exactly => "exactly",
+        _ => DefaultKind,
+    };
+
+    /// <summary>How the goal names itself in the picker.</summary>
+    public static string Describe(DailyGoalKind kind) => kind switch
+    {
+        DailyGoalKind.AtMost => "At most",
+        DailyGoalKind.Exactly => "Exactly",
+        _ => "At least",
+    };
 }
 
 /// <summary>What a tracker file reports about itself without being opened.</summary>

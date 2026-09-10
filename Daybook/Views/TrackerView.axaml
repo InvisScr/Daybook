@@ -212,6 +212,23 @@
             </Style.Animations>
         </Style>
 
+        <!-- The same two rings in the warning colour, for a limit that has been
+             gone past. Only the brush changes: a breach should read as the same
+             kind of event as an achievement — something that just happened and
+             wants looking at — rather than as a quieter class of thing.
+
+             These must come *after* the two styles above, not beside them. Both
+             set BorderBrush, and the last matching style wins, so placing the
+             halo override before Border.goalHalo left it painting the accent
+             colour while the pulse inside it went red. -->
+        <Style Selector="Border.goalPulse.danger">
+            <Setter Property="BorderBrush" Value="{DynamicResource AppDanger}" />
+        </Style>
+
+        <Style Selector="Border.goalHalo.danger">
+            <Setter Property="BorderBrush" Value="{DynamicResource AppDanger}" />
+        </Style>
+
         <!-- A day in the month grid. -->
         <Style Selector="Button.day /template/ ContentPresenter">
             <Setter Property="Background" Value="{DynamicResource AppSurfaceRaised}" />
@@ -417,7 +434,13 @@
             <StackPanel Spacing="16" Margin="32,0,32,24">
 
                 <!-- Stat cards -->
-                <WrapPanel ItemWidth="192" ItemHeight="94">
+                <!-- 104, not 94: the daily-goal card stacks a drop-down, a
+                     spinner and a caption, and at 94 the caption ended 6px past
+                     the bottom border. The panel clips rather than growing, so
+                     the overflow was invisible except as a caption sitting on
+                     the edge. Every card takes this height — that uniformity is
+                     the point of the panel — so it has to fit the tallest. -->
+                <WrapPanel ItemWidth="192" ItemHeight="104">
                     <Border Classes="card stat">
                         <StackPanel Spacing="4">
                             <ComboBox ItemsSource="{Binding CountWindows}"
@@ -461,16 +484,33 @@
                          so the halo can spread past the card's own edge. -->
                     <Panel>
                         <Border Classes="card stat">
+                            <!-- Right-click to stop the pulse for now. On the
+                                 card itself, not on the rings: those are
+                                 IsHitTestVisible="False" so a click passes
+                                 straight through them to here. -->
+                            <Border.ContextFlyout>
+                                <MenuFlyout>
+                                    <MenuItem Name="AcknowledgeGoalItem"
+                                              Header="Acknowledge"
+                                              Command="{Binding AcknowledgeGoalCommand}"
+                                              IsEnabled="{Binding ShowGoalRing}"
+                                              ToolTip.Tip="Stop this card pulsing until the goal next comes due" />
+                                </MenuFlyout>
+                            </Border.ContextFlyout>
                             <StackPanel Spacing="4">
                                 <TextBlock Classes="statLabel" Text="Goal remaining" />
                                 <TextBlock Classes="stat" Text="{Binding GoalRemainingText}" />
                             </StackPanel>
                         </Border>
 
+                        <!-- Bound to what should be drawn rather than to
+                             IsGoalReached itself: an acknowledgement silences
+                             the animation without pretending the goal is not
+                             due, which the countdown underneath still says. -->
                         <Border Name="GoalHalo" Classes="goalHalo"
-                                IsVisible="{Binding IsGoalReached}" />
+                                IsVisible="{Binding ShowGoalRing}" />
                         <Border Name="GoalPulse" Classes="goalPulse"
-                                IsVisible="{Binding IsGoalReached}" />
+                                IsVisible="{Binding ShowGoalRing}" />
                     </Panel>
 
                     <!-- The daily goal rings its own card rather than sharing
@@ -480,8 +520,31 @@
                          reached, which reads worse than no ring at all. -->
                     <Panel>
                         <Border Classes="card stat">
+                            <!-- One menu for both rings: the card can only ever
+                                 show one of them, and "Acknowledge" means the
+                                 same thing to either. Right-clicking the
+                                 spinner itself gets the text box's own cut and
+                                 paste menu — the caption and the drop-down are
+                                 the parts of the card that reach this one. -->
+                            <Border.ContextFlyout>
+                                <MenuFlyout>
+                                    <MenuItem Name="AcknowledgeDailyItem"
+                                              Header="Acknowledge"
+                                              Command="{Binding AcknowledgeDailyGoalCommand}"
+                                              IsEnabled="{Binding CanAcknowledgeDaily}"
+                                              ToolTip.Tip="Stop this card pulsing until tomorrow, or until the total moves" />
+                                </MenuFlyout>
+                            </Border.ContextFlyout>
                             <StackPanel Spacing="4">
-                                <TextBlock Classes="statLabel" Text="Daily goal" />
+                                <!-- The picker takes the caption's place rather
+                                     than being a fourth row: the card is a fixed
+                                     94px and the count and average cards already
+                                     read this way, with their drop-down naming
+                                     what the number underneath means. -->
+                                <ComboBox ItemsSource="{Binding DailyGoalKinds}"
+                                          SelectedItem="{Binding DailyGoalReading, Mode=TwoWay}"
+                                          HorizontalAlignment="Stretch"
+                                          ToolTip.Tip="Whether to reach this figure, stay under it, or land on it" />
                                 <NumericUpDown Name="DailyGoalBox"
                                                Value="{Binding DailyGoal, Mode=TwoWay}"
                                                Minimum="0"
@@ -497,9 +560,18 @@
                         </Border>
 
                         <Border Name="DailyGoalHalo" Classes="goalHalo"
-                                IsVisible="{Binding IsDailyGoalReached}" />
+                                IsVisible="{Binding ShowDailyGoalRing}" />
                         <Border Name="DailyGoalPulse" Classes="goalPulse"
-                                IsVisible="{Binding IsDailyGoalReached}" />
+                                IsVisible="{Binding ShowDailyGoalRing}" />
+
+                        <!-- Separate borders rather than a class toggled on the
+                             pair above, because the two states are driven by two
+                             independent flags and can never both be on: a limit
+                             is either under or over, never achieved. -->
+                        <Border Name="DailyGoalOverHalo" Classes="goalHalo danger"
+                                IsVisible="{Binding ShowDailyLimitRing}" />
+                        <Border Name="DailyGoalOverPulse" Classes="goalPulse danger"
+                                IsVisible="{Binding ShowDailyLimitRing}" />
                     </Panel>
 
                     <!-- What this item is measured in. Edited in place on a card
@@ -516,7 +588,7 @@
                                  card. -->
                             <TextBox Name="UnitBox" Classes="inline"
                                      Text="{Binding Unit, Mode=TwoWay}"
-                                     Watermark="e.g. L, km, mg"
+                                     PlaceholderText="e.g. L, km, mg"
                                      MaxLength="16"
                                      TextAlignment="Center"
                                      GotFocus="OnFieldGotFocus"

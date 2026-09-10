@@ -20,6 +20,12 @@ public sealed record StatWindowOption(string Label, StatWindow Window)
     public override string ToString() => Label;
 }
 
+/// <summary>One way of reading a daily goal, as the picker offers it.</summary>
+public sealed record DailyGoalKindOption(string Label, DailyGoalKind Kind)
+{
+    public override string ToString() => Label;
+}
+
 /// <summary>One row in the day's log.</summary>
 public sealed partial class TrackerEntryViewModel : ViewModelBase
 {
@@ -221,6 +227,21 @@ public partial class TrackerViewModel : ViewModelBase
     /// <summary>How much to reach in a day, or zero for no daily goal.</summary>
     [ObservableProperty] private decimal? _dailyGoal;
 
+    /// <summary>Which way that figure is read: reach it, stay under it, or land on it.</summary>
+    [ObservableProperty] private DailyGoalKindOption _dailyGoalReading;
+
+    /// <summary>
+    /// The three readings, built once. Fixed rather than rebuilt per item for
+    /// the same reason <see cref="CountWindows"/> is: replacing entries in a
+    /// bound collection clears the drop-down's own selection.
+    /// </summary>
+    public IReadOnlyList<DailyGoalKindOption> DailyGoalKinds { get; } = new[]
+    {
+        new DailyGoalKindOption(DailyGoals.Describe(DailyGoalKind.AtLeast), DailyGoalKind.AtLeast),
+        new DailyGoalKindOption(DailyGoals.Describe(DailyGoalKind.AtMost), DailyGoalKind.AtMost),
+        new DailyGoalKindOption(DailyGoals.Describe(DailyGoalKind.Exactly), DailyGoalKind.Exactly),
+    };
+
     /// <summary>
     /// The active item's unit, as the text box holds it. Empty rather than null
     /// here — a TextBox has no use for null — and mapped back to null on commit.
@@ -294,6 +315,7 @@ public partial class TrackerViewModel : ViewModelBase
         foreach (var item in data.Items) Items.Add(item);
 
         var stored = StatWindow.Parse(data.Ui.CountWindow);
+        _dailyGoalReading = ReadingFor(data.ActiveItem);
         _countWindow = CountWindows.FirstOrDefault(o => o.Window == stored) ?? CountWindows[0];
         _averageWindow = AverageWindows.FirstOrDefault(
             o => o.Window.Days == data.Ui.AverageWindowDays) ?? AverageWindows[0];
@@ -324,8 +346,13 @@ public partial class TrackerViewModel : ViewModelBase
     /// <summary>
     /// The clock, as a single overridable point so the tests can pin it.
     /// Local rather than UTC: every statistic buckets by local day and hour.
+    ///
+    /// Settable as well as injectable, the way the alarm service's is: a
+    /// tracker opened by driving the UI has no constructor to pin, and the day
+    /// rollover cannot be exercised any other way — waiting for real midnight
+    /// is not a test.
     /// </summary>
-    internal Func<DateTimeOffset> Clock { get; private set; } = () => DateTimeOffset.Now;
+    internal Func<DateTimeOffset> Clock { get; set; } = () => DateTimeOffset.Now;
 
     private DateTimeOffset Now => Clock();
 
@@ -569,7 +596,14 @@ public partial class TrackerViewModel : ViewModelBase
         if (_shownDay == Now.Date) return;
 
         _shownDay = Now.Date;
+
+        // Dismissals last the day, alongside everything else the rollover
+        // resets. Cleared before the rebuild so the fresh flags are read
+        // against an empty set, and notified after it in case none of them
+        // changed value — yesterday's silenced limit may still be over today's.
+        _acknowledged.Clear();
         RebuildAll();
+        NotifyRings();
     }
 
     // ---- Commands -------------------------------------------------------
@@ -905,6 +939,7 @@ public partial class TrackerViewModel : ViewModelBase
         GoalHours = item.GoalMinutes / 60 % 24;
         GoalMinutes = item.GoalMinutes % 60;
         DailyGoal = (decimal)item.DailyGoal;
+        DailyGoalReading = ReadingFor(item);
         Unit = item.Unit ?? "";
 
         // The amount box starts where the last entry left it rather than at one,
@@ -1000,6 +1035,22 @@ public partial class TrackerViewModel : ViewModelBase
     partial void OnDailyGoalChanged(decimal? value) => SaveDailyGoal();
 
     /// <summary>
+    /// The picker entry matching an item's stored reading. Never null: the parse
+    /// already falls back to "at least", so the list always contains a match.
+    /// </summary>
+    private DailyGoalKindOption ReadingFor(TrackerItem item) =>
+        DailyGoalKinds.FirstOrDefault(o => o.Kind == item.DailyGoalReading) ?? DailyGoalKinds[0];
+
+    partial void OnDailyGoalReadingChanged(DailyGoalKindOption value)
+    {
+        if (_loadingItem || value is null) return;
+
+        ActiveItem.DailyGoalKind = DailyGoals.Format(value.Kind);
+        Save();
+        RefreshStats();
+    }
+
+    /// <summary>
     /// Raises the properties that read off the active item, together, so a
     /// caller cannot update the button label and forget the unit beside it.
     /// </summary>
@@ -1008,6 +1059,11 @@ public partial class TrackerViewModel : ViewModelBase
         OnPropertyChanged(nameof(LogButtonText));
         OnPropertyChanged(nameof(ActiveUnit));
         OnPropertyChanged(nameof(ActiveItemHasUnit));
+
+        // The rings belong here too: acknowledgements are per item, so
+        // switching to an item that has not been acknowledged must light its
+        // ring again even when the underlying flag never changed value.
+        NotifyRings();
     }
 
     /// <summary>
@@ -1158,10 +1214,107 @@ public partial class TrackerViewModel : ViewModelBase
     /// </summary>
     [ObservableProperty] private bool _isGoalReached;
 
-    /// <summary>Whether today's total has reached the daily goal.</summary>
+    /// <summary>Whether today's total satisfies the daily goal — the ring to celebrate with.</summary>
     [ObservableProperty] private bool _isDailyGoalReached;
 
+    /// <summary>
+    /// Whether today's total has gone past a goal meant to cap it — the ring to
+    /// warn with. Never true at the same time as
+    /// <see cref="IsDailyGoalReached"/>, but kept as its own flag rather than
+    /// derived, because "under a limit" and "over a limit" are not the two
+    /// halves of one question: a limit spends most of the day being neither
+    /// worth celebrating nor worth warning about.
+    /// </summary>
+    [ObservableProperty] private bool _isDailyGoalExceeded;
+
     [ObservableProperty] private string _dailyProgressText = "No daily goal";
+
+    // ---- Acknowledging a ring -------------------------------------------
+
+    /// <summary>Which of the two animated cards an acknowledgement covers.</summary>
+    private enum GoalCard { Interval, Daily }
+
+    /// <summary>
+    /// The cards whose ring the user has dismissed for now, keyed by item so
+    /// silencing one item's limit says nothing about another's.
+    ///
+    /// Held in memory and never written to the tracker file. An acknowledgement
+    /// is about this sitting rather than about the item — restoring a silenced
+    /// ring from disk days later would hide a state the user never dismissed —
+    /// and the day rollover clears it anyway, so there is nothing here worth
+    /// surviving a restart.
+    /// </summary>
+    private readonly HashSet<(string ItemId, GoalCard Card)> _acknowledged = new();
+
+    /// <summary>
+    /// The three flags above say what is true of the numbers; these three say
+    /// what is drawn. Kept apart so an acknowledgement silences the animation
+    /// without ever claiming a goal was not reached — the stats, the tray and
+    /// the tests all still read the real state.
+    /// </summary>
+    public bool ShowGoalRing => IsGoalReached && !IsAcknowledged(GoalCard.Interval);
+
+    public bool ShowDailyGoalRing => IsDailyGoalReached && !IsAcknowledged(GoalCard.Daily);
+
+    public bool ShowDailyLimitRing => IsDailyGoalExceeded && !IsAcknowledged(GoalCard.Daily);
+
+    /// <summary>Whether the daily card has anything left to silence — what greys its menu out.</summary>
+    public bool CanAcknowledgeDaily => ShowDailyGoalRing || ShowDailyLimitRing;
+
+    private bool IsAcknowledged(GoalCard card) => _acknowledged.Contains((ActiveItem.Id, card));
+
+    /// <summary>Silences the interval card's ring until the goal next comes due.</summary>
+    [RelayCommand]
+    private void AcknowledgeGoal() => Acknowledge(GoalCard.Interval);
+
+    /// <summary>
+    /// Silences the daily card's ring, whichever colour it is showing.
+    ///
+    /// One acknowledgement covers both rings rather than one each, and that is
+    /// safe precisely because the two states are mutually exclusive: moving
+    /// from met to exceeded takes the met flag through false, which drops the
+    /// acknowledgement on the way past. Landing on "exactly 2" and dismissing
+    /// it therefore does not also swallow the warning when a third goes in.
+    /// </summary>
+    [RelayCommand]
+    private void AcknowledgeDailyGoal() => Acknowledge(GoalCard.Daily);
+
+    private void Acknowledge(GoalCard card)
+    {
+        _acknowledged.Add((ActiveItem.Id, card));
+        NotifyRings();
+    }
+
+    partial void OnIsGoalReachedChanged(bool value) => ConditionChanged(GoalCard.Interval, value);
+
+    partial void OnIsDailyGoalReachedChanged(bool value) => ConditionChanged(GoalCard.Daily, value);
+
+    partial void OnIsDailyGoalExceededChanged(bool value) => ConditionChanged(GoalCard.Daily, value);
+
+    /// <summary>
+    /// An acknowledgement covers the episode it was given for, not the rest of
+    /// the day. The interval goal comes due again every few hours, so a
+    /// dismissal that outlived its own condition would silence every later one
+    /// too — the user would have muted the card, which is not what they asked
+    /// for. Midnight clears whatever is still standing.
+    /// </summary>
+    private void ConditionChanged(GoalCard card, bool holds)
+    {
+        if (!holds) _acknowledged.Remove((ActiveItem.Id, card));
+        NotifyRings();
+    }
+
+    /// <summary>
+    /// Raised together, because all four read off the same acknowledgement set
+    /// and none of the four changes on its own.
+    /// </summary>
+    private void NotifyRings()
+    {
+        OnPropertyChanged(nameof(ShowGoalRing));
+        OnPropertyChanged(nameof(ShowDailyGoalRing));
+        OnPropertyChanged(nameof(ShowDailyLimitRing));
+        OnPropertyChanged(nameof(CanAcknowledgeDaily));
+    }
 
     public bool HasEntriesToday => TodayLog.Count > 0;
 
@@ -1395,10 +1548,12 @@ public partial class TrackerViewModel : ViewModelBase
         // of those already rebuild.
         var today = TrackerStats.Total(logs, StatWindow.Today, now);
         var goal = ActiveItem.DailyGoal;
+        var kind = ActiveItem.DailyGoalReading;
 
-        IsDailyGoalReached = goal > 0 && today >= goal;
+        IsDailyGoalReached = TrackerStats.DailyGoalMet(today, goal, kind);
+        IsDailyGoalExceeded = TrackerStats.DailyGoalExceeded(today, goal, kind);
         DailyProgressText = goal > 0
-            ? $"{today.ToString(TrackerStats.TotalFormat)} of {goal.ToString(TrackerStats.TotalFormat)}"
+            ? $"{today.ToString(TrackerStats.TotalFormat)} of {goal.ToString(TrackerStats.TotalFormat)} today"
             : "No daily goal";
     }
 

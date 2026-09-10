@@ -143,6 +143,18 @@ public static class TrackerStats
     public const string TotalFormat = "0.##";
 
     /// <summary>
+    /// The decimal places <see cref="TotalFormat"/> shows, as a number.
+    ///
+    /// Daily goals are compared at exactly this precision, and that is
+    /// load-bearing rather than tidy. Three entries of 0.1 sum to
+    /// 0.30000000000000004, so a goal of "at most 0.3" would read as broken
+    /// against a card that says "0.3 of 0.3" — the app calling you over your
+    /// limit while showing you are on it. Comparing what is displayed keeps the
+    /// screen self-consistent. Must stay in step with the format above.
+    /// </summary>
+    public const int TotalDecimals = 2;
+
+    /// <summary>
     /// The shortest denominator any per-day average will use.
     ///
     /// Without it, history shorter than a day divides by a fraction and reports
@@ -255,6 +267,54 @@ public static class TrackerStats
     /// <summary>True once the goal interval has fully elapsed.</summary>
     public static bool GoalReached(IEnumerable<TrackerLog> logs, int goalMinutes, DateTimeOffset now) =>
         GoalRemaining(logs, goalMinutes, now) == TimeSpan.Zero;
+
+    /// <summary>
+    /// Whether a day's total satisfies the goal — the state worth celebrating.
+    ///
+    /// A limit is never "met" here, however far under it you are. Nothing has
+    /// been achieved by not doing something yet, and a card that congratulated
+    /// you at one minute past midnight would be spending its loudest state on
+    /// its least informative moment. See <see cref="DailyGoalExceeded"/> for
+    /// what a limit does report.
+    /// </summary>
+    public static bool DailyGoalMet(double total, double goal, DailyGoalKind kind)
+    {
+        if (goal <= 0) return false;
+
+        var (t, g) = Compared(total, goal);
+        return kind switch
+        {
+            DailyGoalKind.AtLeast => t >= g,
+            DailyGoalKind.Exactly => t == g,
+            _ => false,
+        };
+    }
+
+    /// <summary>
+    /// Whether a day's total has gone past a goal that was meant to cap it —
+    /// the state worth warning about.
+    ///
+    /// True for <see cref="DailyGoalKind.Exactly"/> as well as
+    /// <see cref="DailyGoalKind.AtMost"/>: overshooting "exactly two" is the
+    /// same event as overshooting "at most two", and it is equally
+    /// uncorrectable once logged. An "at least" goal has no ceiling and so can
+    /// never be exceeded.
+    /// </summary>
+    public static bool DailyGoalExceeded(double total, double goal, DailyGoalKind kind)
+    {
+        if (goal <= 0) return false;
+
+        var (t, g) = Compared(total, goal);
+        return kind is DailyGoalKind.AtMost or DailyGoalKind.Exactly && t > g;
+    }
+
+    /// <summary>
+    /// Both figures rounded to the precision they are shown at, so a comparison
+    /// can never disagree with the card making it. See <see cref="TotalDecimals"/>.
+    /// </summary>
+    private static (double Total, double Goal) Compared(double total, double goal) =>
+        (Math.Round(total, TotalDecimals, MidpointRounding.AwayFromZero),
+         Math.Round(goal, TotalDecimals, MidpointRounding.AwayFromZero));
 
     /// <summary>
     /// How much was logged per hour of the day, as 24 buckets indexed 0–23,

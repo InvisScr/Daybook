@@ -2235,8 +2235,8 @@ if (!OperatingSystem.IsWindows())
         {
             new TrackerItem { Id = "a", Name = "Water", Unit = "  litres and litres and litres  " },
             new TrackerItem { Id = "b", Name = "Steps", Unit = "   ", DailyGoal = double.NaN },
-            new TrackerItem { Id = "c", Name = "Rent", DailyGoal = -5 },
-            new TrackerItem { Id = "d", Name = "Runs", DailyGoal = 1e30 },
+            new TrackerItem { Id = "c", Name = "Rent", DailyGoal = -5, DailyGoalKind = "sideways" },
+            new TrackerItem { Id = "d", Name = "Runs", DailyGoal = 1e30, DailyGoalKind = "  ATMOST " },
         },
         Logs =
         {
@@ -2256,6 +2256,17 @@ if (!OperatingSystem.IsWindows())
     Check("a blank unit becomes no unit at all",
         amounts.Items[1].Unit is null && !amounts.Items[1].HasUnit);
     Check("an item with a real unit reports having one", amounts.Items[0].HasUnit);
+
+    // An unreadable goal word is rewritten as what it was read as, so the file
+    // never keeps a value the app silently ignores.
+    Check("an unknown goal word is rewritten, not left on disk",
+        amounts.Items[2].DailyGoalKind == DailyGoals.Format(DailyGoalKind.AtLeast),
+        amounts.Items[2].DailyGoalKind);
+    Check("and an odd casing is settled to the canonical spelling",
+        amounts.Items[3].DailyGoalKind == DailyGoals.Format(DailyGoalKind.AtMost),
+        amounts.Items[3].DailyGoalKind);
+    Check("a recognised word survives normalising",
+        amounts.Items[3].DailyGoalReading == DailyGoalKind.AtMost);
 
     Check("a NaN daily goal becomes no goal", amounts.Items[1].DailyGoal == 0);
     Check("a negative daily goal becomes no goal", amounts.Items[2].DailyGoal == 0);
@@ -2331,6 +2342,7 @@ var trackers = new TrackerStore(trackerRoot);
     // Units, daily goals and fractional amounts survive the same trip.
     again.ActiveItem.Unit = "L";
     again.ActiveItem.DailyGoal = 2.5;
+    again.ActiveItem.DailyGoalKind = DailyGoals.Format(DailyGoalKind.AtMost);
     again.Logs.Add(new TrackerLog
     {
         ItemId = again.ActiveItem.Id,
@@ -2345,6 +2357,8 @@ var trackers = new TrackerStore(trackerRoot);
     var measured = trackers.OpenUnprotected(trackers.ReadFile(path));
     Check("a unit persists", measured.ActiveItem.Unit == "L");
     Check("a fractional daily goal persists", measured.ActiveItem.DailyGoal == 2.5);
+    Check("and the way it is read persists with it",
+        measured.ActiveItem.DailyGoalReading == DailyGoalKind.AtMost);
     Check("a fractional amount persists",
         measured.Logs.Any(l => l.Amount == 0.375));
     Check("and the older entry still carries no amount",
@@ -2394,6 +2408,8 @@ var trackers = new TrackerStore(trackerRoot);
     Check("and counts as exactly one", entry.Value == 1);
     Check("its item has no unit", reread.ActiveItem.Unit is null);
     Check("and no daily goal", reread.ActiveItem.DailyGoal == 0);
+    Check("and reads its goal the way it always did",
+        reread.ActiveItem.DailyGoalReading == DailyGoalKind.AtLeast);
     Check("the file is stamped forward on load", reread.Version == TrackerData.CurrentVersion);
 
     var now = When(2026, 4, 1, 12, 0);
@@ -2729,6 +2745,94 @@ if (!OperatingSystem.IsWindows())
         TrackerStats.SinceLast(zeros, now) is not null);
     Check("but contributes nothing to a total",
         TrackerStats.Total(zeros, StatWindow.AllTime, now) == 0);
+}
+
+// ---- Daily goals read three ways ----
+{
+    // "Met" and "exceeded" are separate questions, not one flag and its
+    // negation: a limit spends most of the day being neither.
+    Check("at least: under the figure is not met",
+        !TrackerStats.DailyGoalMet(1, 2, DailyGoalKind.AtLeast));
+    Check("at least: exactly the figure is met",
+        TrackerStats.DailyGoalMet(2, 2, DailyGoalKind.AtLeast));
+    Check("at least: over the figure is met",
+        TrackerStats.DailyGoalMet(3, 2, DailyGoalKind.AtLeast));
+    Check("at least: can never be exceeded, it has no ceiling",
+        !TrackerStats.DailyGoalExceeded(1000, 2, DailyGoalKind.AtLeast));
+
+    // A limit is never "met" — nothing has been achieved by not having done
+    // something yet, and celebrating at one past midnight would spend the
+    // loudest state on the least informative moment.
+    Check("at most: under the figure is not an achievement",
+        !TrackerStats.DailyGoalMet(1, 2, DailyGoalKind.AtMost));
+    Check("at most: under the figure is not exceeded either",
+        !TrackerStats.DailyGoalExceeded(1, 2, DailyGoalKind.AtMost));
+    Check("at most: exactly the figure is still within",
+        !TrackerStats.DailyGoalExceeded(2, 2, DailyGoalKind.AtMost));
+    Check("at most: past the figure is exceeded",
+        TrackerStats.DailyGoalExceeded(2.01, 2, DailyGoalKind.AtMost));
+    Check("at most: nothing logged is neither met nor exceeded",
+        !TrackerStats.DailyGoalMet(0, 2, DailyGoalKind.AtMost)
+        && !TrackerStats.DailyGoalExceeded(0, 2, DailyGoalKind.AtMost));
+
+    Check("exactly: short of the figure is not met",
+        !TrackerStats.DailyGoalMet(1, 2, DailyGoalKind.Exactly));
+    Check("exactly: on the figure is met",
+        TrackerStats.DailyGoalMet(2, 2, DailyGoalKind.Exactly));
+    Check("exactly: past the figure is no longer met",
+        !TrackerStats.DailyGoalMet(3, 2, DailyGoalKind.Exactly));
+
+    // Overshooting "exactly two" is the same event as overshooting "at most
+    // two", and just as uncorrectable once logged.
+    Check("exactly: past the figure is an overshoot",
+        TrackerStats.DailyGoalExceeded(3, 2, DailyGoalKind.Exactly));
+    Check("exactly: short of the figure is not an overshoot",
+        !TrackerStats.DailyGoalExceeded(1, 2, DailyGoalKind.Exactly));
+
+    // No goal set is neither, whichever way it would have been read.
+    foreach (var kind in new[] { DailyGoalKind.AtLeast, DailyGoalKind.AtMost, DailyGoalKind.Exactly })
+    {
+        Check($"no goal is never met ({kind})", !TrackerStats.DailyGoalMet(5, 0, kind));
+        Check($"no goal is never exceeded ({kind})", !TrackerStats.DailyGoalExceeded(5, 0, kind));
+    }
+
+    // The float trap, and the reason the comparison rounds to the precision
+    // the card prints. Three entries of 0.1 sum to 0.30000000000000004, which
+    // is strictly greater than 0.3 — so an unrounded comparison would call the
+    // user over a limit on a card reading "0.3 of 0.3", and would refuse to
+    // call an "exactly 0.3" goal met while showing exactly that.
+    var noisy = 0.1 + 0.1 + 0.1;
+    Check("the fixture really is noisy", noisy != 0.3, noisy.ToString("R"));
+    Check("float noise does not break a limit",
+        !TrackerStats.DailyGoalExceeded(noisy, 0.3, DailyGoalKind.AtMost));
+    Check("float noise still satisfies an exact goal",
+        TrackerStats.DailyGoalMet(noisy, 0.3, DailyGoalKind.Exactly));
+    Check("float noise still satisfies an at-least goal",
+        TrackerStats.DailyGoalMet(noisy, 0.3, DailyGoalKind.AtLeast));
+    Check("and the card would print the two the same",
+        noisy.ToString(TrackerStats.TotalFormat) == 0.3.ToString(TrackerStats.TotalFormat));
+
+    // Rounding is at display precision, so a difference the card cannot show
+    // is a difference the comparison does not make either.
+    Check("a difference too small to print does not break a limit",
+        !TrackerStats.DailyGoalExceeded(2.001, 2, DailyGoalKind.AtMost));
+    Check("but a difference it can print does",
+        TrackerStats.DailyGoalExceeded(2.01, 2, DailyGoalKind.AtMost));
+
+    // The stored word, and what an unreadable one falls back to.
+    Check("at least round trips", DailyGoals.Parse(DailyGoals.Format(DailyGoalKind.AtLeast)) == DailyGoalKind.AtLeast);
+    Check("at most round trips", DailyGoals.Parse(DailyGoals.Format(DailyGoalKind.AtMost)) == DailyGoalKind.AtMost);
+    Check("exactly round trips", DailyGoals.Parse(DailyGoals.Format(DailyGoalKind.Exactly)) == DailyGoalKind.Exactly);
+    Check("case and spacing are forgiven", DailyGoals.Parse("  ATMOST ") == DailyGoalKind.AtMost);
+    Check("a hyphenated spelling is read too", DailyGoals.Parse("at-most") == DailyGoalKind.AtMost);
+    Check("an unknown word reads as at least", DailyGoals.Parse("sideways") == DailyGoalKind.AtLeast);
+
+    // The absent case is the one that matters: every tracker written before
+    // this field existed has no word at all, and must keep behaving as it did.
+    Check("a missing word reads as at least", DailyGoals.Parse(null) == DailyGoalKind.AtLeast);
+    Check("and so does a blank one", DailyGoals.Parse("") == DailyGoalKind.AtLeast);
+    Check("a fresh item reads as at least",
+        new TrackerItem().DailyGoalReading == DailyGoalKind.AtLeast);
 }
 
 // ---- Tracker statistics ----

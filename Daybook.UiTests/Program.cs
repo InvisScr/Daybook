@@ -4311,7 +4311,7 @@ if (entry is not null)
         Pump();
         Check("a daily goal out of reach does not ring", !tracker.IsDailyGoalReached);
         Check("and the card shows the progress toward it",
-            tracker.DailyProgressText == "2 of 10", tracker.DailyProgressText);
+            tracker.DailyProgressText == "2 of 10 today", tracker.DailyProgressText);
         Check("its ring is hidden", dailyPulse?.IsVisible == false);
 
         // Set an interval goal far in the future, so the two flags are being
@@ -4355,12 +4355,179 @@ if (entry is not null)
         Check("an item that only counts can still reach a daily goal",
             tracker.IsDailyGoalReached);
         Check("counting its entries as one apiece",
-            tracker.DailyProgressText == "2 of 2", tracker.DailyProgressText);
+            tracker.DailyProgressText == "2 of 2 today", tracker.DailyProgressText);
+
+        // ---- The three readings of a daily goal ----
+        //
+        // Two entries are logged, so a goal of 2 sits exactly on the boundary
+        // and every reading has something different to say about it.
+        {
+            var overPulse = trackerWindow.GetVisualDescendants().OfType<Border>()
+                .FirstOrDefault(b => b.Name == "DailyGoalOverPulse");
+            Check("the warning ring exists", overPulse is not null);
+
+            DailyGoalKindOption Reading(DailyGoalKind k) =>
+                tracker.DailyGoalKinds.Single(o => o.Kind == k);
+
+            Check("the picker offers all three readings", tracker.DailyGoalKinds.Count == 3);
+            Check("and starts on at least",
+                tracker.DailyGoalReading.Kind == DailyGoalKind.AtLeast);
+
+            // At least 2, with 2 logged: met, and no ceiling to break.
+            tracker.DailyGoal = 2m;
+            Pump();
+            Check("at least: the boundary counts as reached", tracker.IsDailyGoalReached);
+            Check("and nothing is exceeded", !tracker.IsDailyGoalExceeded);
+            Check("so the warning ring stays dark", overPulse?.IsVisible == false);
+
+            // At most 2, with 2 logged: within, so neither ring.
+            tracker.DailyGoalReading = Reading(DailyGoalKind.AtMost);
+            Pump();
+            Check("at most: sitting on the limit is not an achievement",
+                !tracker.IsDailyGoalReached);
+            Check("nor a breach", !tracker.IsDailyGoalExceeded);
+            Check("so neither ring shows",
+                dailyPulse?.IsVisible == false && overPulse?.IsVisible == false);
+            Check("and the choice reached the item",
+                tracker.ActiveItem.DailyGoalReading == DailyGoalKind.AtMost);
+
+            // One more entry puts it over.
+            tracker.LogCommand.Execute(null);
+            Pump();
+            Check("at most: going past the limit is a breach", tracker.IsDailyGoalExceeded);
+            Check("but never an achievement", !tracker.IsDailyGoalReached);
+            Check("the warning ring shows", overPulse?.IsVisible == true);
+            Check("and the celebratory one does not", dailyPulse?.IsVisible == false);
+            Capture(trackerWindow, "tracker-daily-limit-exceeded");
+
+            // The card is a fixed 94px and this one now stacks a drop-down, a
+            // spinner and a caption. The caption is the thing that falls off the
+            // bottom, and it does so silently — the WrapPanel clips rather than
+            // growing, so nothing else on screen looks wrong.
+            var goalBox = trackerWindow.GetVisualDescendants().OfType<NumericUpDown>()
+                .FirstOrDefault(n => n.Name == "DailyGoalBox");
+            var goalCard = goalBox?.GetVisualAncestors().OfType<Border>()
+                .FirstOrDefault(b => b.Classes.Contains("card"));
+            var progress = trackerWindow.GetVisualDescendants().OfType<TextBlock>()
+                .FirstOrDefault(t => t.Text == tracker.DailyProgressText);
+
+            Check("the goal card and its caption are findable",
+                goalCard is not null && progress is not null);
+
+            if (goalCard is not null && progress is not null)
+            {
+                var origin = progress.TranslatePoint(default, goalCard) ?? default;
+                var captionBottom = origin.Y + progress.Bounds.Height;
+                Check("the progress caption fits inside its card",
+                    captionBottom <= goalCard.Bounds.Height,
+                    $"caption ends at {captionBottom:F0} of {goalCard.Bounds.Height:F0}");
+            }
+
+            // Exactly 3, now that three are logged.
+            tracker.DailyGoalReading = Reading(DailyGoalKind.Exactly);
+            tracker.DailyGoal = 3m;
+            Pump();
+            Check("exactly: landing on the figure is met", tracker.IsDailyGoalReached);
+            Check("and is not an overshoot", !tracker.IsDailyGoalExceeded);
+
+            tracker.DailyGoal = 2m;
+            Pump();
+            Check("exactly: past the figure is no longer met", !tracker.IsDailyGoalReached);
+            Check("and counts as an overshoot", tracker.IsDailyGoalExceeded);
+
+            // The reading survives a reload from disk.
+            var goalStore = new TrackerStore(trackerDir);
+            var goalReloaded = goalStore.OpenUnprotected(goalStore.ReadFile(tracker.FilePath));
+            Check("the reading reached the file",
+                goalReloaded.ActiveItem.DailyGoalReading == DailyGoalKind.Exactly);
+
+            // ---- Acknowledging the daily card ----
+            //
+            // Entered with three logged against "exactly 2", so the warning ring
+            // is up and the card has something to silence.
+            Check("the warning ring is up to be acknowledged", overPulse?.IsVisible == true);
+            Check("and the menu is live", tracker.CanAcknowledgeDaily);
+
+            // The menu itself, not just the command behind it — a mistyped
+            // binding path fails silently and leaves a menu item that does
+            // nothing. Opened rather than inspected in place: a flyout's items
+            // only get a data context, and therefore only resolve their
+            // bindings, once it is shown.
+            var goalCardBorder = trackerWindow.GetVisualDescendants().OfType<NumericUpDown>()
+                .FirstOrDefault(n => n.Name == "DailyGoalBox")
+                ?.GetVisualAncestors().OfType<Border>()
+                .FirstOrDefault(b => b.ContextFlyout is not null);
+            var dailyFlyout = goalCardBorder?.ContextFlyout as MenuFlyout;
+            var dailyMenu = dailyFlyout?.Items.OfType<MenuItem>().FirstOrDefault();
+
+            Check("the daily card carries a right-click menu", dailyMenu is not null);
+            Check("headed Acknowledge", dailyMenu?.Header as string == "Acknowledge");
+
+            if (dailyFlyout is not null && goalCardBorder is not null)
+            {
+                dailyFlyout.ShowAt(goalCardBorder);
+                Pump();
+                Check("whose bindings resolve when it opens",
+                    ReferenceEquals(dailyMenu?.Command, tracker.AcknowledgeDailyGoalCommand));
+                Check("and which offers itself while there is a ring to silence",
+                    dailyMenu?.IsEnabled == true);
+                dailyFlyout.Hide();
+                Pump();
+            }
+
+            tracker.AcknowledgeDailyGoalCommand.Execute(null);
+            Pump();
+            Check("acknowledging puts the warning ring away", overPulse?.IsVisible == false);
+            Check("and greys the menu out", !tracker.CanAcknowledgeDaily);
+
+            // The point of keeping the state and the ring apart: the tracker
+            // must not start claiming the limit is fine because it was dismissed.
+            Check("but the limit is still exceeded", tracker.IsDailyGoalExceeded);
+            Check("and the caption still says so",
+                tracker.DailyProgressText == "3 of 2 today", tracker.DailyProgressText);
+
+            // A dismissal covers the episode, not the day. Move the total off
+            // the breach and back onto it: the ring has to come back.
+            tracker.DailyGoal = 5m;
+            Pump();
+            Check("dropping below the limit clears the dismissal too",
+                !tracker.IsDailyGoalExceeded && !tracker.CanAcknowledgeDaily);
+
+            tracker.DailyGoal = 2m;
+            Pump();
+            Check("and going over again rings a second time",
+                tracker.IsDailyGoalExceeded && overPulse?.IsVisible == true);
+
+            // The two rings share one dismissal, which is only safe because a
+            // card cannot show both. Silence the blue one, then overshoot: the
+            // met flag passes through false on the way, dropping the dismissal,
+            // so the red one is not swallowed with it.
+            tracker.DailyGoal = 3m;
+            Pump();
+            Check("landing on exactly three is met", tracker.IsDailyGoalReached);
+
+            tracker.AcknowledgeDailyGoalCommand.Execute(null);
+            Pump();
+            Check("which can be acknowledged as well", dailyPulse?.IsVisible == false);
+
+            tracker.LogCommand.Execute(null);
+            Pump();
+            Check("overshooting an acknowledged goal still warns",
+                tracker.IsDailyGoalExceeded && overPulse?.IsVisible == true);
+
+            // Put the fixture back: undo both entries and return to at least.
+            tracker.UndoLastCommand.Execute(null);
+            tracker.UndoLastCommand.Execute(null);
+            tracker.DailyGoalReading = Reading(DailyGoalKind.AtLeast);
+            Pump();
+            Check("back to two entries", tracker.CountValue == 2, tracker.CountValue.ToString());
+        }
 
         tracker.DailyGoal = 0m;
         Pump();
         Check("clearing the daily goal puts the card back",
             !tracker.IsDailyGoalReached && tracker.DailyProgressText == "No daily goal");
+        Check("and clears the warning too", !tracker.IsDailyGoalExceeded);
 
         // The amount box keeps its value while hidden, so an item with no unit
         // must ignore it rather than log whatever was last typed against a
@@ -4951,11 +5118,84 @@ if (entry is not null)
                 spread > 20, $"{readings.Count} readings, blue spread {spread}");
         }
 
+        // ---- Acknowledging the interval card ----
+        //
+        // The goal is still elapsed all the way through this, which is what
+        // makes it the card worth testing the dismissal on: nothing about the
+        // underlying state moves, so only the dismissal can put the ring away.
+        {
+            Check("the ring is up to be acknowledged", tracker.ShowGoalRing);
+
+            tracker.AcknowledgeGoalCommand.Execute(null);
+            Pump();
+            Check("acknowledging stops the pulse",
+                Ring("GoalPulse")?.IsVisible == false && Ring("GoalHalo")?.IsVisible == false);
+            Check("without pretending the goal is not due", tracker.IsGoalReached);
+            Capture(trackerWindow, "tracker-goal-acknowledged");
+            Check("and the countdown still reads as reached",
+                tracker.GoalRemainingText == "0s", tracker.GoalRemainingText);
+            Check("the daily card is untouched by it", !tracker.ShowDailyGoalRing);
+
+            // The dismissal is per item. Coffee is the item being logged into
+            // here; the other one came across in the same import.
+            var acknowledged = tracker.ActiveItem;
+            var other = tracker.Items.First(i => i.Id != acknowledged.Id);
+
+            tracker.ActiveItem = other;
+            Pump();
+            // Stated as "nothing is being suppressed for this item" rather than
+            // "its ring is up": the other item may have no goal to ring at all,
+            // and that phrasing would pass without checking anything.
+            Check("nothing is silenced on another item",
+                tracker.ShowGoalRing == tracker.IsGoalReached);
+
+            tracker.ActiveItem = acknowledged;
+            Pump();
+            Check("and coming back finds it still acknowledged", !tracker.ShowGoalRing);
+
+            // Midnight. Rolled by moving the clock and re-activating, which is
+            // the same path the day timer takes. The goal stays elapsed across
+            // it — an interval that was overdue last night is still overdue —
+            // so a ring that comes back can only have come from the reset.
+            var ticking = tracker.IsTicking;
+            var realClock = tracker.Clock;
+            tracker.Clock = () => DateTimeOffset.Now.AddDays(1);
+            tracker.Activate();
+            Pump();
+
+            Check("the new day still has the goal overdue", tracker.IsGoalReached);
+            Check("and clears the acknowledgement with everything else",
+                tracker.ShowGoalRing);
+
+            tracker.Clock = realClock;
+            tracker.Activate();
+            if (!ticking) tracker.Deactivate();
+            Pump();
+            Check("and the tracker is back on the real clock",
+                tracker.IsTicking == ticking && tracker.IsGoalReached);
+        }
+
+        // Acknowledged again first, so what follows is a dismissal being
+        // outlived by its own condition rather than a card that was never
+        // silenced in the first place.
+        tracker.AcknowledgeGoalCommand.Execute(null);
+        Pump();
+        Check("silenced once more", !tracker.ShowGoalRing);
+
         // Logging restarts the interval, which must put the pulse away again.
         tracker.LogCommand.Execute(null);
         Pump();
         Check("logging clears the reached state", !tracker.IsGoalReached);
         Check("and the rings go away", Ring("GoalPulse")?.IsVisible == false);
+
+        // A dismissal does not outlive the thing it dismissed: the goal comes
+        // due again, and the ring has to come back on its own.
+        tracker.UndoLastCommand.Execute(null);
+        Pump();
+        Check("the goal coming due again rings once more, unacknowledged",
+            tracker.IsGoalReached && Ring("GoalPulse")?.IsVisible == true);
+        tracker.LogCommand.Execute(null);
+        Pump();
 
         // Back to just the imported entry, for the checks that follow.
         tracker.UndoLastCommand.Execute(null);
