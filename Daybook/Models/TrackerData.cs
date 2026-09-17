@@ -101,6 +101,10 @@ public sealed class TrackerData
         Items ??= new List<TrackerItem>();
         Logs ??= new List<TrackerLog>();
         Ui ??= new TrackerUiState();
+        Ui.HiddenCards = (Ui.HiddenCards ?? new List<string>())
+            .Where(k => !string.IsNullOrWhiteSpace(k))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
 
         if (string.IsNullOrWhiteSpace(Title)) Title = DefaultTitle;
 
@@ -365,6 +369,21 @@ public sealed class TrackerUiState
 
     /// <summary>Rolling average window, in days.</summary>
     [JsonPropertyName("avgWindow")] public int AverageWindowDays { get; set; } = 7;
+
+    /// <summary>
+    /// The keys of the stat cards the user has switched off.
+    ///
+    /// Hidden rather than shown, deliberately. An empty list — which is what
+    /// every tracker written before this existed has — means every card is on,
+    /// so no migration is needed and no file has to be rewritten. It also means
+    /// a card added in a later version arrives visible instead of silently
+    /// absent from every tracker that predates it.
+    ///
+    /// Keys this build does not recognise are kept rather than dropped, so a
+    /// tracker opened by an older build and saved again comes back with the
+    /// newer cards still hidden.
+    /// </summary>
+    [JsonPropertyName("hiddenCards")] public List<string> HiddenCards { get; set; } = new();
 }
 
 /// <summary>

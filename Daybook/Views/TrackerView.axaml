@@ -155,8 +155,21 @@
             <Setter Property="HorizontalAlignment" Value="Center" />
         </Style>
 
+        <!-- Every stat card is exactly this size, and the size lives here
+             rather than on the panel's ItemWidth/ItemHeight. A WrapPanel with
+             uniform item sizing lays out a slot for a child whose IsVisible is
+             false as readily as for a visible one, so switching a card off left
+             a card-shaped hole in the middle of the panel. Sized here, a hidden
+             card measures to nothing and the rest close up over it. -->
         <Style Selector="Border.stat">
-            <Setter Property="MinWidth" Value="150" />
+            <!-- 104, not 94: the daily-goal card stacks a drop-down, a spinner
+                 and a caption, and at 94 the caption ended 6px past the bottom
+                 border. The card clips rather than growing, so the overflow was
+                 invisible except as a caption sitting on the edge. Every card
+                 takes this height — that uniformity is the point — so it has to
+                 fit the tallest. -->
+            <Setter Property="Width" Value="192" />
+            <Setter Property="Height" Value="104" />
             <Setter Property="Padding" Value="14,12" />
         </Style>
 
@@ -433,15 +446,43 @@
         <ScrollViewer Grid.Row="1" Name="ContentScroll">
             <StackPanel Spacing="16" Margin="32,0,32,24">
 
-                <!-- Stat cards -->
-                <!-- 104, not 94: the daily-goal card stacks a drop-down, a
-                     spinner and a caption, and at 94 the caption ended 6px past
-                     the bottom border. The panel clips rather than growing, so
-                     the overflow was invisible except as a caption sitting on
-                     the edge. Every card takes this height — that uniformity is
-                     the point of the panel — so it has to fit the tallest. -->
-                <WrapPanel ItemWidth="192" ItemHeight="104">
-                    <Border Classes="card stat">
+                <!-- Which of the cards below are drawn. The control sits with
+                     the cards rather than in the toolbar or behind Settings:
+                     it is a property of this panel, and the panel is the only
+                     thing it affects.
+
+                     A Flyout of tick boxes rather than a MenuFlyout of checkable
+                     items, because a menu closes on the first click and turning
+                     three cards off should not mean opening it three times. -->
+                <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,-4">
+                    <TextBlock Grid.Column="0" Classes="h2" Text="Stats"
+                               VerticalAlignment="Center" />
+                    <Button Grid.Column="1" Name="CardsButton" Classes="flat" Content="Cards ▾"
+                            ToolTip.Tip="Choose which stat cards are shown">
+                        <Button.Flyout>
+                            <Flyout Placement="BottomEdgeAlignedRight">
+                                <ItemsControl ItemsSource="{Binding Cards}" Margin="4">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <StackPanel Spacing="6" />
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:StatCardOption">
+                                            <CheckBox Content="{Binding Label}"
+                                                      IsChecked="{Binding IsShown, Mode=TwoWay}" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </Flyout>
+                        </Button.Flyout>
+                    </Button>
+                </Grid>
+
+                <!-- Stat cards. The cards size themselves — see Border.stat
+                     above for why that is not the panel's job. -->
+                <WrapPanel>
+                    <Border Classes="card stat" IsVisible="{Binding ShowTotalCard}">
                         <StackPanel Spacing="4">
                             <ComboBox ItemsSource="{Binding CountWindows}"
                                       SelectedItem="{Binding CountWindow, Mode=TwoWay}"
@@ -450,7 +491,7 @@
                         </StackPanel>
                     </Border>
 
-                    <Border Classes="card stat">
+                    <Border Classes="card stat" IsVisible="{Binding ShowWindowAverageCard}">
                         <StackPanel Spacing="4">
                             <ComboBox ItemsSource="{Binding AverageWindows}"
                                       SelectedItem="{Binding AverageWindow, Mode=TwoWay}"
@@ -459,21 +500,21 @@
                         </StackPanel>
                     </Border>
 
-                    <Border Classes="card stat">
+                    <Border Classes="card stat" IsVisible="{Binding ShowMonthAverageCard}">
                         <StackPanel Spacing="4">
                             <TextBlock Classes="statLabel" Text="30-day average" />
                             <TextBlock Classes="stat" Text="{Binding MonthAverageText}" />
                         </StackPanel>
                     </Border>
 
-                    <Border Classes="card stat">
+                    <Border Classes="card stat" IsVisible="{Binding ShowOverallAverageCard}">
                         <StackPanel Spacing="4">
                             <TextBlock Classes="statLabel" Text="All-time average" />
                             <TextBlock Classes="stat" Text="{Binding OverallAverageText}" />
                         </StackPanel>
                     </Border>
 
-                    <Border Classes="card stat">
+                    <Border Classes="card stat" IsVisible="{Binding ShowSinceLastCard}">
                         <StackPanel Spacing="4">
                             <TextBlock Classes="statLabel" Text="Time since last" />
                             <TextBlock Classes="stat" Text="{Binding SinceLastText}" />
@@ -482,7 +523,7 @@
 
                     <!-- The rings are siblings of the card rather than children,
                          so the halo can spread past the card's own edge. -->
-                    <Panel>
+                    <Panel IsVisible="{Binding ShowGoalCard}">
                         <Border Classes="card stat">
                             <!-- Right-click to stop the pulse for now. On the
                                  card itself, not on the rings: those are
@@ -518,7 +559,7 @@
                          item may have either, both or neither — and one shared
                          ring would light a card whose number had not been
                          reached, which reads worse than no ring at all. -->
-                    <Panel>
+                    <Panel IsVisible="{Binding ShowDailyGoalCard}">
                         <Border Classes="card stat">
                             <!-- One menu for both rings: the card can only ever
                                  show one of them, and "Acknowledge" means the
@@ -578,7 +619,7 @@
                          beside the goal, rather than behind a dialog: it is the
                          switch that turns amounts on, and a setting nobody can
                          find is a feature nobody uses. -->
-                    <Border Classes="card stat">
+                    <Border Classes="card stat" IsVisible="{Binding ShowUnitCard}">
                         <StackPanel Spacing="4">
                             <TextBlock Classes="statLabel" Text="Unit" />
                             <!-- Centred to match the eight cards around it,
@@ -598,7 +639,7 @@
                         </StackPanel>
                     </Border>
 
-                    <Border Classes="card stat">
+                    <Border Classes="card stat" IsVisible="{Binding ShowGoalIntervalCard}">
                         <StackPanel Spacing="4">
                             <TextBlock Classes="statLabel" Text="Goal interval" />
                             <!-- Three columns, each a box with its unit centred

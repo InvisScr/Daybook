@@ -20,6 +20,54 @@ public sealed record StatWindowOption(string Label, StatWindow Window)
     public override string ToString() => Label;
 }
 
+/// <summary>
+/// One stat card, as the card picker offers it.
+///
+/// Deliberately holds no copy of whether it is shown: it asks the tracker every
+/// time. A stored flag would be a second answer to a question the tracker file
+/// already answers, and the two would drift the moment anything else changed a
+/// card's visibility.
+/// </summary>
+public sealed class StatCardOption : ObservableObject
+{
+    private readonly TrackerViewModel _owner;
+
+    internal StatCardOption(TrackerViewModel owner, StatCardInfo card)
+    {
+        _owner = owner;
+        Key = card.Key;
+        Label = card.Label;
+    }
+
+    public string Key { get; }
+    public string Label { get; }
+
+    public bool IsShown
+    {
+        get => _owner.IsCardShown(Key);
+        set
+        {
+            if (value == IsShown) return;
+
+            _owner.SetCardShown(Key, value);
+            OnPropertyChanged();
+        }
+    }
+}
+
+/// <summary>
+/// One entry in the catalogue of stat cards.
+/// </summary>
+/// <param name="Key">What the tracker file stores when the card is hidden.</param>
+/// <param name="Label">How the card names itself in the picker.</param>
+/// <param name="Property">
+/// The view-model property the card's <c>IsVisible</c> is bound to. Named here
+/// rather than derived from the key by convention so that hiding a card raises
+/// exactly the one notification it needs, and so a test can check every name
+/// still resolves.
+/// </param>
+public sealed record StatCardInfo(string Key, string Label, string Property);
+
 /// <summary>One way of reading a daily goal, as the picker offers it.</summary>
 public sealed record DailyGoalKindOption(string Label, DailyGoalKind Kind)
 {
@@ -286,6 +334,65 @@ public partial class TrackerViewModel : ViewModelBase
         new StatWindowOption("21-day average", StatWindow.Rolling(21)),
     };
 
+    /// <summary>
+    /// Every stat card, in the order the panel lays them out.
+    ///
+    /// The keys are written into tracker files, so they are fixed strings and
+    /// must not be renamed — changing one would silently un-hide the card for
+    /// everyone who had hidden it. The labels are free to change.
+    /// </summary>
+    public static IReadOnlyList<StatCardInfo> CardCatalogue { get; } = new[]
+    {
+        new StatCardInfo("total", "Total", nameof(ShowTotalCard)),
+        new StatCardInfo("windowAverage", "Rolling average", nameof(ShowWindowAverageCard)),
+        new StatCardInfo("monthAverage", "30-day average", nameof(ShowMonthAverageCard)),
+        new StatCardInfo("overallAverage", "All-time average", nameof(ShowOverallAverageCard)),
+        new StatCardInfo("sinceLast", "Time since last", nameof(ShowSinceLastCard)),
+        new StatCardInfo("goal", "Goal remaining", nameof(ShowGoalCard)),
+        new StatCardInfo("dailyGoal", "Daily goal", nameof(ShowDailyGoalCard)),
+        new StatCardInfo("unit", "Unit", nameof(ShowUnitCard)),
+        new StatCardInfo("goalInterval", "Goal interval", nameof(ShowGoalIntervalCard)),
+    };
+
+    /// <summary>The cards as the picker lists them, one tick box each.</summary>
+    public IReadOnlyList<StatCardOption> Cards { get; }
+
+    public bool ShowTotalCard => IsCardShown("total");
+    public bool ShowWindowAverageCard => IsCardShown("windowAverage");
+    public bool ShowMonthAverageCard => IsCardShown("monthAverage");
+    public bool ShowOverallAverageCard => IsCardShown("overallAverage");
+    public bool ShowSinceLastCard => IsCardShown("sinceLast");
+    public bool ShowGoalCard => IsCardShown("goal");
+    public bool ShowDailyGoalCard => IsCardShown("dailyGoal");
+    public bool ShowUnitCard => IsCardShown("unit");
+    public bool ShowGoalIntervalCard => IsCardShown("goalInterval");
+
+    /// <summary>
+    /// Whether a card is on. Unknown keys read as shown, which is what makes an
+    /// absent entry mean "visible" rather than needing every card written out.
+    /// </summary>
+    internal bool IsCardShown(string key) => !_data.Ui.HiddenCards.Contains(key);
+
+    /// <summary>
+    /// Switches a card on or off and writes it through, so the choice is still
+    /// there the next time the tracker is opened.
+    /// </summary>
+    internal void SetCardShown(string key, bool shown)
+    {
+        var hidden = _data.Ui.HiddenCards;
+        if (shown == !hidden.Contains(key)) return;
+
+        if (shown) hidden.RemoveAll(k => k == key);
+        else hidden.Add(key);
+
+        Save();
+
+        // Only the one card's binding is touched. The picker's own tick box
+        // already knows — it is what asked for the change.
+        var card = CardCatalogue.FirstOrDefault(c => c.Key == key);
+        if (card is not null) OnPropertyChanged(card.Property);
+    }
+
     private TrackerViewModel(TrackerStore store, IDialogHost host, string path,
         VaultFile file, TrackerData data, SecretKey? key, Func<DateTimeOffset>? clock)
     {
@@ -322,6 +429,7 @@ public partial class TrackerViewModel : ViewModelBase
 
         _isDistributionCollapsed = data.Ui.DistributionCollapsed;
         _isHistoricalCollapsed = data.Ui.HistoricalCollapsed;
+        Cards = CardCatalogue.Select(c => new StatCardOption(this, c)).ToList();
         _shownMonth = DateOnly.FromDateTime(Now.Date);
 
         LoadGoalFrom(_activeItem);

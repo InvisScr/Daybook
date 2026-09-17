@@ -4681,6 +4681,92 @@ if (entry is not null)
     Check("and the collapse state reached disk",
         uiSaved.Ui.DistributionCollapsed == tracker.IsDistributionCollapsed);
 
+    // ---- Choosing which stat cards are shown ----
+    {
+        // Every card names a real property, or the picker would silently fail
+        // to redraw the card it just switched off — a binding to a missing
+        // name is not an error, it is just nothing happening.
+        var vmType = typeof(TrackerViewModel);
+        Check("every card names a distinct key",
+            TrackerViewModel.CardCatalogue.Select(c => c.Key).Distinct().Count()
+                == TrackerViewModel.CardCatalogue.Count);
+        Check("every card's visibility property exists",
+            TrackerViewModel.CardCatalogue.All(c => vmType.GetProperty(c.Property) is not null),
+            string.Join(", ", TrackerViewModel.CardCatalogue
+                .Where(c => vmType.GetProperty(c.Property) is null).Select(c => c.Property)));
+
+        Check("every card starts shown", tracker.Cards.All(c => c.IsShown));
+
+        // The picker itself, not just the properties behind it. A flyout's
+        // contents only get a data context — and so only resolve their
+        // bindings — once it is shown, which is exactly where a mistyped path
+        // would otherwise go unnoticed.
+        var cardsButton = trackerWindow.GetVisualDescendants().OfType<Button>()
+            .FirstOrDefault(b => b.Name == "CardsButton");
+        var cardsFlyout = cardsButton?.Flyout as Flyout;
+        Check("the card picker is on the page", cardsFlyout is not null);
+
+        if (cardsButton is not null && cardsFlyout is not null)
+        {
+            cardsFlyout.ShowAt(cardsButton);
+            Pump();
+
+            var boxes = (cardsFlyout.Content as Control)?.GetVisualDescendants()
+                .OfType<CheckBox>().ToList() ?? new List<CheckBox>();
+            Check("it offers one tick box per card",
+                boxes.Count == TrackerViewModel.CardCatalogue.Count, $"{boxes.Count}");
+            Check("each named after its card",
+                boxes.Select(b => b.Content as string)
+                    .SequenceEqual(TrackerViewModel.CardCatalogue.Select(c => c.Label)),
+                string.Join(", ", boxes.Select(b => b.Content)));
+            Check("all ticked to start with", boxes.All(b => b.IsChecked == true));
+
+            // Unticking the box is the actual gesture, and it has to reach the
+            // tracker rather than only the box.
+            var sinceLastBox = boxes.FirstOrDefault(b => b.Content as string == "Time since last");
+            sinceLastBox!.IsChecked = false;
+            Pump();
+            Check("unticking one hides that card", !tracker.ShowSinceLastCard);
+
+            sinceLastBox.IsChecked = true;
+            Pump();
+            Check("and ticking it brings it back", tracker.ShowSinceLastCard);
+
+            cardsFlyout.Hide();
+            Pump();
+        }
+
+        var sinceLast = tracker.Cards.First(c => c.Key == "sinceLast");
+        sinceLast.IsShown = false;
+        Pump();
+
+        Check("hiding a card hides it", !tracker.ShowSinceLastCard);
+        Check("and leaves the others alone",
+            tracker.ShowTotalCard && tracker.ShowGoalCard && tracker.ShowUnitCard);
+
+        var cardsSaved = reloadStore.OpenUnprotected(reloadStore.ReadFile(tracker.FilePath));
+        Check("and the choice reached disk",
+            cardsSaved.Ui.HiddenCards.SequenceEqual(new[] { "sinceLast" }),
+            string.Join(", ", cardsSaved.Ui.HiddenCards));
+
+        Capture(trackerWindow, "tracker-cards-hidden");
+
+        // Hiding the same card twice must not stack up entries, or the file
+        // would grow a duplicate on every repaint that re-set the tick box.
+        sinceLast.IsShown = false;
+        Pump();
+        Check("hiding twice is not two entries",
+            reloadStore.OpenUnprotected(reloadStore.ReadFile(tracker.FilePath))
+                .Ui.HiddenCards.Count == 1);
+
+        sinceLast.IsShown = true;
+        Pump();
+        Check("showing it again brings it back", tracker.ShowSinceLastCard);
+        Check("and clears it from the file",
+            reloadStore.OpenUnprotected(reloadStore.ReadFile(tracker.FilePath))
+                .Ui.HiddenCards.Count == 0);
+    }
+
     Capture(trackerWindow, "tracker-graphs");
 
     // ---- The day-detail dialog ----
