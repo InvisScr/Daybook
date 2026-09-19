@@ -160,24 +160,29 @@
 
                 <!-- The rule that decides whether a late alarm still makes a
                      noise. Here rather than in the settings dialog because it
-                     is a rule about alarms and belongs beside them. -->
+                     is a rule about alarms and belongs beside them.
+
+                     Worded as how late, not as "minutes of waking": that read
+                     as the user waking up in the morning, when it means the
+                     computer waking — or Daybook being opened again, which the
+                     old wording did not cover at all. -->
                 <Border Classes="card" Padding="20" Margin="0,10,0,0">
                     <StackPanel Spacing="8">
                         <StackPanel Orientation="Horizontal" Spacing="10">
-                            <TextBlock Text="Ring late alarms within" VerticalAlignment="Center" />
+                            <TextBlock Text="Ring late alarms up to" VerticalAlignment="Center" />
                             <NumericUpDown Value="{Binding WakeGraceMinutes, Mode=TwoWay}"
                                            Name="WakeGrace"
                                            Minimum="0" Maximum="1440" Increment="5"
                                            FormatString="0" Width="120"
                                            LostFocus="OnWakeGraceLostFocus" />
-                            <TextBlock Text="minutes of waking" VerticalAlignment="Center" />
+                            <TextBlock Text="minutes overdue" VerticalAlignment="Center" />
                         </StackPanel>
                         <!-- Capped rather than left to fill the window: this is
                              a paragraph, and a line that runs the width of a
                              maximised window is hard to read back to. -->
                         <TextBlock Classes="muted" TextWrapping="Wrap" Name="WakeGraceHelp"
                                    MaxWidth="720" HorizontalAlignment="Left"
-                                   Text="If Daybook was closed or the machine was asleep when an alarm was due, it still goes off when you come back — as long as it is no more overdue than this. Anything older is listed here in silence instead. Set this to 0 to never ring a late alarm." />
+                                   Text="If Daybook was closed or the machine was asleep when an alarm was due, it still goes off when the computer wakes or Daybook is opened again — as long as it is no more overdue than this. Anything older is listed here in silence instead. Set this to 0 to never ring a late alarm." />
                     </StackPanel>
                 </Border>
 
