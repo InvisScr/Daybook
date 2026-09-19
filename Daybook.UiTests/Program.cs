@@ -5147,6 +5147,9 @@ if (entry is not null)
         Check("a goal still running is not marked reached", !tracker.IsGoalReached);
         Check("and neither ring is shown",
             Ring("GoalPulse")?.IsVisible == false && Ring("GoalHalo")?.IsVisible == false);
+        Check("the goal-met card says not yet", tracker.GoalMetText == "Not yet", tracker.GoalMetText);
+        Check("and is not ringing either",
+            Ring("GoalMetPulse")?.IsVisible == false && Ring("GoalMetHalo")?.IsVisible == false);
 
         // Undoing that entry leaves the imported one from last December as the
         // most recent, so the two-hour goal is long past. Reached by moving the
@@ -5162,7 +5165,92 @@ if (entry is not null)
             Ring("GoalPulse")?.IsHitTestVisible == false
             && Ring("GoalHalo")?.IsHitTestVisible == false);
 
+        Check("the goal-met card says yes", tracker.GoalMetText == "Yes", tracker.GoalMetText);
+        Check("and rings with the countdown card",
+            Ring("GoalMetPulse")?.IsVisible == true && Ring("GoalMetHalo")?.IsVisible == true);
+        Check("its rings do not intercept clicks either",
+            Ring("GoalMetPulse")?.IsHitTestVisible == false
+            && Ring("GoalMetHalo")?.IsHitTestVisible == false);
+
+        // In the theme's good colour, not the accent. Compared against the live
+        // resource rather than a hex literal, so a theme change cannot make
+        // this pass or fail by coincidence — and against the accent too, since
+        // on a theme where the two matched the first check would prove nothing.
+        {
+            var good = trackerWindow.TryFindResource("AppGood", out var g) ? (g as ISolidColorBrush)?.Color : null;
+            var accent = trackerWindow.TryFindResource("AppAccent", out var a) ? (a as ISolidColorBrush)?.Color : null;
+            Color? Brush(string name) => (Ring(name)?.BorderBrush as ISolidColorBrush)?.Color;
+
+            Check("the goal-met rings are drawn in the good colour",
+                good is not null && Brush("GoalMetPulse") == good && Brush("GoalMetHalo") == good,
+                $"{Brush("GoalMetPulse")} / {Brush("GoalMetHalo")} vs {good}");
+            Check("which is not the accent the countdown rings use",
+                good != accent && Brush("GoalPulse") == accent, $"{good} vs {accent}");
+
+            var answer = trackerWindow.GetVisualDescendants().OfType<TextBlock>()
+                .FirstOrDefault(t => t.Classes.Contains("met"));
+            Check("and the yes is in it too",
+                (answer?.Foreground as ISolidColorBrush)?.Color == good,
+                $"{(answer?.Foreground as ISolidColorBrush)?.Color}");
+        }
+
+        // Animating rather than merely styled, sampled over a whole cycle the
+        // same way the countdown ring is below. Green, since that is the
+        // channel the good colour moves.
+        {
+            var metPulse = Ring("GoalMetPulse");
+            metPulse?.BringIntoView();
+            Pump();
+
+            if (metPulse?.TranslatePoint(new Point(1, metPulse.Bounds.Height / 2), trackerWindow) is { } metProbe)
+            {
+                var readings = new List<Color>();
+                var until = Environment.TickCount64 + 1600;
+                while (Environment.TickCount64 < until)
+                {
+                    if (Sample(trackerWindow, (int)metProbe.X, (int)metProbe.Y) is { } c) readings.Add(c);
+                    Dispatcher.UIThread.RunJobs();
+                    Thread.Sleep(60);
+                }
+
+                var spread = readings.Count == 0
+                    ? 0
+                    : readings.Max(c => (int)c.G) - readings.Min(c => (int)c.G);
+                Check("the goal-met ring is actually animating",
+                    spread > 20, $"{readings.Count} readings, green spread {spread}");
+            }
+            else
+            {
+                Check("the goal-met ring has a position to sample", false);
+            }
+        }
+
         Capture(trackerWindow, "tracker-goal-reached");
+
+        // The goal-met card's own Acknowledge. Opened, because a flyout's items
+        // only resolve their bindings once shown, and a mistyped command path
+        // would otherwise leave a menu item that silently does nothing.
+        {
+            var metCard = trackerWindow.GetVisualDescendants().OfType<TextBlock>()
+                .FirstOrDefault(t => t.Text == "Goal met")
+                ?.GetVisualAncestors().OfType<Border>()
+                .FirstOrDefault(b => b.ContextFlyout is not null);
+            var metFlyout = metCard?.ContextFlyout as MenuFlyout;
+            var metMenu = metFlyout?.Items.OfType<MenuItem>().FirstOrDefault();
+            Check("the goal-met card carries an Acknowledge menu",
+                metMenu?.Header as string == "Acknowledge");
+
+            if (metFlyout is not null && metCard is not null)
+            {
+                metFlyout.ShowAt(metCard);
+                Pump();
+                Check("wired to the same acknowledgement as the countdown",
+                    ReferenceEquals(metMenu?.Command, tracker.AcknowledgeGoalCommand));
+                Check("and live while the ring is up", metMenu?.IsEnabled == true);
+                metFlyout.Hide();
+                Pump();
+            }
+        }
 
         // A still frame cannot tell a running animation from a declared one, so
         // the ring is sampled twice a little apart. If the pulse were not
@@ -5217,6 +5305,9 @@ if (entry is not null)
             Check("acknowledging stops the pulse",
                 Ring("GoalPulse")?.IsVisible == false && Ring("GoalHalo")?.IsVisible == false);
             Check("without pretending the goal is not due", tracker.IsGoalReached);
+            Check("and the goal-met card is silenced with it",
+                Ring("GoalMetPulse")?.IsVisible == false && Ring("GoalMetHalo")?.IsVisible == false);
+            Check("while still saying yes", tracker.GoalMetText == "Yes", tracker.GoalMetText);
             Capture(trackerWindow, "tracker-goal-acknowledged");
             Check("and the countdown still reads as reached",
                 tracker.GoalRemainingText == "0s", tracker.GoalRemainingText);
@@ -5273,6 +5364,9 @@ if (entry is not null)
         Pump();
         Check("logging clears the reached state", !tracker.IsGoalReached);
         Check("and the rings go away", Ring("GoalPulse")?.IsVisible == false);
+        Check("the goal-met card goes back to not yet",
+            tracker.GoalMetText == "Not yet" && Ring("GoalMetPulse")?.IsVisible == false,
+            tracker.GoalMetText);
 
         // A dismissal does not outlive the thing it dismissed: the goal comes
         // due again, and the ring has to come back on its own.

@@ -242,6 +242,23 @@
             <Setter Property="BorderBrush" Value="{DynamicResource AppDanger}" />
         </Style>
 
+        <!-- And in the theme's "good" colour, for the goal-met card. Same
+             rings, same timing, so it reads as the same event as the countdown
+             reaching zero; only the brush says it is the good kind. After the
+             base styles for the same reason as the danger pair. -->
+        <Style Selector="Border.goalPulse.good">
+            <Setter Property="BorderBrush" Value="{DynamicResource AppGood}" />
+        </Style>
+
+        <Style Selector="Border.goalHalo.good">
+            <Setter Property="BorderBrush" Value="{DynamicResource AppGood}" />
+        </Style>
+
+        <!-- The goal-met card's answer takes the same colour once it is yes. -->
+        <Style Selector="TextBlock.stat.met">
+            <Setter Property="Foreground" Value="{DynamicResource AppGood}" />
+        </Style>
+
         <!-- A day in the month grid. -->
         <Style Selector="Button.day /template/ ContentPresenter">
             <Setter Property="Background" Value="{DynamicResource AppSurfaceRaised}" />
@@ -551,6 +568,38 @@
                         <Border Name="GoalHalo" Classes="goalHalo"
                                 IsVisible="{Binding ShowGoalRing}" />
                         <Border Name="GoalPulse" Classes="goalPulse"
+                                IsVisible="{Binding ShowGoalRing}" />
+                    </Panel>
+
+                    <!-- The interval goal as an outcome only: met or not, with
+                         no countdown. It rings on exactly the same flag as the
+                         card above and shares its acknowledgement — they are
+                         two views of one event, and silencing one while the
+                         other carried on pulsing would read as a fault. It has
+                         its own Acknowledge as well, because the likeliest
+                         reason to use this card is having hidden that one. -->
+                    <Panel IsVisible="{Binding ShowGoalMetCard}">
+                        <Border Classes="card stat">
+                            <Border.ContextFlyout>
+                                <MenuFlyout>
+                                    <MenuItem Name="AcknowledgeGoalMetItem"
+                                              Header="Acknowledge"
+                                              Command="{Binding AcknowledgeGoalCommand}"
+                                              IsEnabled="{Binding ShowGoalRing}"
+                                              ToolTip.Tip="Stop this card pulsing until the goal next comes due" />
+                                </MenuFlyout>
+                            </Border.ContextFlyout>
+                            <StackPanel Spacing="4">
+                                <TextBlock Classes="statLabel" Text="Goal met" />
+                                <TextBlock Classes="stat"
+                                           Classes.met="{Binding IsGoalReached}"
+                                           Text="{Binding GoalMetText}" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border Name="GoalMetHalo" Classes="goalHalo good"
+                                IsVisible="{Binding ShowGoalRing}" />
+                        <Border Name="GoalMetPulse" Classes="goalPulse good"
                                 IsVisible="{Binding ShowGoalRing}" />
                     </Panel>
 

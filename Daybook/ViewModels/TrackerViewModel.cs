@@ -349,6 +349,7 @@ public partial class TrackerViewModel : ViewModelBase
         new StatCardInfo("overallAverage", "All-time average", nameof(ShowOverallAverageCard)),
         new StatCardInfo("sinceLast", "Time since last", nameof(ShowSinceLastCard)),
         new StatCardInfo("goal", "Goal remaining", nameof(ShowGoalCard)),
+        new StatCardInfo("goalMet", "Goal met", nameof(ShowGoalMetCard)),
         new StatCardInfo("dailyGoal", "Daily goal", nameof(ShowDailyGoalCard)),
         new StatCardInfo("unit", "Unit", nameof(ShowUnitCard)),
         new StatCardInfo("goalInterval", "Goal interval", nameof(ShowGoalIntervalCard)),
@@ -363,6 +364,7 @@ public partial class TrackerViewModel : ViewModelBase
     public bool ShowOverallAverageCard => IsCardShown("overallAverage");
     public bool ShowSinceLastCard => IsCardShown("sinceLast");
     public bool ShowGoalCard => IsCardShown("goal");
+    public bool ShowGoalMetCard => IsCardShown("goalMet");
     public bool ShowDailyGoalCard => IsCardShown("dailyGoal");
     public bool ShowUnitCard => IsCardShown("unit");
     public bool ShowGoalIntervalCard => IsCardShown("goalInterval");
@@ -1315,6 +1317,14 @@ public partial class TrackerViewModel : ViewModelBase
     [ObservableProperty] private string _goalRemainingText = "0s";
 
     /// <summary>
+    /// The interval goal as a plain yes or no, for the card that shows the
+    /// outcome without the countdown. Read off <see cref="IsGoalReached"/>
+    /// rather than worked out separately, so it can never say "Yes" beside a
+    /// countdown that has not reached zero.
+    /// </summary>
+    [ObservableProperty] private string _goalMetText = "No goal";
+
+    /// <summary>
     /// Whether the *interval* goal has elapsed. Kept distinct from
     /// <see cref="IsDailyGoalReached"/> rather than merged into one flag: the
     /// two goals are independent, and a single flag would put a ring around a
@@ -1703,6 +1713,7 @@ public partial class TrackerViewModel : ViewModelBase
         var remaining = TrackerStats.GoalRemaining(logs, goal, now);
         GoalRemainingText = remaining is { } left ? Describe(left) : "No goal";
         IsGoalReached = goal > 0 && remaining == TimeSpan.Zero;
+        GoalMetText = goal <= 0 ? "No goal" : IsGoalReached ? "Yes" : "Not yet";
     }
 
     private string Format(double? average) =>
