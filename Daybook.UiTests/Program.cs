@@ -4825,6 +4825,43 @@ if (entry is not null)
 
         Check("every card starts shown", tracker.Cards.All(c => c.IsShown));
 
+        // The Stats heading sits flush on the first card, its bottom edge on the
+        // card's top edge. Measured rather than trusted to the margins: the
+        // row's height comes from the Cards button beside it, so a heading
+        // centred in that row floats a few pixels clear whatever the spacing.
+        {
+            var heading = trackerWindow.GetVisualDescendants().OfType<Border>()
+                .FirstOrDefault(b => b.Name == "StatsHeading");
+            var firstCard = trackerWindow.GetVisualDescendants().OfType<Border>()
+                .Where(b => b.Classes.Contains("stat") && b.IsEffectivelyVisible)
+                .Select(b => (Card: b, At: b.TranslatePoint(default, trackerWindow)))
+                .Where(c => c.At is not null)
+                .OrderBy(c => c.At!.Value.Y).ThenBy(c => c.At!.Value.X)
+                .FirstOrDefault();
+
+            var headingBottom = heading?.TranslatePoint(new Point(0, heading.Bounds.Height), trackerWindow)?.Y;
+            var headingLeft = heading?.TranslatePoint(default, trackerWindow)?.X;
+            var cardTop = firstCard.At?.Y;
+            var cardLeft = firstCard.At?.X;
+
+            Check("the Stats heading sits flush on the first card",
+                headingBottom is { } hb && cardTop is { } ct && Math.Abs(hb - ct) < 0.5,
+                $"heading bottom {headingBottom:F1}, card top {cardTop:F1}");
+            Check("and starts at the card's left edge",
+                headingLeft is { } hl && cardLeft is { } cl && Math.Abs(hl - cl) < 0.5,
+                $"heading left {headingLeft:F1}, card left {cardLeft:F1}");
+
+            // Only the heading sits on the cards. The Cards button keeps its
+            // own 12px of clearance above them — moving the row to seat the
+            // heading must not drag the button down with it.
+            var cardsPanel = trackerWindow.GetVisualDescendants().OfType<Border>()
+                .FirstOrDefault(b => b.Name == "CardsButtonPanel");
+            var panelBottom = cardsPanel?.TranslatePoint(new Point(0, cardsPanel.Bounds.Height), trackerWindow)?.Y;
+            Check("while the Cards button stays 12px clear of the cards",
+                panelBottom is { } pb && cardTop is { } ct2 && Math.Abs(ct2 - pb - 12) < 0.5,
+                $"button bottom {panelBottom:F1}, card top {cardTop:F1}");
+        }
+
         // The picker itself, not just the properties behind it. A flyout's
         // contents only get a data context — and so only resolve their
         // bindings — once it is shown, which is exactly where a mistyped path

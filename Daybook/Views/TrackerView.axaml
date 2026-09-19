@@ -485,10 +485,31 @@
                      A Flyout of tick boxes rather than a MenuFlyout of checkable
                      items, because a menu closes on the first click and turning
                      three cards off should not mean opening it three times. -->
-                <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,-4">
-                    <TextBlock Grid.Column="0" Classes="h2" Text="Stats"
-                               VerticalAlignment="Center" />
-                    <Button Grid.Column="1" Name="CardsButton" Classes="flat" Content="Cards ▾"
+                <!-- Each on a small panel of the card surface. The page behind
+                     can carry an image, and a heading or a flat button drawn
+                     straight on it disappears over anything bright or close to
+                     the text colour. Two pills rather than one bar, so the
+                     image still shows between them.
+
+                     The heading sits flush on the first card, like a tab on
+                     it: pinned to the bottom of the row, and the row pulled
+                     down by the whole of the page's 16px spacing. Centred, it
+                     floated a few pixels higher than that, because the row is
+                     as tall as the Cards button rather than as the heading.
+
+                     The Cards button stays where it was, 12px clear of the
+                     cards: its bottom margin gives back exactly what the row
+                     was pulled down by, so only the heading moves. -->
+                <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,-16">
+                    <Border Grid.Column="0" Classes="card" Name="StatsHeading"
+                            Padding="12,5" CornerRadius="8"
+                            HorizontalAlignment="Left" VerticalAlignment="Bottom">
+                        <TextBlock Classes="h2" Text="Stats" />
+                    </Border>
+                    <Border Grid.Column="1" Classes="card" Name="CardsButtonPanel"
+                            Padding="2" CornerRadius="8" Margin="0,0,0,12"
+                            VerticalAlignment="Center">
+                    <Button Name="CardsButton" Classes="flat" Content="Cards ▾"
                             ToolTip.Tip="Choose which stat cards are shown">
                         <Button.Flyout>
                             <Flyout Placement="BottomEdgeAlignedRight">
@@ -508,6 +529,7 @@
                             </Flyout>
                         </Button.Flyout>
                     </Button>
+                    </Border>
                 </Grid>
 
                 <!-- Stat cards. The cards size themselves — see Border.stat
