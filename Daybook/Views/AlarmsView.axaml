@@ -27,7 +27,12 @@
         </Style>
     </UserControl.Styles>
 
-    <Grid RowDefinitions="Auto,*,Auto" Background="{DynamicResource AppBackground}">
+    <!-- The home-screen background, with the alarm list's own image — see the
+         note in TrackerListView. Everything here that is read sits on a card,
+         so only the heading and the buttons are drawn directly on it, the same
+         as on the other two. An open alarm takes the same image. -->
+    <Grid RowDefinitions="Auto,*,Auto" Background="{DynamicResource AppAlarmBackground}"
+          RenderOptions.BitmapInterpolationMode="HighQuality">
 
         <StackPanel Grid.Row="0" Margin="40,36,40,20" Spacing="18">
             <TextBlock Text="Alarms" Classes="h1" VerticalAlignment="Center" />

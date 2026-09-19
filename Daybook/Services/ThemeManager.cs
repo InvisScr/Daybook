@@ -44,7 +44,7 @@ public sealed record ThemePalette(
     // the built-in palettes below stay exactly as they were: every one of them
     // is Solid, and none of them should have to say so.
 
-    /// <summary>How the startup screen — and only the startup screen — is painted.</summary>
+    /// <summary>How the three home screens are painted. Shared: each has its own image, not its own mode.</summary>
     public StartupBackgroundMode BackgroundMode { get; init; } = StartupBackgroundMode.Solid;
 
     /// <summary>
@@ -55,8 +55,22 @@ public sealed record ThemePalette(
 
     public GradientDirection GradientDirection { get; init; } = GradientDirection.Vertical;
 
-    /// <summary>Absolute path to a background image, referenced where it lies.</summary>
+    /// <summary>Absolute path to the folder list's image, referenced where it lies.</summary>
     public string BackgroundImage { get; init; } = "";
+
+    /// <summary>The tracker list's image. Empty is the flat colour, not the folder list's image.</summary>
+    public string TrackerBackgroundImage { get; init; } = "";
+
+    /// <summary>The alarm list's image, likewise.</summary>
+    public string AlarmBackgroundImage { get; init; } = "";
+
+    /// <summary>The image for one home screen.</summary>
+    public string ImageFor(HomeScreen screen) => screen switch
+    {
+        HomeScreen.Trackers => TrackerBackgroundImage,
+        HomeScreen.Alarms => AlarmBackgroundImage,
+        _ => BackgroundImage,
+    };
 
     public BackgroundImageFit BackgroundImageFit { get; init; } = BackgroundImageFit.Stretch;
 
@@ -94,6 +108,8 @@ public sealed record ThemePalette(
         && BackgroundMode == other.BackgroundMode
         && GradientTo == other.GradientTo && GradientDirection == other.GradientDirection
         && BackgroundImage == other.BackgroundImage
+        && TrackerBackgroundImage == other.TrackerBackgroundImage
+        && AlarmBackgroundImage == other.AlarmBackgroundImage
         && BackgroundImageFit == other.BackgroundImageFit;
 
     public override int GetHashCode()
@@ -128,6 +144,8 @@ public sealed record ThemePalette(
             GradientTo = t.GradientTo ?? "",
             GradientDirection = BackgroundStyle.ParseDirection(t.GradientDirection),
             BackgroundImage = t.BackgroundImage ?? "",
+            TrackerBackgroundImage = t.TrackerBackgroundImage ?? "",
+            AlarmBackgroundImage = t.AlarmBackgroundImage ?? "",
             BackgroundImageFit = BackgroundStyle.ParseFit(t.BackgroundImageFit),
         };
 
@@ -154,6 +172,8 @@ public sealed record ThemePalette(
         GradientTo = GradientTo,
         GradientDirection = BackgroundStyle.Format(GradientDirection),
         BackgroundImage = BackgroundImage,
+        TrackerBackgroundImage = TrackerBackgroundImage,
+        AlarmBackgroundImage = AlarmBackgroundImage,
         BackgroundImageFit = BackgroundStyle.Format(BackgroundImageFit),
     };
 }
@@ -301,11 +321,18 @@ public static class ThemeManager
         Set("AppWarn", palette.Warn);
         Set("AppGood", palette.Good);
 
-        // The startup screen's own background, which unlike everything above is
-        // not necessarily a solid colour. Built separately because a gradient or
+        // The home screens' own backgrounds, which unlike everything above are
+        // not necessarily solid colours. Built separately because a gradient or
         // an image has to be rebuilt whenever the palette changes, and because
         // an unusable image must fall back rather than stop the theme applying.
-        app.Resources["AppStartupBackground"] = StartupBackground.Build(palette);
+        //
+        // One brush per screen, since each can have its own image. The folder
+        // list's keeps the startup name it had when it was the only one — the
+        // storage-unavailable screen shares it, as the other thing shown before
+        // any mode has been chosen.
+        app.Resources["AppStartupBackground"] = StartupBackground.Build(palette, HomeScreen.Notes);
+        app.Resources["AppTrackerBackground"] = StartupBackground.Build(palette, HomeScreen.Trackers);
+        app.Resources["AppAlarmBackground"] = StartupBackground.Build(palette, HomeScreen.Alarms);
 
         // FluentTheme still draws scrollbars, checkboxes and the like, so it has
         // to agree with the palette about whether this is a light or dark theme.

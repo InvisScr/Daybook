@@ -325,9 +325,17 @@
 
     <!-- Focusable so a click on the page itself can take focus off an in-place
          field. Without somewhere for focus to go, clicking away from a remark
-         left it looking like it was still being edited. -->
+         left it looking like it was still being edited.
+
+         Painted with the Trackers image, the same as the tracker list. An open
+         tracker is where Tracker mode usually is — the app reopens the last
+         one — so keeping the image to the list meant it was hardly ever seen.
+         Everything read here sits on a card: the stats, the graphs, the month
+         and the day's log. Only the item row, its buttons and the Stats
+         heading are drawn straight on the image, as on the list screens. -->
     <Grid Name="Surface" Focusable="True"
-          RowDefinitions="Auto,*,Auto" Background="{DynamicResource AppBackground}">
+          RowDefinitions="Auto,*,Auto" Background="{DynamicResource AppTrackerBackground}"
+          RenderOptions.BitmapInterpolationMode="HighQuality">
 
         <StackPanel Grid.Row="0">
 
@@ -387,7 +395,12 @@
                 </Grid>
             </Border>
 
-        <StackPanel Margin="32,20,32,16" Spacing="14">
+        <!-- On a card, because the page behind carries the Trackers image and
+             the item buttons are flat text: over a bright picture "Delete item"
+             and "Import" washed out to nothing. The card is the same surface
+             the stat cards below sit on. -->
+        <Border Classes="card" Margin="32,20,32,16" Padding="16,14" Name="ItemBar">
+        <StackPanel Spacing="14">
             <!-- What you came here to do. -->
             <StackPanel Orientation="Horizontal" Spacing="10">
                 <ComboBox ItemsSource="{Binding Items}"
@@ -454,6 +467,7 @@
                         ToolTip.Tip="Replace this tracker with a Tracker Bro export" />
             </WrapPanel>
         </StackPanel>
+        </Border>
         </StackPanel>
 
         <!-- The bottom inset is a margin on the content, not padding on the

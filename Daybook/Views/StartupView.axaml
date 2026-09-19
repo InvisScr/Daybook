@@ -7,7 +7,8 @@
              x:Class="Daybook.Views.StartupView"
              x:DataType="vm:StartupViewModel">
 
-    <!-- The one screen that takes a gradient or an image behind it. The folder
+    <!-- One of the three screens that take a gradient or an image behind them —
+         each mode's home screen does, and each has its own image. The folder
          cards below keep their solid AppSurface fill, so a folder title stays
          legible whatever this is set to; the wordmark and the empty-state text
          are the only things that sit directly on it. -->

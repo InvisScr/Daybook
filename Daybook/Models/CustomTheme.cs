@@ -40,12 +40,12 @@ public sealed class CustomTheme
     [JsonPropertyName("warn")] public string Warn { get; set; } = "#E8B44A";
     [JsonPropertyName("good")] public string Good { get; set; } = "#5FCB8A";
 
-    // ---- Startup screen background -----------------------------------------
+    // ---- Home screen background --------------------------------------------
     //
-    // Only the startup screen — the folder list — takes a gradient or an image.
-    // Everywhere else keeps the flat Background colour above, because the
-    // editor and the document lists are things you read, and neither survives
-    // being painted over a photograph.
+    // The list each mode opens on — folders, trackers, alarms — takes a
+    // gradient or an image. Everywhere else keeps the flat Background colour
+    // above, because the editor, a tracker's figures and an alarm's form are
+    // things you read, and none survives being painted over a photograph.
     //
     // Stored as words rather than numbers so the file stays hand-editable, and
     // parsed forgivingly: an unrecognised value falls back to the default, the
@@ -66,11 +66,26 @@ public sealed class CustomTheme
     [JsonPropertyName("gradientDirection")] public string GradientDirection { get; set; } = "vertical";
 
     /// <summary>
-    /// Absolute path to an image file. The file is referenced where it lies
-    /// rather than copied into the vault, so nothing large is duplicated — and
-    /// so a path that stops resolving simply falls back to the flat colour.
+    /// Absolute path to the folder list's image. The file is referenced where
+    /// it lies rather than copied into the vault, so nothing large is
+    /// duplicated — and so a path that stops resolving simply falls back to the
+    /// flat colour.
+    ///
+    /// Keeps its original key, from when the folder list was the only screen
+    /// with a background: every theme saved before the other two existed
+    /// already means exactly this by it, so none needs migrating.
     /// </summary>
     [JsonPropertyName("backgroundImage")] public string BackgroundImage { get; set; } = "";
+
+    /// <summary>
+    /// The tracker list's image, on the same terms. Empty leaves that screen on
+    /// the flat colour rather than borrowing the folder list's — each list has
+    /// its own image or none.
+    /// </summary>
+    [JsonPropertyName("trackerBackgroundImage")] public string TrackerBackgroundImage { get; set; } = "";
+
+    /// <summary>The alarm list's image, on the same terms.</summary>
+    [JsonPropertyName("alarmBackgroundImage")] public string AlarmBackgroundImage { get; set; } = "";
 
     /// <summary>"stretch", "center" or "tile".</summary>
     [JsonPropertyName("backgroundImageFit")] public string BackgroundImageFit { get; set; } = "stretch";

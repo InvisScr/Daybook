@@ -82,14 +82,14 @@
 
             <!-- Startup background.
                  Last, because it is the one section that is not a colour, and
-                 because it applies to a single screen rather than the whole
-                 app. The gradient and image rows appear only in their own mode:
+                 because it applies to the three home screens rather than the
+                 whole app. The gradient and image rows appear only in their own mode:
                  an image path box sitting greyed out under a solid background
                  is three controls asking to be ignored. -->
             <StackPanel Spacing="8">
-                <TextBlock Text="Startup background" Classes="muted" />
+                <TextBlock Text="Home screen background" Classes="muted" />
                 <TextBlock Classes="faint" TextWrapping="Wrap"
-                           Text="Behind the folder list you land on. The rest of the app always uses the flat Page colour." />
+                           Text="Behind the Notes, Trackers and Alarms lists, and behind an open tracker or alarm. An open folder always uses the flat Page colour." />
 
                 <ItemsControl ItemsSource="{Binding BackgroundModes}">
                     <ItemsControl.ItemsPanel>
@@ -159,27 +159,54 @@
                 <!-- Image -->
                 <StackPanel Spacing="8" IsVisible="{Binding IsImageBackground}"
                             Margin="0,4,0,0">
-                    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
-                        <!-- The file name only. The full path is in the tooltip:
-                             a home directory path names you, and this dialog can
-                             be open with somebody else in the room. -->
-                        <TextBlock Grid.Column="0" Text="{Binding ImageFileName}"
-                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                                   ToolTip.Tip="{Binding BackgroundImagePath}" />
-                        <Button Grid.Column="1" Content="Choose…"
-                                Command="{Binding ChooseImageCommand}" />
-                        <Button Grid.Column="2" Classes="flat" Content="Clear"
-                                IsVisible="{Binding HasImage}"
-                                Command="{Binding ClearImageCommand}" />
-                    </Grid>
+                    <!-- One row per home screen, each with its own image. The
+                         label column is a fixed width so the three file names
+                         start in line rather than wherever each mode's name
+                         happens to end. -->
+                    <ItemsControl Name="ImageSlots" ItemsSource="{Binding ImageSlots}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Spacing="6" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:BackgroundImageSlotViewModel">
+                                <StackPanel Spacing="4">
+                                    <Grid ColumnDefinitions="80,*,Auto,60" ColumnSpacing="8">
+                                        <TextBlock Grid.Column="0" Text="{Binding Label}"
+                                                   Classes="muted" VerticalAlignment="Center" />
+                                        <!-- The file name only. The full path is in the
+                                             tooltip: a home directory path names you, and
+                                             this dialog can be open with somebody else in
+                                             the room. -->
+                                        <TextBlock Grid.Column="1" Text="{Binding FileName}"
+                                                   VerticalAlignment="Center"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   ToolTip.Tip="{Binding Path}" />
+                                        <Button Grid.Column="2" Content="Choose…"
+                                                Command="{Binding ChooseCommand}" />
+                                        <!-- Hidden when there is nothing to clear. The
+                                             column is a fixed width rather than Auto so
+                                             it holds its place when the button goes, and
+                                             the Choose buttons stay in one line down the
+                                             three rows. -->
+                                        <Button Grid.Column="3" Classes="flat" Content="Clear"
+                                                IsVisible="{Binding HasImage}"
+                                                Command="{Binding ClearCommand}" />
+                                    </Grid>
 
-                    <StackPanel Orientation="Horizontal" Spacing="6"
-                                IsVisible="{Binding ImageUnreadable}">
-                        <TextBlock Text="⚠" Foreground="{DynamicResource AppWarn}"
-                                   VerticalAlignment="Center" />
-                        <TextBlock Classes="muted" TextWrapping="Wrap"
-                                   Text="That file cannot be read right now — the Page colour is used instead." />
-                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Spacing="6"
+                                                Margin="88,0,0,0"
+                                                IsVisible="{Binding Unreadable}">
+                                        <TextBlock Text="⚠" Foreground="{DynamicResource AppWarn}"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock Classes="muted" TextWrapping="Wrap"
+                                                   Text="That file cannot be read right now — the Page colour is used instead." />
+                                    </StackPanel>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
 
                     <ItemsControl ItemsSource="{Binding ImageFits}">
                         <ItemsControl.ItemsPanel>

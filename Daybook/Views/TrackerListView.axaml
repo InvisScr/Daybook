@@ -7,11 +7,17 @@
              x:Class="Daybook.Views.TrackerListView"
              x:DataType="vm:TrackerListViewModel">
 
-    <!-- Deliberately the plain page background rather than the startup screen's
-         gradient or image: that background marks the one screen the application
-         opens on, and repeating it here would make the tracker list look like a
-         second front door. -->
-    <Grid RowDefinitions="Auto,*,Auto" Background="{DynamicResource AppBackground}">
+    <!-- The home-screen background, with the tracker list's own image: each
+         mode's list carries the theme's gradient, or an image chosen for it.
+         It used to be kept to the folder list alone, as the one screen the app
+         opens on, but with three modes on the rail that made switching to
+         Trackers look like leaving the theme behind.
+
+         The tracker rows keep their solid AppSurface fill, so a title stays
+         legible whatever is behind it. An open tracker takes the same image —
+         see the note in TrackerView. -->
+    <Grid RowDefinitions="Auto,*,Auto" Background="{DynamicResource AppTrackerBackground}"
+          RenderOptions.BitmapInterpolationMode="HighQuality">
 
         <!-- Header -->
         <StackPanel Grid.Row="0" Margin="40,36,40,20" Spacing="18">

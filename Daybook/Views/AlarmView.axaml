@@ -39,7 +39,11 @@
         </Style>
     </UserControl.Styles>
 
-    <Grid RowDefinitions="Auto,*,Auto" Background="{DynamicResource AppBackground}">
+    <!-- Painted with the Alarms image, the same as the alarm list, so the
+         image belongs to the whole mode rather than stopping at its list —
+         the open tracker does the same with the Trackers image. -->
+    <Grid RowDefinitions="Auto,*,Auto" Background="{DynamicResource AppAlarmBackground}"
+          RenderOptions.BitmapInterpolationMode="HighQuality">
 
         <!-- Toolbar. Deliberately the same shape as the open tracker's and the
              open folder's: the way back on the left, then the accent rule and
@@ -116,176 +120,185 @@
                     </DockPanel>
                 </Border>
 
-                <StackPanel Orientation="Horizontal" Spacing="12">
-                    <StackPanel Spacing="6">
-                        <!-- Hidden for an interval, which has no time of day —
-                             "every three hours" starts when you set it, and a
-                             time picker beside it would invite you to set one
-                             that nothing reads. -->
-                        <TextBlock Classes="muted" Text="Time" IsVisible="{Binding ShowsTimeOfDay}" />
-                        <TimePicker SelectedTime="{Binding Time}"
-                                    IsVisible="{Binding ShowsTimeOfDay}"
-                                    ClockIdentifier="12HourClock" />
-                    </StackPanel>
-                    <StackPanel Spacing="6" IsVisible="{Binding ShowsDate}">
-                        <TextBlock Classes="muted" Text="Date" />
-                        <!-- A checkbox rather than a button that clears the
-                             field. A DatePicker cannot be un-picked, and the
-                             button that used to do it sat beside the date
-                             reading as more of the date — "September 8 2026
-                             Any day". The picker stays put and goes quiet
-                             instead, so the only thing that moves is the
-                             control that governs it. -->
+                <!-- The form on a card of its own. The page behind it carries the
+                     Alarms image, and every label and link here is small text —
+                     over a photograph, "Desktop notification" and "Choose…" were
+                     unreadable. The card keeps them on the flat surface colour,
+                     the same as the rows on the alarm list. -->
+                <Border Classes="card" Padding="24" Name="AlarmForm">
+                    <StackPanel Spacing="20">
                         <StackPanel Orientation="Horizontal" Spacing="12">
-                            <!-- The same switch the alarm's own on/off uses, so
-                                 it reads as a setting rather than as part of the
-                                 date beside it — but recoloured to the app's
-                                 accent, since two purple switches on one screen
-                                 would look like two of the same thing. -->
-                            <ToggleSwitch Name="UseDate" IsChecked="{Binding UsesDate}"
-                                          OnContent="" OffContent=""
-                                          VerticalAlignment="Center"
-                                          ToolTip.Tip="Set this alarm for a particular day">
-                                <ToggleSwitch.Resources>
-                                    <SolidColorBrush x:Key="ToggleSwitchFillOn" Color="#2F6FD0" />
-                                    <SolidColorBrush x:Key="ToggleSwitchFillOnPointerOver" Color="#6EA8FE" />
-                                    <SolidColorBrush x:Key="ToggleSwitchFillOnPressed" Color="#6EA8FE" />
-                                    <SolidColorBrush x:Key="ToggleSwitchStrokeOn" Color="#2F6FD0" />
-                                    <SolidColorBrush x:Key="ToggleSwitchStrokeOnPointerOver" Color="#6EA8FE" />
-                                    <SolidColorBrush x:Key="ToggleSwitchStrokeOnPressed" Color="#6EA8FE" />
-                                </ToggleSwitch.Resources>
-                            </ToggleSwitch>
+                            <StackPanel Spacing="6">
+                                <!-- Hidden for an interval, which has no time of day —
+                                     "every three hours" starts when you set it, and a
+                                     time picker beside it would invite you to set one
+                                     that nothing reads. -->
+                                <TextBlock Classes="muted" Text="Time" IsVisible="{Binding ShowsTimeOfDay}" />
+                                <TimePicker SelectedTime="{Binding Time}"
+                                            IsVisible="{Binding ShowsTimeOfDay}"
+                                            ClockIdentifier="12HourClock" />
+                            </StackPanel>
+                            <StackPanel Spacing="6" IsVisible="{Binding ShowsDate}">
+                                <TextBlock Classes="muted" Text="Date" />
+                                <!-- A checkbox rather than a button that clears the
+                                     field. A DatePicker cannot be un-picked, and the
+                                     button that used to do it sat beside the date
+                                     reading as more of the date — "September 8 2026
+                                     Any day". The picker stays put and goes quiet
+                                     instead, so the only thing that moves is the
+                                     control that governs it. -->
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <!-- The same switch the alarm's own on/off uses, so
+                                         it reads as a setting rather than as part of the
+                                         date beside it — but recoloured to the app's
+                                         accent, since two purple switches on one screen
+                                         would look like two of the same thing. -->
+                                    <ToggleSwitch Name="UseDate" IsChecked="{Binding UsesDate}"
+                                                  OnContent="" OffContent=""
+                                                  VerticalAlignment="Center"
+                                                  ToolTip.Tip="Set this alarm for a particular day">
+                                        <ToggleSwitch.Resources>
+                                            <SolidColorBrush x:Key="ToggleSwitchFillOn" Color="#2F6FD0" />
+                                            <SolidColorBrush x:Key="ToggleSwitchFillOnPointerOver" Color="#6EA8FE" />
+                                            <SolidColorBrush x:Key="ToggleSwitchFillOnPressed" Color="#6EA8FE" />
+                                            <SolidColorBrush x:Key="ToggleSwitchStrokeOn" Color="#2F6FD0" />
+                                            <SolidColorBrush x:Key="ToggleSwitchStrokeOnPointerOver" Color="#6EA8FE" />
+                                            <SolidColorBrush x:Key="ToggleSwitchStrokeOnPressed" Color="#6EA8FE" />
+                                        </ToggleSwitch.Resources>
+                                    </ToggleSwitch>
 
-                            <TextBlock Text="On a particular day" VerticalAlignment="Center" />
+                                    <TextBlock Text="On a particular day" VerticalAlignment="Center" />
 
-                            <!-- Gone rather than greyed. A picker kept on screen
-                                 with nothing to say is still something to read
-                                 and reason about. -->
-                            <DatePicker SelectedDate="{Binding Date}"
-                                        Name="DatePick"
-                                        IsVisible="{Binding UsesDate}" />
+                                    <!-- Gone rather than greyed. A picker kept on screen
+                                         with nothing to say is still something to read
+                                         and reason about. -->
+                                    <DatePicker SelectedDate="{Binding Date}"
+                                                Name="DatePick"
+                                                IsVisible="{Binding UsesDate}" />
+                                </StackPanel>
+                            </StackPanel>
                         </StackPanel>
+
+                        <StackPanel Spacing="6">
+                            <TextBlock Classes="muted" Text="How often" />
+                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                <ComboBox ItemsSource="{Binding RepeatKinds}"
+                                          SelectedItem="{Binding RepeatKind}"
+                                          Name="RepeatKind" MinWidth="180" />
+
+                                <NumericUpDown Value="{Binding EveryMinutes, Mode=TwoWay}"
+                                               Name="EveryMinutes"
+                                               Minimum="1" Maximum="10080" Increment="15"
+                                               FormatString="0" Width="150"
+                                               IsVisible="{Binding ShowsInterval}"
+                                               LostFocus="OnRepeatBoxLostFocus" />
+                                <TextBlock Text="minutes apart" VerticalAlignment="Center"
+                                           IsVisible="{Binding ShowsInterval}" />
+                            </StackPanel>
+
+                            <!-- The days are toggles rather than a list to pick from:
+                                 choosing Monday and Thursday is two clicks here and a
+                                 modal somewhere else. -->
+                            <ItemsControl ItemsSource="{Binding Weekdays}" Name="Weekdays"
+                                          IsVisible="{Binding ShowsWeekdays}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <StackPanel Orientation="Horizontal" Spacing="6" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <ToggleButton Content="{Binding Name}"
+                                                      IsChecked="{Binding IsChosen, Mode=TwoWay}"
+                                                      MinWidth="52" />
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+
+                            <TextBlock Text="{Binding ScheduleWarning}" Name="ScheduleWarning"
+                                       Foreground="{DynamicResource AppDanger}" TextWrapping="Wrap"
+                                       IsVisible="{Binding ScheduleWarning, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                        </StackPanel>
+
+                        <StackPanel Spacing="6">
+                            <TextBlock Classes="muted" Text="When it goes off" />
+                            <StackPanel Orientation="Horizontal" Spacing="18">
+                                <CheckBox Content="Play a sound" IsChecked="{Binding PlaySound}" />
+                                <CheckBox Content="Desktop notification" IsChecked="{Binding Notify}" />
+                                <CheckBox Content="Banner in Daybook" IsChecked="{Binding Banner}" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <StackPanel Spacing="6" IsVisible="{Binding PlaySound}">
+                            <TextBlock Classes="muted" Text="Sound" />
+                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                <TextBlock Text="{Binding SoundText}"
+                                           VerticalAlignment="Center"
+                                           MaxWidth="280" TextTrimming="CharacterEllipsis" />
+                                <Button Content="Choose…" Classes="flat"
+                                        Command="{Binding ChooseSoundCommand}" />
+                                <Button Content="Default" Classes="flat"
+                                        Command="{Binding ClearSoundCommand}" />
+                                <Button Content="▶ Preview" Classes="flat" Name="PreviewSound"
+                                        Command="{Binding PreviewSoundCommand}" />
+                                <Button Content="Stop" Classes="flat" Name="StopPreview"
+                                        Command="{Binding StopPreviewCommand}" />
+                                <!-- Which ring is playing, beside the buttons that
+                                     started it. A count and not a clock: repeats hang
+                                     off the player exiting, so how long is left in the
+                                     file is not something Daybook knows. -->
+                                <TextBlock Text="{Binding PreviewProgress}" Classes="muted"
+                                           Name="PreviewProgress" VerticalAlignment="Center"
+                                           IsVisible="{Binding PreviewProgress, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                            </StackPanel>
+                            <TextBlock Text="{Binding SoundProblem}"
+                                       Foreground="{DynamicResource AppDanger}"
+                                       TextWrapping="Wrap"
+                                       IsVisible="{Binding SoundProblem, Converter={x:Static ObjectConverters.IsNotNull}}" />
+
+                            <!-- How long it keeps going. One picker rather than several
+                                 limits that all apply at once: "five times or two
+                                 minutes, whichever comes first" is two rules about one
+                                 noise, and a screen stating both describes something
+                                 nobody asked for. -->
+                            <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,4,0,0">
+                                <ComboBox ItemsSource="{Binding RepeatModes}"
+                                          SelectedItem="{Binding RepeatMode}"
+                                          Name="RepeatMode" MinWidth="210" />
+
+                                <NumericUpDown Value="{Binding RepeatTimes, Mode=TwoWay}"
+                                               Name="RepeatTimes"
+                                               Minimum="1" Maximum="99" Increment="1"
+                                               FormatString="0" Width="110"
+                                               IsVisible="{Binding ShowsRepeatTimes}"
+                                               LostFocus="OnRepeatBoxLostFocus" />
+                                <TextBlock Text="times" VerticalAlignment="Center"
+                                           IsVisible="{Binding ShowsRepeatTimes}" />
+
+                                <NumericUpDown Value="{Binding RepeatFor, Mode=TwoWay}"
+                                               Name="RepeatFor"
+                                               Minimum="1" Maximum="3600" Increment="1"
+                                               FormatString="0" Width="110"
+                                               IsVisible="{Binding ShowsRepeatFor}"
+                                               LostFocus="OnRepeatBoxLostFocus" />
+                                <ComboBox SelectedIndex="{Binding RepeatUnitIndex, Mode=TwoWay}"
+                                          Name="RepeatUnit" MinWidth="110"
+                                          IsVisible="{Binding ShowsRepeatFor}">
+                                    <ComboBoxItem Content="seconds" />
+                                    <ComboBoxItem Content="minutes" />
+                                </ComboBox>
+                            </StackPanel>
+                            <TextBlock Text="{Binding RepeatText}" Classes="muted" Name="RepeatText" />
+                        </StackPanel>
+
+                        <!-- Deleting is done from inside the alarm, where you can see
+                             what you are deleting — the same place "Delete tab" and
+                             "Tracker password" sit on the other two sides. -->
+                        <Button Content="Delete alarm" Classes="destructive" Name="DeleteAlarm"
+                                HorizontalAlignment="Left" Margin="0,4,0,0"
+                                Command="{Binding DeleteCommand}" />
                     </StackPanel>
-                </StackPanel>
-
-                <StackPanel Spacing="6">
-                    <TextBlock Classes="muted" Text="How often" />
-                    <StackPanel Orientation="Horizontal" Spacing="10">
-                        <ComboBox ItemsSource="{Binding RepeatKinds}"
-                                  SelectedItem="{Binding RepeatKind}"
-                                  Name="RepeatKind" MinWidth="180" />
-
-                        <NumericUpDown Value="{Binding EveryMinutes, Mode=TwoWay}"
-                                       Name="EveryMinutes"
-                                       Minimum="1" Maximum="10080" Increment="15"
-                                       FormatString="0" Width="150"
-                                       IsVisible="{Binding ShowsInterval}"
-                                       LostFocus="OnRepeatBoxLostFocus" />
-                        <TextBlock Text="minutes apart" VerticalAlignment="Center"
-                                   IsVisible="{Binding ShowsInterval}" />
-                    </StackPanel>
-
-                    <!-- The days are toggles rather than a list to pick from:
-                         choosing Monday and Thursday is two clicks here and a
-                         modal somewhere else. -->
-                    <ItemsControl ItemsSource="{Binding Weekdays}" Name="Weekdays"
-                                  IsVisible="{Binding ShowsWeekdays}">
-                        <ItemsControl.ItemsPanel>
-                            <ItemsPanelTemplate>
-                                <StackPanel Orientation="Horizontal" Spacing="6" />
-                            </ItemsPanelTemplate>
-                        </ItemsControl.ItemsPanel>
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <ToggleButton Content="{Binding Name}"
-                                              IsChecked="{Binding IsChosen, Mode=TwoWay}"
-                                              MinWidth="52" />
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-
-                    <TextBlock Text="{Binding ScheduleWarning}" Name="ScheduleWarning"
-                               Foreground="{DynamicResource AppDanger}" TextWrapping="Wrap"
-                               IsVisible="{Binding ScheduleWarning, Converter={x:Static ObjectConverters.IsNotNull}}" />
-                </StackPanel>
-
-                <StackPanel Spacing="6">
-                    <TextBlock Classes="muted" Text="When it goes off" />
-                    <StackPanel Orientation="Horizontal" Spacing="18">
-                        <CheckBox Content="Play a sound" IsChecked="{Binding PlaySound}" />
-                        <CheckBox Content="Desktop notification" IsChecked="{Binding Notify}" />
-                        <CheckBox Content="Banner in Daybook" IsChecked="{Binding Banner}" />
-                    </StackPanel>
-                </StackPanel>
-
-                <StackPanel Spacing="6" IsVisible="{Binding PlaySound}">
-                    <TextBlock Classes="muted" Text="Sound" />
-                    <StackPanel Orientation="Horizontal" Spacing="10">
-                        <TextBlock Text="{Binding SoundText}"
-                                   VerticalAlignment="Center"
-                                   MaxWidth="280" TextTrimming="CharacterEllipsis" />
-                        <Button Content="Choose…" Classes="flat"
-                                Command="{Binding ChooseSoundCommand}" />
-                        <Button Content="Default" Classes="flat"
-                                Command="{Binding ClearSoundCommand}" />
-                        <Button Content="▶ Preview" Classes="flat" Name="PreviewSound"
-                                Command="{Binding PreviewSoundCommand}" />
-                        <Button Content="Stop" Classes="flat" Name="StopPreview"
-                                Command="{Binding StopPreviewCommand}" />
-                        <!-- Which ring is playing, beside the buttons that
-                             started it. A count and not a clock: repeats hang
-                             off the player exiting, so how long is left in the
-                             file is not something Daybook knows. -->
-                        <TextBlock Text="{Binding PreviewProgress}" Classes="muted"
-                                   Name="PreviewProgress" VerticalAlignment="Center"
-                                   IsVisible="{Binding PreviewProgress, Converter={x:Static ObjectConverters.IsNotNull}}" />
-                    </StackPanel>
-                    <TextBlock Text="{Binding SoundProblem}"
-                               Foreground="{DynamicResource AppDanger}"
-                               TextWrapping="Wrap"
-                               IsVisible="{Binding SoundProblem, Converter={x:Static ObjectConverters.IsNotNull}}" />
-
-                    <!-- How long it keeps going. One picker rather than several
-                         limits that all apply at once: "five times or two
-                         minutes, whichever comes first" is two rules about one
-                         noise, and a screen stating both describes something
-                         nobody asked for. -->
-                    <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,4,0,0">
-                        <ComboBox ItemsSource="{Binding RepeatModes}"
-                                  SelectedItem="{Binding RepeatMode}"
-                                  Name="RepeatMode" MinWidth="210" />
-
-                        <NumericUpDown Value="{Binding RepeatTimes, Mode=TwoWay}"
-                                       Name="RepeatTimes"
-                                       Minimum="1" Maximum="99" Increment="1"
-                                       FormatString="0" Width="110"
-                                       IsVisible="{Binding ShowsRepeatTimes}"
-                                       LostFocus="OnRepeatBoxLostFocus" />
-                        <TextBlock Text="times" VerticalAlignment="Center"
-                                   IsVisible="{Binding ShowsRepeatTimes}" />
-
-                        <NumericUpDown Value="{Binding RepeatFor, Mode=TwoWay}"
-                                       Name="RepeatFor"
-                                       Minimum="1" Maximum="3600" Increment="1"
-                                       FormatString="0" Width="110"
-                                       IsVisible="{Binding ShowsRepeatFor}"
-                                       LostFocus="OnRepeatBoxLostFocus" />
-                        <ComboBox SelectedIndex="{Binding RepeatUnitIndex, Mode=TwoWay}"
-                                  Name="RepeatUnit" MinWidth="110"
-                                  IsVisible="{Binding ShowsRepeatFor}">
-                            <ComboBoxItem Content="seconds" />
-                            <ComboBoxItem Content="minutes" />
-                        </ComboBox>
-                    </StackPanel>
-                    <TextBlock Text="{Binding RepeatText}" Classes="muted" Name="RepeatText" />
-                </StackPanel>
-
-                <!-- Deleting is done from inside the alarm, where you can see
-                     what you are deleting — the same place "Delete tab" and
-                     "Tracker password" sit on the other two sides. -->
-                <Button Content="Delete alarm" Classes="destructive" Name="DeleteAlarm"
-                        HorizontalAlignment="Left" Margin="0,4,0,0"
-                        Command="{Binding DeleteCommand}" />
+                </Border>
             </StackPanel>
         </ScrollViewer>
 

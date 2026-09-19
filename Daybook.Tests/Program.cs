@@ -1154,6 +1154,8 @@ var store = new VaultStore(root);
         GradientTo = "#402060",
         GradientDirection = "diagonalUp",
         BackgroundImage = "/tmp/wall.png",
+        TrackerBackgroundImage = "/tmp/trackers.png",
+        AlarmBackgroundImage = "/tmp/alarms.png",
         BackgroundImageFit = "tile",
     };
 
@@ -1173,6 +1175,31 @@ var store = new VaultStore(root);
         bgBack.BackgroundImage);
     Check("image fit survives reload", bgBack.BackgroundImageFit == "tile",
         bgBack.BackgroundImageFit);
+    Check("the tracker list's image survives reload",
+        bgBack.TrackerBackgroundImage == "/tmp/trackers.png", bgBack.TrackerBackgroundImage);
+    Check("the alarm list's image survives reload",
+        bgBack.AlarmBackgroundImage == "/tmp/alarms.png", bgBack.AlarmBackgroundImage);
+
+    // A theme saved before the tracker and alarm lists had images of their own.
+    // Its one image is the folder list's, under the key it always had, and the
+    // other two lists come up with none rather than borrowing it.
+    {
+        var legacyCfg = Path.Combine(root, "bg-legacy", "settings.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(legacyCfg)!);
+        File.WriteAllText(legacyCfg, """
+            { "customThemes": [ { "name": "Old", "backgroundMode": "image",
+                                  "backgroundImage": "/tmp/old.png" } ] }
+            """);
+        var legacy = new SettingsService(legacyCfg).Current.CustomThemes.FirstOrDefault();
+        var legacyPalette = legacy is null ? null : ThemePalette.FromCustom(legacy);
+
+        Check("an older theme's image stays on the folder list",
+            legacyPalette?.ImageFor(HomeScreen.Notes) == "/tmp/old.png",
+            legacyPalette?.ImageFor(HomeScreen.Notes));
+        Check("and the other two lists have none of their own",
+            legacyPalette?.ImageFor(HomeScreen.Trackers) == ""
+            && legacyPalette?.ImageFor(HomeScreen.Alarms) == "");
+    }
 
     // Through the runtime palette and back, which is the path the theme editor
     // actually takes on save.
@@ -1194,6 +1221,15 @@ var store = new VaultStore(root);
         scenicBack.GradientDirection == "diagonalUp", scenicBack.GradientDirection);
     Check("fit round-trips back to its stored word",
         scenicBack.BackgroundImageFit == "tile", scenicBack.BackgroundImageFit);
+    Check("each list's image round-trips to its own field",
+        scenicBack.BackgroundImage == "/tmp/wall.png"
+        && scenicBack.TrackerBackgroundImage == "/tmp/trackers.png"
+        && scenicBack.AlarmBackgroundImage == "/tmp/alarms.png",
+        $"{scenicBack.BackgroundImage} | {scenicBack.TrackerBackgroundImage} | {scenicBack.AlarmBackgroundImage}");
+    Check("and each screen is handed its own",
+        scenicPalette.ImageFor(HomeScreen.Notes) == "/tmp/wall.png"
+        && scenicPalette.ImageFor(HomeScreen.Trackers) == "/tmp/trackers.png"
+        && scenicPalette.ImageFor(HomeScreen.Alarms) == "/tmp/alarms.png");
 
     // A palette equality check, for the same reason as the swatch one above:
     // the settings picker matches SelectedItem by equality, so two themes that
@@ -1204,6 +1240,10 @@ var store = new VaultStore(root);
         scenicPalette != scenicPalette with { BackgroundMode = StartupBackgroundMode.Image });
     Check("an image path difference makes two palettes unequal",
         scenicPalette != scenicPalette with { BackgroundImage = "/tmp/other.png" });
+    Check("so does a different tracker list image",
+        scenicPalette != scenicPalette with { TrackerBackgroundImage = "/tmp/other.png" });
+    Check("and a different alarm list image",
+        scenicPalette != scenicPalette with { AlarmBackgroundImage = "/tmp/other.png" });
 
     // Every value round-trips through its stored word.
     //

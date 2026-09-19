@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using Avalonia;
 using Avalonia.Media;
@@ -8,13 +9,18 @@ using Daybook.Models;
 namespace Daybook.Services;
 
 /// <summary>
-/// Builds the brush painted behind the startup screen — a flat colour, a
+/// Builds the brush painted behind each mode's home screen — a flat colour, a
 /// two-stop gradient, or an image file.
 ///
-/// Only the startup screen takes one. The editor and the document lists are
-/// surfaces you read text off, and neither survives being painted over a
-/// photograph; the folder cards themselves stay on the flat
-/// <c>AppSurface</c> colour so a folder title is legible whatever is behind it.
+/// Still named for the startup screen, which was once the only one to take it.
+/// Now the folder list, the tracker list and the alarm list all do, so the
+/// background follows you round the rail — and so do an open tracker and an
+/// open alarm, each with its list's image. Tracker mode in particular usually
+/// sits in an open tracker, since the app reopens the last one. An open folder
+/// does not: the editor and the document lists are surfaces you read text off
+/// directly, and stay flat. The rows on the
+/// lists stay on the flat <c>AppSurface</c> colour so a title is legible
+/// whatever is behind it.
 ///
 /// <para>
 /// <b>Nothing here throws.</b> The image path comes from a settings file that
@@ -27,26 +33,40 @@ namespace Daybook.Services;
 public static class StartupBackground
 {
     /// <summary>
-    /// The last image loaded, keyed by path and last-write time.
+    /// The most recently loaded images, keyed by path, last-write time and
+    /// length, newest last.
     ///
     /// Caching is not an optimisation here so much as a requirement: the theme
     /// editor re-applies the whole palette on every colour change, so an
     /// uncached build would re-decode a multi-megabyte photograph on each
     /// nudge of the colour picker. Keying on the write time means replacing the
     /// file on disk is still picked up.
+    ///
+    /// Holds one entry per home screen. A single slot — which is what this was
+    /// when only the folder list had an image — would be evicted by each of the
+    /// three builds in turn, so every palette change would decode all three
+    /// images from scratch. Bounded rather than open-ended because these are
+    /// decoded bitmaps, and choosing images in the editor would otherwise keep
+    /// every one ever looked at alive.
     /// </summary>
-    private static string? _cachedKey;
-    private static Bitmap? _cachedBitmap;
+    private static readonly List<(string Key, Bitmap Bitmap)> _cache = new();
+    private const int CacheSize = 3;
 
-    /// <summary>Resolves the brush for a palette. Never throws.</summary>
-    public static IBrush Build(ThemePalette palette)
+    /// <summary>Resolves the brush for the folder list. Never throws.</summary>
+    public static IBrush Build(ThemePalette palette) => Build(palette, HomeScreen.Notes);
+
+    /// <summary>
+    /// Resolves the brush for one home screen. The mode, gradient and fit are
+    /// the palette's; only the image differs between screens. Never throws.
+    /// </summary>
+    public static IBrush Build(ThemePalette palette, HomeScreen screen)
     {
         var solid = new SolidColorBrush(ParseOr(palette.Background, ThemeManager.Default.Background));
 
         return palette.BackgroundMode switch
         {
             StartupBackgroundMode.Gradient => BuildGradient(palette),
-            StartupBackgroundMode.Image => BuildImage(palette) ?? solid,
+            StartupBackgroundMode.Image => BuildImage(palette, palette.ImageFor(screen)) ?? solid,
             _ => solid,
         };
     }
@@ -86,9 +106,9 @@ public static class StartupBackground
     };
 
     /// <summary>The image brush, or null when the file cannot be used.</summary>
-    private static IBrush? BuildImage(ThemePalette palette)
+    private static IBrush? BuildImage(ThemePalette palette, string path)
     {
-        var bitmap = Load(palette.BackgroundImage);
+        var bitmap = Load(path);
         if (bitmap is null) return null;
 
         // Sampling quality is not a brush property in Avalonia 12 — it is
@@ -149,12 +169,24 @@ public static class StartupBackground
             if (!info.Exists) return null;
 
             var key = $"{info.FullName}|{info.LastWriteTimeUtc.Ticks}|{info.Length}";
-            if (key == _cachedKey && _cachedBitmap is not null) return _cachedBitmap;
+            var hit = _cache.FindIndex(e => e.Key == key);
+            if (hit >= 0)
+            {
+                // Moved to the end, so the entry evicted is always the one
+                // least recently asked for.
+                var entry = _cache[hit];
+                _cache.RemoveAt(hit);
+                _cache.Add(entry);
+                return entry.Bitmap;
+            }
 
             var bitmap = new Bitmap(info.FullName);
 
-            _cachedKey = key;
-            _cachedBitmap = bitmap;
+            // Not disposed on eviction: a brush built from it may still be
+            // painting a screen, and disposing a bitmap under a live brush
+            // is a crash rather than a stale picture.
+            _cache.Add((key, bitmap));
+            if (_cache.Count > CacheSize) _cache.RemoveAt(0);
             return bitmap;
         }
         catch
@@ -169,11 +201,7 @@ public static class StartupBackground
     public static bool CanLoad(string? path) => Load(path) is not null;
 
     /// <summary>Drops the cached bitmap. Used by the tests to force a reload.</summary>
-    public static void ClearCache()
-    {
-        _cachedKey = null;
-        _cachedBitmap = null;
-    }
+    public static void ClearCache() => _cache.Clear();
 
     private static Color ParseOr(string? hex, string fallback) =>
         Color.TryParse(hex, out var c) ? c : Color.Parse(fallback);

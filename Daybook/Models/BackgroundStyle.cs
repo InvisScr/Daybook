@@ -24,6 +24,18 @@ public enum GradientDirection
     DiagonalUp,
 }
 
+/// <summary>
+/// The three home screens that take a background: the list each mode on the
+/// rail opens on. Each carries its own image; the mode, gradient and fit are
+/// shared.
+/// </summary>
+public enum HomeScreen
+{
+    Notes,
+    Trackers,
+    Alarms,
+}
+
 /// <summary>How a background image is fitted to the screen.</summary>
 public enum BackgroundImageFit
 {

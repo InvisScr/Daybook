@@ -50,6 +50,16 @@ void Pump()
         Dispatcher.UIThread.RunJobs();
 }
 
+// Whether a view's root panel is painted with the home-screen background.
+//
+// By identity with the resource rather than by colour: on a solid theme the
+// home background and the flat Page colour are the same colour in different
+// brushes, so comparing colours would pass for a view still bound to the
+// wrong one.
+bool PaintsHomeBackground<TView>(Window window, string resource) where TView : UserControl =>
+    window.GetVisualDescendants().OfType<TView>().FirstOrDefault()?.Content is Panel root
+    && ReferenceEquals(root.Background, Application.Current!.Resources[resource]);
+
 // Awaiting a dialog task directly deadlocks: the continuation is posted to the
 // dispatcher, and awaiting on this thread is exactly what stops the dispatcher
 // running it. Pumping until the task completes is the only way to get a result
@@ -355,6 +365,9 @@ foreach (var asset in new[]
             $"icon right {logo.Bounds.Right:F0}, text left {wordmark.Bounds.X:F0}");
     }
 }
+
+Check("the folder list is painted with the home background",
+    PaintsHomeBackground<Daybook.Views.StartupView>(main, "AppStartupBackground"));
 
 Capture(main, "startup-empty");
 
@@ -2657,14 +2670,110 @@ int anchorToSurviveDisk;
                 var imageRadio = editor.BackgroundModes
                     .First(m => (StartupBackgroundMode)m.Value == StartupBackgroundMode.Image);
                 imageRadio.IsSelected = true;
-                editor.BackgroundImagePath = tilePath;
+                Check("there is an image row for each mode",
+                    editor.ImageSlots.Select(i => i.Label).SequenceEqual(new[] { "Notes", "Trackers", "Alarms" }),
+                    string.Join(", ", editor.ImageSlots.Select(i => i.Label)));
+                Pump();
+                var chooseButtons = main.GetVisualDescendants().OfType<ItemsControl>()
+                    .FirstOrDefault(c => c.Name == "ImageSlots")?.GetVisualDescendants()
+                    .OfType<Button>().Count(b => b.Content as string == "Choose…"
+                                                  && b.IsEffectivelyVisible) ?? -1;
+                Check("and all three are on screen in image mode", chooseButtons == 3,
+                    $"{chooseButtons}");
+
+                editor.NotesImage.Path = tilePath;
                 Pump();
 
                 Check("an image path previews an image immediately",
                     Application.Current!.Resources["AppStartupBackground"] is ImageBrush);
-                Check("a readable image is not reported as broken", !editor.ImageUnreadable);
+                Check("a readable image is not reported as broken", !editor.NotesImage.Unreadable);
                 Check("the file name is shown rather than the path",
-                    editor.ImageFileName == "tile.png", editor.ImageFileName);
+                    editor.NotesImage.FileName == "tile.png", editor.NotesImage.FileName);
+
+                // Each list is painted from its own row. With only the folder
+                // list's image chosen, the other two stay flat — they do not
+                // borrow it.
+                Check("the other lists do not borrow the folder list's image",
+                    Application.Current!.Resources["AppTrackerBackground"] is ISolidColorBrush
+                    && Application.Current!.Resources["AppAlarmBackground"] is ISolidColorBrush);
+
+                editor.TrackerImage.Path = tilePath;
+                Pump();
+                Check("the tracker row paints the tracker list",
+                    Application.Current!.Resources["AppTrackerBackground"] is ImageBrush);
+                Check("and only the tracker list",
+                    Application.Current!.Resources["AppAlarmBackground"] is ISolidColorBrush);
+                Check("the palette carries each list's image separately",
+                    editor.CurrentPalette.BackgroundImage == tilePath
+                    && editor.CurrentPalette.TrackerBackgroundImage == tilePath
+                    && editor.CurrentPalette.AlarmBackgroundImage == "");
+
+                editor.AlarmImage.Path = tilePath;
+                Pump();
+                Check("the alarm row paints the alarm list",
+                    Application.Current!.Resources["AppAlarmBackground"] is ImageBrush);
+
+                // The rows as drawn. One broken path among them, so the capture
+                // shows the warning sitting under its own row. The Choose
+                // buttons are checked for a shared left edge: the file name
+                // column is the only flexible one, and a Clear button that
+                // collapsed when hidden would pull the row it belongs to out of
+                // line with the others.
+                {
+                    editor.TrackerImage.Path = Path.Combine(dataHome, "gone.png");
+                    Pump();
+
+                    var chooses = main.GetVisualDescendants().OfType<ItemsControl>()
+                        .FirstOrDefault(c => c.Name == "ImageSlots")?.GetVisualDescendants()
+                        .OfType<Button>().Where(b => b.Content as string == "Choose…").ToList()
+                        ?? new List<Button>();
+                    var lefts = chooses.Select(b => b.TranslatePoint(default, main)?.X ?? -1).ToList();
+
+                    Check("the Choose buttons line up down the rows",
+                        lefts.Count == 3 && lefts.Max() - lefts.Min() < 1,
+                        string.Join(", ", lefts.Select(x => x.ToString("F0"))));
+
+                    editor.TrackerImage.ClearCommand.Execute(null);
+                    Pump();
+                    var clearedLefts = chooses.Select(b => b.TranslatePoint(default, main)?.X ?? -1).ToList();
+                    Check("and stay in line when one row has nothing to clear",
+                        clearedLefts.Max() - clearedLefts.Min() < 1,
+                        string.Join(", ", clearedLefts.Select(x => x.ToString("F0"))));
+
+                    if (card is not null)
+                    {
+                        var rightmost = chooses
+                            .Select(b => (b.TranslatePoint(default, card)?.X ?? 0) + b.Bounds.Width)
+                            .DefaultIfEmpty(0).Max();
+                        Check("the image rows stay inside the card",
+                            rightmost <= card.Bounds.Width,
+                            $"rightmost {rightmost:F0} of {card.Bounds.Width:F0}");
+                    }
+
+                    editor.TrackerImage.Path = Path.Combine(dataHome, "gone.png");
+                    Pump();
+                    // The last row's warning, so all three rows are in frame
+                    // above it rather than just the first.
+                    main.GetVisualDescendants().OfType<ItemsControl>()
+                        .FirstOrDefault(c => c.Name == "ImageSlots")?.BringIntoView();
+                    chooses.LastOrDefault()?.BringIntoView();
+                    Pump();
+                    Capture(main, "theme-editor-images");
+
+                    editor.TrackerImage.Path = tilePath;
+                    Pump();
+                }
+
+                // Clearing one list leaves the other two alone.
+                editor.TrackerImage.ClearCommand.Execute(null);
+                Pump();
+                Check("clearing the tracker row flattens the tracker list",
+                    Application.Current!.Resources["AppTrackerBackground"] is ISolidColorBrush);
+                Check("without touching the other two",
+                    Application.Current!.Resources["AppStartupBackground"] is ImageBrush
+                    && Application.Current!.Resources["AppAlarmBackground"] is ImageBrush);
+                editor.AlarmImage.ClearCommand.Execute(null);
+                Pump();
                 Check("the fit radios appear in image mode",
                     VisibleRadios() == 3 + editor.ImageFits.Count, $"{VisibleRadios()}");
                 Check("the direction radios are gone in image mode",
@@ -2682,18 +2791,20 @@ int anchorToSurviveDisk;
 
                 // A path that does not resolve is reported and falls back, so
                 // the app is still drawable while the user fixes it.
-                editor.BackgroundImagePath = Path.Combine(dataHome, "gone.png");
+                editor.NotesImage.Path = Path.Combine(dataHome, "gone.png");
                 Pump();
-                Check("a broken path is reported in the editor", editor.ImageUnreadable);
+                Check("a broken path is reported in the editor", editor.NotesImage.Unreadable);
+                Check("on its own row only",
+                    !editor.TrackerImage.Unreadable && !editor.AlarmImage.Unreadable);
                 Check("a broken path still paints something",
                     Application.Current!.Resources["AppStartupBackground"] is ISolidColorBrush);
 
                 Check("clearing the image empties the path",
-                    editor.ClearImageCommand.CanExecute(null));
-                editor.ClearImageCommand.Execute(null);
+                    editor.NotesImage.ClearCommand.CanExecute(null));
+                editor.NotesImage.ClearCommand.Execute(null);
                 Pump();
-                Check("a cleared image reports no file", !editor.HasImage);
-                Check("a cleared image is not reported as broken", !editor.ImageUnreadable);
+                Check("a cleared image reports no file", !editor.NotesImage.HasImage);
+                Check("a cleared image is not reported as broken", !editor.NotesImage.Unreadable);
 
                 // Back to a gradient, so the save below carries a background
                 // worth checking on the other side.
@@ -4078,6 +4189,15 @@ if (entry is not null)
     Check("and creates no tracker file until one is asked for",
         !Directory.EnumerateFiles(trackerDir, "*" + TrackerStore.Extension).Any(), trackerDir);
 
+    // The background set in Settings follows the rail: every mode's home
+    // screen carries it, not only the one the app opens on.
+    Check("the tracker list is painted with the home background",
+        PaintsHomeBackground<Daybook.Views.TrackerListView>(trackerWindow, "AppTrackerBackground"));
+    // Its own brush, not the folder list's: each list can take its own image,
+    // and a list bound to the wrong one would show the wrong picture.
+    Check("and not with the folder list's",
+        !PaintsHomeBackground<Daybook.Views.TrackerListView>(trackerWindow, "AppStartupBackground"));
+
     Capture(trackerWindow, "tracker-list-empty");
 
     // ---- Create the first tracker, through the real dialog flow ----
@@ -4100,6 +4220,14 @@ if (entry is not null)
 
     Check("the tracker got its own file",
         Directory.EnumerateFiles(trackerDir, "*" + TrackerStore.Extension).Any(), trackerDir);
+
+    // An open tracker carries the Trackers image too. Tracker mode reopens the
+    // last tracker, so this is the screen the mode is usually on; an image kept
+    // to the list alone was one the user almost never saw.
+    Check("an open tracker is painted with the Trackers background",
+        PaintsHomeBackground<Daybook.Views.TrackerView>(trackerWindow, "AppTrackerBackground"));
+    Check("and not with the flat page colour",
+        !PaintsHomeBackground<Daybook.Views.TrackerView>(trackerWindow, "AppBackground"));
 
     Capture(trackerWindow, "tracker-empty");
 
@@ -6572,6 +6700,9 @@ if (entry is not null)
         banner is not null && banner.GetVisualDescendants().OfType<Button>()
             .Count(b => b.Name == "DismissAlarm" && b.IsEffectivelyVisible) == 0);
 
+    Check("the alarm list is painted with the home background",
+        PaintsHomeBackground<Daybook.Views.AlarmsView>(alarmWindow, "AppAlarmBackground"));
+
     Capture(alarmWindow, "alarms-empty");
 
     // ---- Creating one opens it on its own screen ----
@@ -6721,6 +6852,12 @@ if (entry is not null)
         alarmScreen.Alarm.Delivery is { Notify: false, PlaySound: true, Banner: true });
     Check("and that reached the disk",
         !new AlarmStore(alarmVm.Paths.DataDirectory).Current.Alarms[0].Delivery.Notify);
+
+    // An open alarm carries the Alarms image, the same as the list it came from.
+    Check("an open alarm is painted with the Alarms background",
+        PaintsHomeBackground<Daybook.Views.AlarmView>(alarmWindow, "AppAlarmBackground"));
+    Check("and not with the flat page colour",
+        !PaintsHomeBackground<Daybook.Views.AlarmView>(alarmWindow, "AppBackground"));
 
     Capture(alarmWindow, "alarm-open");
 

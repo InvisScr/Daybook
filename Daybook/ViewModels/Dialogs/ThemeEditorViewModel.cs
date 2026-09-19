@@ -88,6 +88,72 @@ public partial class BackgroundChoiceViewModel : ViewModelBase
 }
 
 /// <summary>
+/// One home screen's image in the theme editor: which file, and whether it will
+/// load. Three of these sit side by side — the folder, tracker and alarm lists
+/// each take their own image — so everything a row needs lives on the row
+/// rather than as three sets of near-identical properties on the editor.
+/// </summary>
+public sealed partial class BackgroundImageSlotViewModel : ViewModelBase
+{
+    private readonly Action _changed;
+
+    public HomeScreen Screen { get; }
+
+    /// <summary>The mode it belongs to, as the rail names it.</summary>
+    public string Label { get; }
+
+    [ObservableProperty] private string _path;
+
+    public BackgroundImageSlotViewModel(HomeScreen screen, string label, string path, Action changed)
+    {
+        Screen = screen;
+        Label = label;
+        _path = path ?? "";
+        _changed = changed;
+    }
+
+    public bool HasImage => !string.IsNullOrWhiteSpace(Path);
+
+    /// <summary>
+    /// Just the file name. The full path goes in the tooltip: this dialog can be
+    /// on screen while somebody is looking over your shoulder, and a home
+    /// directory path says more about you than the file name does.
+    /// </summary>
+    public string FileName => HasImage ? System.IO.Path.GetFileName(Path) : "No image";
+
+    /// <summary>
+    /// True when a path is set but the file will not load. Reported rather than
+    /// corrected — the file may be on a drive that is merely not mounted right
+    /// now, and silently clearing the path would lose the user's choice.
+    /// </summary>
+    public bool Unreadable => HasImage && !StartupBackground.CanLoad(Path);
+
+    partial void OnPathChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasImage));
+        OnPropertyChanged(nameof(FileName));
+        OnPropertyChanged(nameof(Unreadable));
+        _changed();
+    }
+
+    /// <summary>
+    /// Opens the native picker. Choosing image mode is left to the user rather
+    /// than switched automatically — picking a file to look at is not the same
+    /// as deciding to use it, and a picker that silently changed the mode would
+    /// repaint the app out from under a cancelled decision.
+    /// </summary>
+    [RelayCommand]
+    private async Task Choose()
+    {
+        var picked = await FileDialogService.PickImageAsync();
+        if (picked is not null) Path = picked;
+    }
+
+    [RelayCommand]
+    private void Clear() => Path = "";
+}
+
+/// <summary>
 /// Builds or edits a user-defined palette.
 ///
 /// Every change is applied to the whole application immediately: a palette can
@@ -127,7 +193,16 @@ public partial class ThemeEditorViewModel : DialogViewModelBase
     [ObservableProperty] private StartupBackgroundMode _backgroundMode;
     [ObservableProperty] private GradientDirection _gradientDirection;
     [ObservableProperty] private BackgroundImageFit _imageFit;
-    [ObservableProperty] private string _backgroundImagePath = "";
+
+    /// <summary>
+    /// One image per home screen, in rail order. The mode, gradient and fit
+    /// above are shared; only the picture differs.
+    /// </summary>
+    public IReadOnlyList<BackgroundImageSlotViewModel> ImageSlots { get; }
+
+    public BackgroundImageSlotViewModel NotesImage => ImageSlots[0];
+    public BackgroundImageSlotViewModel TrackerImage => ImageSlots[1];
+    public BackgroundImageSlotViewModel AlarmImage => ImageSlots[2];
 
     /// <summary>Solid / Gradient / Image.</summary>
     public ObservableCollection<BackgroundChoiceViewModel> BackgroundModes { get; } = new();
@@ -212,7 +287,19 @@ public partial class ThemeEditorViewModel : DialogViewModelBase
         _backgroundMode = startingPoint.BackgroundMode;
         _gradientDirection = startingPoint.GradientDirection;
         _imageFit = startingPoint.BackgroundImageFit;
-        _backgroundImagePath = startingPoint.BackgroundImage;
+
+        // Built with their stored paths already in place, so none of them
+        // reports a change — and the guard in OnBackgroundChanged would drop it
+        // anyway until loading finishes.
+        ImageSlots = new[]
+        {
+            new BackgroundImageSlotViewModel(HomeScreen.Notes, "Notes",
+                startingPoint.BackgroundImage, OnBackgroundChanged),
+            new BackgroundImageSlotViewModel(HomeScreen.Trackers, "Trackers",
+                startingPoint.TrackerBackgroundImage, OnBackgroundChanged),
+            new BackgroundImageSlotViewModel(HomeScreen.Alarms, "Alarms",
+                startingPoint.AlarmBackgroundImage, OnBackgroundChanged),
+        };
 
         foreach (var mode in new[]
                  {
@@ -270,7 +357,9 @@ public partial class ThemeEditorViewModel : DialogViewModelBase
         BackgroundMode = BackgroundMode,
         GradientTo = Value("GradientTo"),
         GradientDirection = GradientDirection,
-        BackgroundImage = BackgroundImagePath,
+        BackgroundImage = NotesImage.Path,
+        TrackerBackgroundImage = TrackerImage.Path,
+        AlarmBackgroundImage = AlarmImage.Path,
         BackgroundImageFit = ImageFit,
     };
 
@@ -282,35 +371,18 @@ public partial class ThemeEditorViewModel : DialogViewModelBase
     /// <summary>The colour row shown only in gradient mode.</summary>
     public ThemeColorViewModel GradientToColor => Colors.First(c => c.Role == "GradientTo");
 
-    public bool HasImage => !string.IsNullOrWhiteSpace(BackgroundImagePath);
-
-    /// <summary>
-    /// Just the file name. The full path goes in the tooltip: this dialog can be
-    /// on screen while somebody is looking over your shoulder, and a home
-    /// directory path says more about you than the file name does.
-    /// </summary>
-    public string ImageFileName => HasImage
-        ? System.IO.Path.GetFileName(BackgroundImagePath)
-        : "No image chosen";
-
-    /// <summary>
-    /// True when a path is set but the file will not load. Reported rather than
-    /// corrected — the file may be on a drive that is merely not mounted right
-    /// now, and silently clearing the path would lose the user's choice.
-    /// </summary>
-    public bool ImageUnreadable => HasImage && !StartupBackground.CanLoad(BackgroundImagePath);
-
     public string BackgroundAdvice => BackgroundMode switch
     {
         StartupBackgroundMode.Gradient =>
             "The gradient starts from the Page colour above and fades to this one. "
-            + "It paints the folder list only; everywhere else stays flat.",
+            + "It paints the three lists and an open tracker or alarm; an open folder stays flat.",
         StartupBackgroundMode.Image =>
-            "The image is read from where it sits — it is not copied into the vault, "
-            + "so moving or deleting it falls the background back to the Page colour. "
-            + "Folder titles keep their own panel behind them, but the Daybook wordmark "
-            + "sits directly on the image.",
-        _ => "The folder list is painted in the flat Page colour above.",
+            "Each list takes its own image, and one with none chosen stays on the Page colour. "
+            + "Images are read from where they sit — not copied into the vault — so moving "
+            + "or deleting one falls that list back to the Page colour too. Folders, trackers "
+            + "and alarms keep their own panel behind them, but each screen's heading sits "
+            + "directly on the image.",
+        _ => "Every screen is painted in the flat Page colour above.",
     };
 
     partial void OnBackgroundModeChanged(StartupBackgroundMode value)
@@ -338,34 +410,10 @@ public partial class ThemeEditorViewModel : DialogViewModelBase
         OnBackgroundChanged();
     }
 
-    partial void OnBackgroundImagePathChanged(string value)
-    {
-        OnPropertyChanged(nameof(HasImage));
-        OnPropertyChanged(nameof(ImageFileName));
-        OnPropertyChanged(nameof(ImageUnreadable));
-        OnBackgroundChanged();
-    }
-
     private void OnBackgroundChanged()
     {
         if (_loaded) Preview();
     }
-
-    /// <summary>
-    /// Opens the native picker. Choosing image mode is left to the user rather
-    /// than switched automatically — picking a file to look at is not the same
-    /// as deciding to use it, and a picker that silently changed the mode would
-    /// repaint the app out from under a cancelled decision.
-    /// </summary>
-    [RelayCommand]
-    private async Task ChooseImage()
-    {
-        var path = await FileDialogService.PickImageAsync();
-        if (path is not null) BackgroundImagePath = path;
-    }
-
-    [RelayCommand]
-    private void ClearImage() => BackgroundImagePath = "";
 
     // ---- Contrast reporting ------------------------------------------------
 
