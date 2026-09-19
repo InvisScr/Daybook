@@ -53,6 +53,9 @@ public sealed class StatCardOption : ObservableObject
             OnPropertyChanged();
         }
     }
+
+    /// <summary>Re-reads the tick after the item it answers for has changed.</summary>
+    internal void Refresh() => OnPropertyChanged(nameof(IsShown));
 }
 
 /// <summary>
@@ -370,22 +373,33 @@ public partial class TrackerViewModel : ViewModelBase
     public bool ShowGoalIntervalCard => IsCardShown("goalInterval");
 
     /// <summary>
-    /// Whether a card is on. Unknown keys read as shown, which is what makes an
-    /// absent entry mean "visible" rather than needing every card written out.
+    /// Whether a card is on for the active item. Unknown keys read as shown,
+    /// which is what makes an absent entry mean "visible" rather than needing
+    /// every card written out.
     /// </summary>
-    internal bool IsCardShown(string key) => !_data.Ui.HiddenCards.Contains(key);
+    internal bool IsCardShown(string key) => ActiveItem.HiddenCards?.Contains(key) != true;
 
     /// <summary>
-    /// Switches a card on or off and writes it through, so the choice is still
-    /// there the next time the tracker is opened.
+    /// Switches a card on or off for the active item only, and writes it
+    /// through, so the choice is still there the next time the tracker is
+    /// opened. Every other item keeps its own.
     /// </summary>
     internal void SetCardShown(string key, bool shown)
     {
-        var hidden = _data.Ui.HiddenCards;
-        if (shown == !hidden.Contains(key)) return;
+        if (shown == IsCardShown(key)) return;
 
-        if (shown) hidden.RemoveAll(k => k == key);
-        else hidden.Add(key);
+        var item = ActiveItem;
+        if (shown)
+        {
+            item.HiddenCards!.RemoveAll(k => k == key);
+            // Back to nothing at all, so an item with every card showing
+            // carries no field — the same state Normalize leaves it in.
+            if (item.HiddenCards.Count == 0) item.HiddenCards = null;
+        }
+        else
+        {
+            (item.HiddenCards ??= new List<string>()).Add(key);
+        }
 
         Save();
 
@@ -1174,6 +1188,11 @@ public partial class TrackerViewModel : ViewModelBase
         // switching to an item that has not been acknowledged must light its
         // ring again even when the underlying flag never changed value.
         NotifyRings();
+
+        // And the cards, which are chosen per item: each card's visibility and
+        // each tick in the picker now answer for a different item.
+        foreach (var card in CardCatalogue) OnPropertyChanged(card.Property);
+        foreach (var option in Cards) option.Refresh();
     }
 
     /// <summary>

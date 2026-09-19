@@ -4872,10 +4872,63 @@ if (entry is not null)
         Check("and leaves the others alone",
             tracker.ShowTotalCard && tracker.ShowGoalCard && tracker.ShowUnitCard);
 
-        var cardsSaved = reloadStore.OpenUnprotected(reloadStore.ReadFile(tracker.FilePath));
-        Check("and the choice reached disk",
-            cardsSaved.Ui.HiddenCards.SequenceEqual(new[] { "sinceLast" }),
-            string.Join(", ", cardsSaved.Ui.HiddenCards));
+        List<string>? HiddenOnDisk(string itemId) =>
+            reloadStore.OpenUnprotected(reloadStore.ReadFile(tracker.FilePath))
+                .Items.First(i => i.Id == itemId).HiddenCards;
+
+        var cardsItem = tracker.ActiveItem;
+        var otherItem = tracker.Items.First(i => i.Id != cardsItem.Id);
+
+        Check("and the choice reached disk, on the item",
+            HiddenOnDisk(cardsItem.Id)?.SequenceEqual(new[] { "sinceLast" }) == true,
+            string.Join(", ", HiddenOnDisk(cardsItem.Id) ?? new List<string>()));
+        Check("and not on the tracker's other item", HiddenOnDisk(otherItem.Id) is null);
+
+        // ---- Per item ----
+        //
+        // Which cards matter depends on what is being tracked, so switching
+        // item has to switch the cards with it — and a choice made on one item
+        // must leave the other's alone.
+        tracker.ActiveItem = otherItem;
+        Pump();
+        Check("another item still shows the card hidden on the first",
+            tracker.ShowSinceLastCard && sinceLast.IsShown);
+
+        var dailyCard = tracker.Cards.First(c => c.Key == "dailyGoal");
+        dailyCard.IsShown = false;
+        Pump();
+        Check("hiding a card on the second item hides it there",
+            !tracker.ShowDailyGoalCard);
+        Check("and only there",
+            HiddenOnDisk(otherItem.Id)?.SequenceEqual(new[] { "dailyGoal" }) == true
+            && HiddenOnDisk(cardsItem.Id)?.SequenceEqual(new[] { "sinceLast" }) == true,
+            $"{string.Join(",", HiddenOnDisk(otherItem.Id) ?? new List<string>())} | "
+            + string.Join(",", HiddenOnDisk(cardsItem.Id) ?? new List<string>()));
+
+        tracker.ActiveItem = cardsItem;
+        Pump();
+        Check("coming back finds the first item's choice as it was",
+            !tracker.ShowSinceLastCard && tracker.ShowDailyGoalCard);
+        Check("and the picker's ticks follow the item",
+            !sinceLast.IsShown && dailyCard.IsShown);
+
+        // The drawn card, not just the property: a notification that was never
+        // raised leaves the binding showing the previous item's state.
+        var sinceLastDrawn = trackerWindow.GetVisualDescendants().OfType<TextBlock>()
+            .FirstOrDefault(t => t.Text == "Time since last")
+            ?.GetVisualAncestors().OfType<Border>().FirstOrDefault(b => b.Classes.Contains("stat"));
+        Check("and the card on screen follows too", sinceLastDrawn?.IsEffectivelyVisible == false);
+
+        tracker.ActiveItem = otherItem;
+        Pump();
+        Check("and flips back with the item", sinceLastDrawn?.IsEffectivelyVisible == true);
+        dailyCard.IsShown = true;
+        Pump();
+        Check("showing it again leaves the item with no field at all",
+            HiddenOnDisk(otherItem.Id) is null);
+
+        tracker.ActiveItem = cardsItem;
+        Pump();
 
         Capture(trackerWindow, "tracker-cards-hidden");
 
@@ -4883,16 +4936,12 @@ if (entry is not null)
         // would grow a duplicate on every repaint that re-set the tick box.
         sinceLast.IsShown = false;
         Pump();
-        Check("hiding twice is not two entries",
-            reloadStore.OpenUnprotected(reloadStore.ReadFile(tracker.FilePath))
-                .Ui.HiddenCards.Count == 1);
+        Check("hiding twice is not two entries", HiddenOnDisk(cardsItem.Id)?.Count == 1);
 
         sinceLast.IsShown = true;
         Pump();
         Check("showing it again brings it back", tracker.ShowSinceLastCard);
-        Check("and clears it from the file",
-            reloadStore.OpenUnprotected(reloadStore.ReadFile(tracker.FilePath))
-                .Ui.HiddenCards.Count == 0);
+        Check("and clears it from the file", HiddenOnDisk(cardsItem.Id) is null);
     }
 
     Capture(trackerWindow, "tracker-graphs");

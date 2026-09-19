@@ -2265,6 +2265,42 @@ if (!OperatingSystem.IsWindows())
     Check("an empty tracker gains an item to log into", empty.Items.Count == 1);
     Check("and an active item that resolves", empty.ActiveItem is not null);
 
+    // Hidden cards, from when they were one list for the whole tracker. Handed
+    // to every item so nothing that was switched off reappears, merged with any
+    // the item already had, and then gone from the tracker for good — left in
+    // place it would go on re-hiding cards on every load.
+    {
+        var legacyJson = """
+            { "items": [ { "id": "a", "name": "A" },
+                         { "id": "b", "name": "B", "hiddenCards": ["unit", "unit", " "] } ],
+              "ui": { "hiddenCards": ["sinceLast", "", "sinceLast"] } }
+            """;
+        var legacy = JsonSerializer.Deserialize<TrackerData>(legacyJson)!.Normalize();
+        var a = legacy.Items.First(i => i.Id == "a");
+        var b = legacy.Items.First(i => i.Id == "b");
+
+        Check("a tracker-wide hidden card is hidden on every item",
+            a.HiddenCards?.SequenceEqual(new[] { "sinceLast" }) == true
+            && b.HiddenCards?.Contains("sinceLast") == true,
+            $"{string.Join(",", a.HiddenCards ?? new())} | {string.Join(",", b.HiddenCards ?? new())}");
+        Check("merged with what an item already hid, without duplicates or blanks",
+            b.HiddenCards?.OrderBy(k => k).SequenceEqual(new[] { "sinceLast", "unit" }) == true,
+            string.Join(",", b.HiddenCards ?? new()));
+        Check("and the tracker-wide list is gone", legacy.Ui.HiddenCards is null);
+
+        var written = JsonSerializer.Serialize(legacy, new JsonSerializerOptions
+        {
+            DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
+        });
+        var reread = JsonSerializer.Deserialize<TrackerData>(written)!;
+        Check("so it is not written back to the file", reread.Ui.HiddenCards is null, written);
+
+        // An item with nothing hidden carries no field, so trackers that never
+        // touch the picker are unchanged on disk.
+        Check("an item with every card showing stores nothing",
+            new TrackerData().Normalize().Items[0].HiddenCards is null);
+    }
+
     // Units and amounts, with every way a hand-edited file can get them wrong.
     // NaN is the one that matters: it is not merely a bad number, it spreads —
     // one of these in a Sum makes every statistic on the screen read as nothing

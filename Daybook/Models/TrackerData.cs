@@ -101,10 +101,14 @@ public sealed class TrackerData
         Items ??= new List<TrackerItem>();
         Logs ??= new List<TrackerLog>();
         Ui ??= new TrackerUiState();
-        Ui.HiddenCards = (Ui.HiddenCards ?? new List<string>())
-            .Where(k => !string.IsNullOrWhiteSpace(k))
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
+
+        // Hidden cards were once one list for the whole tracker. Handed to
+        // every item rather than dropped, so a card someone had switched off
+        // stays off on each item instead of reappearing everywhere — and then
+        // removed, so the old list cannot go on overriding choices made per
+        // item afterwards.
+        var legacyHidden = Ui.HiddenCards;
+        Ui.HiddenCards = null;
 
         if (string.IsNullOrWhiteSpace(Title)) Title = DefaultTitle;
 
@@ -143,6 +147,15 @@ public sealed class TrackerData
             // keeps a value the app silently ignores, and the next reader has no
             // way to tell a typo from a setting.
             item.DailyGoalKind = Models.DailyGoals.Format(item.DailyGoalReading);
+
+            // Blank and duplicate keys dropped, and an empty list stored as
+            // nothing, so an item with every card showing carries no field.
+            var hidden = (item.HiddenCards ?? Enumerable.Empty<string>())
+                .Concat(legacyHidden ?? Enumerable.Empty<string>())
+                .Where(k => !string.IsNullOrWhiteSpace(k))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            item.HiddenCards = hidden.Count == 0 ? null : hidden;
         }
 
         var fallbackItemId = Items[0].Id;
@@ -289,6 +302,21 @@ public sealed class TrackerItem : ObservableObject
     }
 
     [JsonIgnore] public DailyGoalKind DailyGoalReading => Models.DailyGoals.Parse(DailyGoalKind);
+
+    /// <summary>
+    /// The keys of the stat cards switched off for this item, or null when
+    /// every card is showing.
+    ///
+    /// Per item rather than per tracker, because which figures matter depends
+    /// on what is being tracked: "Time since last" is the whole point of one
+    /// item and noise on the next, and a tracker-wide choice made that
+    /// impossible to express.
+    ///
+    /// Hidden rather than shown, so a card added in a later version arrives
+    /// visible rather than silently absent. Keys this build does not recognise
+    /// are kept, so an older build saving the file cannot un-hide a newer card.
+    /// </summary>
+    [JsonPropertyName("hiddenCards")] public List<string>? HiddenCards { get; set; }
 }
 
 /// <summary>A single logged entry.</summary>
@@ -371,19 +399,12 @@ public sealed class TrackerUiState
     [JsonPropertyName("avgWindow")] public int AverageWindowDays { get; set; } = 7;
 
     /// <summary>
-    /// The keys of the stat cards the user has switched off.
-    ///
-    /// Hidden rather than shown, deliberately. An empty list — which is what
-    /// every tracker written before this existed has — means every card is on,
-    /// so no migration is needed and no file has to be rewritten. It also means
-    /// a card added in a later version arrives visible instead of silently
-    /// absent from every tracker that predates it.
-    ///
-    /// Keys this build does not recognise are kept rather than dropped, so a
-    /// tracker opened by an older build and saved again comes back with the
-    /// newer cards still hidden.
+    /// Where hidden cards were kept when they applied to the whole tracker.
+    /// Read only so <see cref="TrackerData.Normalize"/> can hand them to every
+    /// item, then cleared — null is left out of the file, so it is never
+    /// written again. See <see cref="TrackerItem.HiddenCards"/>.
     /// </summary>
-    [JsonPropertyName("hiddenCards")] public List<string> HiddenCards { get; set; } = new();
+    [JsonPropertyName("hiddenCards")] public List<string>? HiddenCards { get; set; }
 }
 
 /// <summary>
