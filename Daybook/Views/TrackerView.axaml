@@ -639,6 +639,15 @@
                                 IsVisible="{Binding ShowGoalRing}" />
                     </Panel>
 
+                    <Border Name="ProjectionCard" Classes="card stat"
+                            IsVisible="{Binding ShowProjectionCard}"
+                            ToolTip.Tip="At this rate: today so far, plus what you usually log between now and midnight, scaled by today's pace">
+                        <StackPanel Spacing="4">
+                            <TextBlock Classes="statLabel" Text="By midnight" />
+                            <TextBlock Classes="stat" Text="{Binding ProjectionText}" />
+                        </StackPanel>
+                    </Border>
+
                     <!-- The daily goal rings its own card rather than sharing
                          the interval goal's flag. The two are independent — an
                          item may have either, both or neither — and one shared

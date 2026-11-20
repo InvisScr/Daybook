@@ -3150,6 +3150,82 @@ if (!OperatingSystem.IsWindows())
     Check("a missing stored window falls back to today", StatWindow.Parse(null) == StatWindow.Today);
 }
 
+// ---- Midnight projection ----
+//
+// "At this rate, you'd have n by midnight." A straight line through today's
+// hours would count the night as hours still being logged. The projection takes
+// the rest of the day from history instead, where the hours spent asleep are
+// empty, and scales it by today's pace.
+{
+    TrackerLog At(DateTimeOffset at, double? amount = null, bool? known = null) =>
+        new() { ItemId = "x", Timestamp = at, Amount = amount, TimeKnown = known };
+
+    // Fourteen days, one entry an hour from 8am to 9pm and nothing overnight:
+    // a usual day of 14, eight of them after 2pm.
+    List<TrackerLog> Waking(double? amount = null)
+    {
+        var list = new List<TrackerLog>();
+        for (var day = 1; day <= 14; day++)
+            for (var hour = 8; hour <= 21; hour++)
+                list.Add(At(When(2026, 4, day, hour, 0), amount));
+        return list;
+    }
+
+    List<TrackerLog> WithToday(List<TrackerLog> history, int count, double? amount = null)
+    {
+        var list = history.ToList();
+        for (var i = 0; i < count; i++)
+            list.Add(At(When(2026, 4, 15, 8 + i % 6, 5 * (i / 6)), amount));
+        return list;
+    }
+
+    var twoPm = When(2026, 4, 15, 14, 0);
+
+    var onPace = TrackerStats.ProjectedByMidnight(WithToday(Waking(), 6), twoPm);
+    Check("on a usual day's pace, the projection is a usual day",
+        Near(onPace, 14), $"got {onPace}");
+    Check("not the straight line through the hours so far, which counts the night",
+        onPace is { } p1 && Math.Abs(p1 - 6.0 / 14 * 24) > 1);
+
+    var busy = TrackerStats.ProjectedByMidnight(WithToday(Waking(), 12), twoPm);
+    Check("twice the usual pace projects above a usual day",
+        busy is > 14 and < 12 + 2 * 8, $"got {busy}");
+
+    // At 8:30 one entry is twice the usual half. Without damping that would
+    // double the rest of the day and project 28.
+    var early = TrackerStats.ProjectedByMidnight(
+        WithToday(Waking(), 0).Append(At(When(2026, 4, 15, 8, 5))).ToList(),
+        When(2026, 4, 15, 8, 30));
+    Check("one early entry does not double the projection",
+        early is > 14 and < 21, $"got {early}");
+
+    var late = TrackerStats.ProjectedByMidnight(WithToday(Waking(), 10), When(2026, 4, 15, 23, 0));
+    Check("after the usual last entry, nothing more is projected",
+        Near(late, 10), $"got {late}");
+
+    Check("no projection for a tracker begun today",
+        TrackerStats.ProjectedByMidnight(new[] { At(When(2026, 4, 15, 9, 0)) }, twoPm) is null);
+    Check("no projection from history that never says when",
+        TrackerStats.ProjectedByMidnight(
+            new[] { At(When(2026, 4, 14, 9, 0), known: false), At(When(2026, 4, 15, 9, 0)) },
+            twoPm) is null);
+
+    var quarters = TrackerStats.ProjectedByMidnight(WithToday(Waking(0.25), 12, 0.25), twoPm);
+    Check("amounts scale the projection, not change its shape",
+        busy is { } b && Near(quarters, b * 0.25), $"got {quarters} against {busy}");
+
+    // A tracker started at 8am counts its first day as a whole day. Starting
+    // the history at the entry would make two days of 14 into 1⅔ days and read
+    // a usual day of 16.8. Two days, because a single partial one is floored to
+    // a whole day anyway and would hide the difference.
+    var twoDays = TrackerStats.ProjectedByMidnight(
+        new[] { 13, 14 }.SelectMany(d => Enumerable.Range(8, 14)
+            .Select(h => At(When(2026, 4, d, h, 0)))).ToList(),
+        When(2026, 4, 15, 0, 30));
+    Check("history begun at 8am counts its first day as a whole day",
+        Near(twoDays, 14), $"got {twoDays}");
+}
+
 // ---- Elapsed-time wording ----
 {
     Check("seconds alone under a minute",

@@ -377,6 +377,103 @@ public static class TrackerStats
     }
 
     /// <summary>
+    /// How many days back the midnight projection looks for a usual day. A
+    /// whole number of weeks, so no weekday counts more than another.
+    /// </summary>
+    private const int ProjectionHistoryDays = 28;
+
+    /// <summary>
+    /// How strongly the projection's pace is pulled toward 1, as a share of a
+    /// usual day. See <see cref="ProjectedByMidnight"/>.
+    ///
+    /// Set from a backtest on a real tracker, not by taste: four weeks of
+    /// projections at hours from 8am to 10pm, each made from only the entries
+    /// logged before it, scored against how the day really ended. The more the
+    /// projection trusted today's pace, the worse it did. At 0.1 it lost to a
+    /// straight line at 8am. A whole usual day comes within about a third of an
+    /// entry of ignoring pace altogether, while still answering "at this rate"
+    /// on a day that is clearly running ahead or behind.
+    /// </summary>
+    private const double PaceDamping = 1.0;
+
+    /// <summary>
+    /// What today's total will probably be at midnight, or null when there is
+    /// no history to judge by.
+    ///
+    /// Not a straight line. Today's total divided by the hours so far and
+    /// multiplied out to 24 assumes logging continues through the night. The
+    /// hours someone usually sleeps would count as hours they are still going,
+    /// and the projection would overshoot every evening. Instead the rest of the
+    /// day is taken from history: what is usually logged between this moment and
+    /// midnight, which is about zero across hours usually spent asleep. That
+    /// figure is scaled by today's pace, so a busy day projects higher than a
+    /// quiet one:
+    ///
+    ///   projection = today + usualRest × (today + c) / (usualSoFar + c)
+    ///
+    /// <c>c</c> is a usual day (<see cref="PaceDamping"/>). It steadies the pace
+    /// early in the morning, when one entry against a usual half would
+    /// otherwise read as twice the pace and double the rest of the day. As the
+    /// day fills in, its effect shrinks on its own, with no threshold where the
+    /// projection jumps.
+    ///
+    /// History is the days before today, never today, which would otherwise
+    /// count toward its own baseline. It covers at most
+    /// <see cref="ProjectionHistoryDays"/> days and starts no earlier than the
+    /// first entry's day, for the reasons in <see cref="AveragePerDay"/>. The
+    /// <em>shape</em> of a day comes only from entries with a known time. Those
+    /// without one still count toward how much a usual day holds; they just
+    /// cannot say when.
+    /// </summary>
+    public static double? ProjectedByMidnight(IEnumerable<TrackerLog> logs, DateTimeOffset now)
+    {
+        var all = logs as IReadOnlyCollection<TrackerLog> ?? logs.ToList();
+        if (all.Count == 0) return null;
+
+        var todayStart = new DateTimeOffset(now.Date, now.Offset);
+        var first = all.Min(l => l.Timestamp);
+        if (first >= todayStart) return null;
+
+        // Whole days, from the midnight that began the first entry's day. A
+        // usual day has a shape, and an entry logged at 8am says nothing about
+        // that morning having been missed: starting at the entry would count the
+        // first day as a fraction of a day and inflate every figure built on it.
+        var historyStart = todayStart.AddDays(-ProjectionHistoryDays);
+        var firstDay = new DateTimeOffset(first.Date, first.Offset);
+        if (firstDay > historyStart) historyStart = firstDay;
+        var historyDays = Math.Max(MinimumDenominatorDays, (todayStart - historyStart).TotalDays);
+
+        var history = all.Where(l => l.Timestamp >= historyStart && l.Timestamp < todayStart).ToList();
+        var usualDay = history.Sum(l => l.Value) / historyDays;
+
+        var today = Total(all, StatWindow.Today, now);
+        if (usualDay <= 0) return Finite(today);
+
+        var hours = new double[24];
+        foreach (var log in history.Where(l => l.HasKnownTime))
+            hours[log.Timestamp.Hour] += log.Value;
+        var shaped = hours.Sum();
+        if (shaped <= 0) return null;
+
+        // The share of a usual day that falls before this moment, splitting the
+        // current hour by how far into it we are so the figure moves smoothly
+        // instead of jumping on the hour.
+        var into = now.TimeOfDay;
+        var before = 0.0;
+        for (var h = 0; h < into.Hours; h++) before += hours[h];
+        before += hours[into.Hours] * (into.TotalHours - into.Hours);
+
+        var usualSoFar = usualDay * before / shaped;
+        var usualRest = usualDay - usualSoFar;
+        var c = PaceDamping * usualDay;
+        var pace = (today + c) / (usualSoFar + c);
+
+        return Finite(today + usualRest * pace);
+
+        static double? Finite(double value) => double.IsFinite(value) ? value : null;
+    }
+
+    /// <summary>
     /// The shortest a bar representing at least one entry may be drawn.
     ///
     /// Scaled purely by proportion, a single entry beside an hour holding a

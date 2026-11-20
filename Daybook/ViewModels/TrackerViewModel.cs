@@ -354,6 +354,7 @@ public partial class TrackerViewModel : ViewModelBase
         new StatCardInfo("goal", "Goal remaining", nameof(ShowGoalCard)),
         new StatCardInfo("goalMet", "Goal met", nameof(ShowGoalMetCard)),
         new StatCardInfo("dailyGoal", "Daily goal", nameof(ShowDailyGoalCard)),
+        new StatCardInfo("projection", "By midnight", nameof(ShowProjectionCard)),
         new StatCardInfo("unit", "Unit", nameof(ShowUnitCard)),
         new StatCardInfo("goalInterval", "Goal interval", nameof(ShowGoalIntervalCard)),
     };
@@ -369,6 +370,7 @@ public partial class TrackerViewModel : ViewModelBase
     public bool ShowGoalCard => IsCardShown("goal");
     public bool ShowGoalMetCard => IsCardShown("goalMet");
     public bool ShowDailyGoalCard => IsCardShown("dailyGoal");
+    public bool ShowProjectionCard => IsCardShown("projection");
     public bool ShowUnitCard => IsCardShown("unit");
     public bool ShowGoalIntervalCard => IsCardShown("goalInterval");
 
@@ -1344,6 +1346,13 @@ public partial class TrackerViewModel : ViewModelBase
     [ObservableProperty] private string _goalMetText = "No goal";
 
     /// <summary>
+    /// Where today's total is heading by midnight. See
+    /// <see cref="TrackerStats.ProjectedByMidnight"/> for why it is not a
+    /// straight line.
+    /// </summary>
+    [ObservableProperty] private string _projectionText = "—";
+
+    /// <summary>
     /// Whether the *interval* goal has elapsed. Kept distinct from
     /// <see cref="IsDailyGoalReached"/> rather than merged into one flag: the
     /// two goals are independent, and a single flag would put a ring around a
@@ -1733,6 +1742,12 @@ public partial class TrackerViewModel : ViewModelBase
         GoalRemainingText = remaining is { } left ? Describe(left) : "No goal";
         IsGoalReached = goal > 0 && remaining == TimeSpan.Zero;
         GoalMetText = goal <= 0 ? "No goal" : IsGoalReached ? "Yes" : "Not yet";
+
+        // Here rather than in RefreshStats: the projection moves with the time
+        // of day as well as with what is logged.
+        ProjectionText = TrackerStats.ProjectedByMidnight(logs, now) is { } projected
+            ? "≈ " + WithUnit(projected.ToString(TrackerStats.TotalFormat))
+            : "—";
     }
 
     private string Format(double? average) =>

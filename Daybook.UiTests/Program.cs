@@ -4979,6 +4979,85 @@ if (entry is not null)
         Pump();
         Check("showing it again brings it back", tracker.ShowSinceLastCard);
         Check("and clears it from the file", HiddenOnDisk(cardsItem.Id) is null);
+
+        // ---- By midnight ----
+        //
+        // The projection card: drawn, its number inside it, and moving with the
+        // time of day rather than only when something is logged. Compared with
+        // the statistic itself, so this proves the wiring, which is what the
+        // harness is for. The arithmetic is tested in Daybook.Tests.
+        {
+            var projectionCard = trackerWindow.GetVisualDescendants().OfType<Border>()
+                .FirstOrDefault(b => b.Name == "ProjectionCard");
+            Check("the by-midnight card is on screen", projectionCard?.IsEffectivelyVisible == true);
+
+            var value = projectionCard?.GetVisualDescendants().OfType<TextBlock>()
+                .FirstOrDefault(t => t.Classes.Contains("stat"));
+            if (projectionCard is not null && value?.TranslatePoint(default, projectionCard) is { } at)
+            {
+                var bottom = at.Y + value.Bounds.Height;
+                var right = at.X + value.Bounds.Width;
+                Check("its number fits inside the card",
+                    bottom <= projectionCard.Bounds.Height && right <= projectionCard.Bounds.Width,
+                    $"ends at {right:F0}x{bottom:F0} of {projectionCard.Bounds.Width:F0}x{projectionCard.Bounds.Height:F0}");
+            }
+            else
+            {
+                Check("the by-midnight card has a number to measure", false);
+            }
+
+            var logsOf = typeof(TrackerViewModel).GetProperty("ActiveLogs",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            string Expected(DateTimeOffset at) =>
+                TrackerStats.ProjectedByMidnight((IReadOnlyList<TrackerLog>)logsOf.GetValue(tracker)!, at)
+                    is { } n
+                    ? "≈ " + (tracker.ActiveItem.Unit is { } u
+                        ? $"{n.ToString(TrackerStats.TotalFormat)} {u}"
+                        : n.ToString(TrackerStats.TotalFormat))
+                    : "—";
+
+            // A day of history to project from, logged through the real command
+            // with the clock moved. Ten days ahead, so these two are certainly
+            // the latest entries and two undos remove exactly them, leaving the
+            // rest of the harness the data it expects.
+            var ticking = tracker.IsTicking;
+            var realClock = tracker.Clock;
+            var day = new DateTimeOffset(DateTimeOffset.Now.Date.AddDays(10), DateTimeOffset.Now.Offset);
+            var countBefore = ((IReadOnlyList<TrackerLog>)logsOf.GetValue(tracker)!).Count;
+            foreach (var hour in new[] { 9, 20 })
+            {
+                tracker.Clock = () => day.AddDays(-1).AddHours(hour);
+                tracker.Activate();
+                tracker.LogEntry(1);
+            }
+            var morning = day.AddHours(6);
+            var evening = day.AddHours(22);
+
+            tracker.Clock = () => morning;
+            tracker.Activate();
+            Pump();
+            var atMorning = tracker.ProjectionText;
+            Check("at 6am the card reads the projection for 6am",
+                atMorning == Expected(morning), $"{atMorning} vs {Expected(morning)}");
+
+            tracker.Clock = () => evening;
+            tracker.Activate();
+            Pump();
+            Check("and at 10pm the projection for 10pm",
+                tracker.ProjectionText == Expected(evening), $"{tracker.ProjectionText} vs {Expected(evening)}");
+            Check("which is a different figure, so the card follows the clock",
+                tracker.ProjectionText != atMorning, $"{atMorning} then {tracker.ProjectionText}");
+            Check("and the drawn text with it", value?.Text == tracker.ProjectionText, value?.Text);
+
+            tracker.UndoLastCommand.Execute(null);
+            tracker.UndoLastCommand.Execute(null);
+            tracker.Clock = realClock;
+            tracker.Activate();
+            if (!ticking) tracker.Deactivate();
+            Pump();
+            Check("and the history logged for it is gone again",
+                ((IReadOnlyList<TrackerLog>)logsOf.GetValue(tracker)!).Count == countBefore);
+        }
     }
 
     Capture(trackerWindow, "tracker-graphs");
