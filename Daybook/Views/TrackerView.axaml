@@ -641,9 +641,12 @@
 
                     <Border Name="ProjectionCard" Classes="card stat"
                             IsVisible="{Binding ShowProjectionCard}"
-                            ToolTip.Tip="At this rate: today so far, plus what you usually log between now and midnight, scaled by today's pace">
+                            ToolTip.Tip="Today so far, plus what you usually log between now and midnight. Pace scales that by how today is going; usual leaves it as it is.">
                         <StackPanel Spacing="4">
-                            <TextBlock Classes="statLabel" Text="By midnight" />
+                            <ComboBox Name="ProjectionMethodBox"
+                                      ItemsSource="{Binding ProjectionChoices}"
+                                      SelectedItem="{Binding ProjectionChoice, Mode=TwoWay}"
+                                      HorizontalAlignment="Stretch" />
                             <TextBlock Classes="stat" Text="{Binding ProjectionText}" />
                         </StackPanel>
                     </Border>

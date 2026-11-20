@@ -147,6 +147,7 @@ public sealed class TrackerData
             // keeps a value the app silently ignores, and the next reader has no
             // way to tell a typo from a setting.
             item.DailyGoalKind = Models.DailyGoals.Format(item.DailyGoalReading);
+            item.Projection = Models.ProjectionMethods.Format(item.ProjectionReading);
 
             // Blank and duplicate keys dropped, and an empty list stored as
             // nothing, so an item with every card showing carries no field.
@@ -302,6 +303,16 @@ public sealed class TrackerItem : ObservableObject
     }
 
     [JsonIgnore] public DailyGoalKind DailyGoalReading => Models.DailyGoals.Parse(DailyGoalKind);
+
+    /// <summary>
+    /// How this item's "By midnight" card projects, as the stored word, or
+    /// null for the default. Per item, because which method suits depends on
+    /// what is tracked: a steady habit and a burst late at night are not
+    /// predicted the same way well.
+    /// </summary>
+    [JsonPropertyName("projection")] public string? Projection { get; set; }
+
+    [JsonIgnore] public ProjectionMethod ProjectionReading => Models.ProjectionMethods.Parse(Projection);
 
     /// <summary>
     /// The keys of the stat cards switched off for this item, or null when
@@ -462,6 +473,50 @@ public static class DailyGoals
         DailyGoalKind.AtMost => "At most",
         DailyGoalKind.Exactly => "Exactly",
         _ => "At least",
+    };
+}
+
+/// <summary>
+/// How the "By midnight" card works out the rest of the day.
+/// See <see cref="Services.TrackerStats.ProjectedByMidnight"/>.
+/// </summary>
+public enum ProjectionMethod
+{
+    /// <summary>
+    /// The usual rest of the day, scaled by how today is running against a
+    /// usual day so far. What "at this rate" means.
+    /// </summary>
+    AtThisRate,
+
+    /// <summary>
+    /// The usual rest of the day as it is, whatever today has been like.
+    /// Steadier, and on a real tracker slightly the more accurate.
+    /// </summary>
+    UsualDay,
+}
+
+/// <summary>
+/// Parsing and formatting for <see cref="ProjectionMethod"/>, stored as a word
+/// for the same reason <see cref="DailyGoals"/> is. The default is stored as
+/// nothing at all, so an item that never changes it carries no field, and
+/// anything unrecognised reads as the default.
+/// </summary>
+public static class ProjectionMethods
+{
+    public static ProjectionMethod Parse(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        "usual" => ProjectionMethod.UsualDay,
+        _ => ProjectionMethod.AtThisRate,
+    };
+
+    public static string? Format(ProjectionMethod method) =>
+        method == ProjectionMethod.UsualDay ? "usual" : null;
+
+    /// <summary>How the method names itself in the card's drop-down.</summary>
+    public static string Describe(ProjectionMethod method) => method switch
+    {
+        ProjectionMethod.UsualDay => "Midnight, usual",
+        _ => "Midnight, pace",
     };
 }
 

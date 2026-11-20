@@ -77,6 +77,12 @@ public sealed record DailyGoalKindOption(string Label, DailyGoalKind Kind)
     public override string ToString() => Label;
 }
 
+/// <summary>One way of projecting to midnight, as the card's drop-down offers it.</summary>
+public sealed record ProjectionMethodOption(string Label, ProjectionMethod Method)
+{
+    public override string ToString() => Label;
+}
+
 /// <summary>One row in the day's log.</summary>
 public sealed partial class TrackerEntryViewModel : ViewModelBase
 {
@@ -281,6 +287,19 @@ public partial class TrackerViewModel : ViewModelBase
     /// <summary>Which way that figure is read: reach it, stay under it, or land on it.</summary>
     [ObservableProperty] private DailyGoalKindOption _dailyGoalReading;
 
+    /// <summary>How the active item's "By midnight" card projects.</summary>
+    [ObservableProperty] private ProjectionMethodOption _projectionChoice;
+
+    /// <summary>
+    /// The two methods, built once, for the reason <see cref="DailyGoalKinds"/>
+    /// is: replacing entries in a bound collection clears the selection.
+    /// </summary>
+    public IReadOnlyList<ProjectionMethodOption> ProjectionChoices { get; } = new[]
+    {
+        new ProjectionMethodOption(Models.ProjectionMethods.Describe(ProjectionMethod.AtThisRate), ProjectionMethod.AtThisRate),
+        new ProjectionMethodOption(Models.ProjectionMethods.Describe(ProjectionMethod.UsualDay), ProjectionMethod.UsualDay),
+    };
+
     /// <summary>
     /// The three readings, built once. Fixed rather than rebuilt per item for
     /// the same reason <see cref="CountWindows"/> is: replacing entries in a
@@ -441,6 +460,7 @@ public partial class TrackerViewModel : ViewModelBase
 
         var stored = StatWindow.Parse(data.Ui.CountWindow);
         _dailyGoalReading = ReadingFor(data.ActiveItem);
+        _projectionChoice = MethodFor(data.ActiveItem);
         _countWindow = CountWindows.FirstOrDefault(o => o.Window == stored) ?? CountWindows[0];
         _averageWindow = AverageWindows.FirstOrDefault(
             o => o.Window.Days == data.Ui.AverageWindowDays) ?? AverageWindows[0];
@@ -1066,6 +1086,7 @@ public partial class TrackerViewModel : ViewModelBase
         GoalMinutes = item.GoalMinutes % 60;
         DailyGoal = (decimal)item.DailyGoal;
         DailyGoalReading = ReadingFor(item);
+        ProjectionChoice = MethodFor(item);
         Unit = item.Unit ?? "";
 
         // The amount box starts where the last entry left it rather than at one,
@@ -1166,6 +1187,18 @@ public partial class TrackerViewModel : ViewModelBase
     /// </summary>
     private DailyGoalKindOption ReadingFor(TrackerItem item) =>
         DailyGoalKinds.FirstOrDefault(o => o.Kind == item.DailyGoalReading) ?? DailyGoalKinds[0];
+
+    private ProjectionMethodOption MethodFor(TrackerItem item) =>
+        ProjectionChoices.FirstOrDefault(o => o.Method == item.ProjectionReading) ?? ProjectionChoices[0];
+
+    partial void OnProjectionChoiceChanged(ProjectionMethodOption value)
+    {
+        if (_loadingItem || value is null) return;
+
+        ActiveItem.Projection = Models.ProjectionMethods.Format(value.Method);
+        Save();
+        RefreshElapsed();
+    }
 
     partial void OnDailyGoalReadingChanged(DailyGoalKindOption value)
     {
@@ -1745,7 +1778,7 @@ public partial class TrackerViewModel : ViewModelBase
 
         // Here rather than in RefreshStats: the projection moves with the time
         // of day as well as with what is logged.
-        ProjectionText = TrackerStats.ProjectedByMidnight(logs, now) is { } projected
+        ProjectionText = TrackerStats.ProjectedByMidnight(logs, now, ActiveItem.ProjectionReading) is { } projected
             ? "≈ " + WithUnit(projected.ToString(TrackerStats.TotalFormat))
             : "—";
     }

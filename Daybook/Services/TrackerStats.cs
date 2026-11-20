@@ -425,7 +425,15 @@ public static class TrackerStats
     /// without one still count toward how much a usual day holds; they just
     /// cannot say when.
     /// </summary>
-    public static double? ProjectedByMidnight(IEnumerable<TrackerLog> logs, DateTimeOffset now)
+    /// <param name="method">
+    /// <see cref="ProjectionMethod.UsualDay"/> leaves today's pace out: the
+    /// projection is today plus the usual rest of the day as it stands. On the
+    /// backtest that set <see cref="PaceDamping"/> this was slightly the more
+    /// accurate of the two, at the cost of not answering "at this rate".
+    /// </param>
+    public static double? ProjectedByMidnight(
+        IEnumerable<TrackerLog> logs, DateTimeOffset now,
+        ProjectionMethod method = ProjectionMethod.AtThisRate)
     {
         var all = logs as IReadOnlyCollection<TrackerLog> ?? logs.ToList();
         if (all.Count == 0) return null;
@@ -466,7 +474,7 @@ public static class TrackerStats
         var usualSoFar = usualDay * before / shaped;
         var usualRest = usualDay - usualSoFar;
         var c = PaceDamping * usualDay;
-        var pace = (today + c) / (usualSoFar + c);
+        var pace = method == ProjectionMethod.UsualDay ? 1 : (today + c) / (usualSoFar + c);
 
         return Finite(today + usualRest * pace);
 

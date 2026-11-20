@@ -3214,6 +3214,44 @@ if (!OperatingSystem.IsWindows())
     Check("amounts scale the projection, not change its shape",
         busy is { } b && Near(quarters, b * 0.25), $"got {quarters} against {busy}");
 
+    // "As usual" leaves today's pace out: the usual rest of the day, added to
+    // today as it stands. Same history, so the two methods can be told apart.
+    var usual = ProjectionMethod.UsualDay;
+    Check("as usual, a busy afternoon adds only the usual rest of the day",
+        Near(TrackerStats.ProjectedByMidnight(WithToday(Waking(), 12), twoPm, usual), 12 + 8),
+        $"got {TrackerStats.ProjectedByMidnight(WithToday(Waking(), 12), twoPm, usual)}");
+    Check("where at this rate it adds more",
+        busy is > 20, $"got {busy}");
+    Check("as usual, on a usual day's pace, the two agree",
+        Near(TrackerStats.ProjectedByMidnight(WithToday(Waking(), 6), twoPm, usual), 14));
+    Check("as usual, a tracker begun today still has no projection",
+        TrackerStats.ProjectedByMidnight(new[] { At(When(2026, 4, 15, 9, 0)) }, twoPm, usual) is null);
+
+    // Stored per item, as a word, and as nothing at all for the default.
+    var methods = new TrackerData
+    {
+        Items =
+        {
+            new TrackerItem { Id = "a", Name = "Default" },
+            new TrackerItem { Id = "b", Name = "Usual", Projection = "  USUAL " },
+            new TrackerItem { Id = "c", Name = "Junk", Projection = "sideways" },
+            new TrackerItem { Id = "d", Name = "Explicit default", Projection = "rate" },
+        },
+    }.Normalize();
+    Check("an item that never chose stores no projection field",
+        methods.Items[0].Projection is null && methods.Items[0].ProjectionReading == ProjectionMethod.AtThisRate);
+    Check("an oddly-cased choice is rewritten as the word it was read as",
+        methods.Items[1].Projection == "usual" && methods.Items[1].ProjectionReading == ProjectionMethod.UsualDay,
+        methods.Items[1].Projection);
+    Check("and a word the app does not know reads as the default, and is dropped",
+        methods.Items[2].Projection is null && methods.Items[3].Projection is null);
+    var methodsJson = JsonSerializer.Serialize(methods, VaultFileIo.Json);
+    Check("which leaves no projection key in the file for a default item",
+        System.Text.RegularExpressions.Regex.Matches(methodsJson, "\"projection\"").Count == 1, methodsJson.Length.ToString());
+    Check("and the choice survives a round trip",
+        JsonSerializer.Deserialize<TrackerData>(methodsJson)!.Normalize().Items[1].ProjectionReading
+            == ProjectionMethod.UsualDay);
+
     // A tracker started at 8am counts its first day as a whole day. Starting
     // the history at the entry would make two days of 14 into 1⅔ days and read
     // a usual day of 16.8. Two days, because a single partial one is floored to

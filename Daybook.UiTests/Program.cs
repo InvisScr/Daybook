@@ -5008,8 +5008,8 @@ if (entry is not null)
 
             var logsOf = typeof(TrackerViewModel).GetProperty("ActiveLogs",
                 System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
-            string Expected(DateTimeOffset at) =>
-                TrackerStats.ProjectedByMidnight((IReadOnlyList<TrackerLog>)logsOf.GetValue(tracker)!, at)
+            string Expected(DateTimeOffset at, ProjectionMethod method = ProjectionMethod.AtThisRate) =>
+                TrackerStats.ProjectedByMidnight((IReadOnlyList<TrackerLog>)logsOf.GetValue(tracker)!, at, method)
                     is { } n
                     ? "≈ " + (tracker.ActiveItem.Unit is { } u
                         ? $"{n.ToString(TrackerStats.TotalFormat)} {u}"
@@ -5048,6 +5048,71 @@ if (entry is not null)
             Check("which is a different figure, so the card follows the clock",
                 tracker.ProjectionText != atMorning, $"{atMorning} then {tracker.ProjectionText}");
             Check("and the drawn text with it", value?.Text == tracker.ProjectionText, value?.Text);
+
+            // ---- As usual ----
+            //
+            // The method drop-down, driven as a user would: by the control's
+            // own selection, not the view model's property, so a broken
+            // binding cannot pass. Compared at noon: nothing is logged today,
+            // while a usual day has half its entries by then, so at pace
+            // projects below the usual rest and the two methods differ. At 6am
+            // neither day has started, and they agree.
+            var methodBox = projectionCard?.GetVisualDescendants().OfType<ComboBox>()
+                .FirstOrDefault(c => c.Name == "ProjectionMethodBox");
+            Check("the card offers both methods",
+                methodBox?.Items.Count == 2, $"{methodBox?.Items.Count}");
+
+            // Each label, shown in the closed box, gets the room its text needs.
+            // Measured on the text rather than the box: the box stretches to
+            // the card whatever it holds, so it always "fits", while a label
+            // too long for it is cut off against the arrow.
+            for (var i = 0; methodBox is not null && i < methodBox.Items.Count; i++)
+            {
+                methodBox.SelectedIndex = i;
+                Pump();
+                var label = methodBox.GetVisualDescendants().OfType<TextBlock>()
+                    .FirstOrDefault(t => t.Text == methodBox.SelectedItem?.ToString());
+                Check($"\"{methodBox.SelectedItem}\" is not cut off in the closed box",
+                    label is not null && label.Bounds.Width >= label.DesiredSize.Width - 0.5,
+                    $"{label?.Bounds.Width:0.#} of {label?.DesiredSize.Width:0.#} needed");
+            }
+            if (methodBox is not null) methodBox.SelectedIndex = 0;
+            Pump();
+
+            var noon = day.AddHours(12);
+            tracker.Clock = () => noon;
+            tracker.Activate();
+            Pump();
+            var atNoon = tracker.ProjectionText;
+            Check("it starts at pace", methodBox?.SelectedIndex == 0 && atNoon == Expected(noon), atNoon);
+
+            methodBox!.SelectedIndex = 1;
+            Pump();
+            var usualText = tracker.ProjectionText;
+            Check("choosing as usual gives the usual-day projection",
+                usualText == Expected(noon, ProjectionMethod.UsualDay),
+                $"{usualText} vs {Expected(noon, ProjectionMethod.UsualDay)}");
+            Check("which is not the at-pace figure", usualText != atNoon, $"{atNoon} vs {usualText}");
+            Check("and the choice is saved on the item",
+                reloadStore.OpenUnprotected(reloadStore.ReadFile(tracker.FilePath))
+                    .Items.First(i => i.Id == tracker.ActiveItem.Id).Projection == "usual");
+
+            var methodItem = tracker.ActiveItem;
+            tracker.ActiveItem = tracker.Items.First(i => i.Id != methodItem.Id);
+            Pump();
+            Check("another item keeps its own method", methodBox.SelectedIndex == 0);
+            tracker.ActiveItem = methodItem;
+            Pump();
+            Check("and coming back finds as usual still chosen",
+                methodBox.SelectedIndex == 1 && tracker.ProjectionText == usualText);
+
+            Capture(trackerWindow, "tracker-projection-as-usual");
+
+            methodBox.SelectedIndex = 0;
+            Pump();
+            Check("back at pace, the item stores no field at all",
+                reloadStore.OpenUnprotected(reloadStore.ReadFile(tracker.FilePath))
+                    .Items.First(i => i.Id == methodItem.Id).Projection is null);
 
             tracker.UndoLastCommand.Execute(null);
             tracker.UndoLastCommand.Execute(null);
