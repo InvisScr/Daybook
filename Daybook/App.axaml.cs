@@ -2,6 +2,7 @@ using System;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
+using Avalonia.Threading;
 using Daybook.Services;
 using Daybook.ViewModels;
 using Daybook.Views;
@@ -10,6 +11,12 @@ namespace Daybook;
 
 public partial class App : Application
 {
+    /// <summary>
+    /// Set by <see cref="Program.Main"/> when this launch is the running copy.
+    /// Null under the test harnesses, which build the app without it.
+    /// </summary>
+    internal static SingleInstance? Instance { get; set; }
+
     public override void Initialize()
     {
         AvaloniaXamlLoader.Load(this);
@@ -85,6 +92,11 @@ public partial class App : Application
             new TrayController(desktop, viewModel, window,
                     () => viewModel.SaveWindowPlacement(window))
                 .Install(this);
+
+            // Another launch of this install asked for the window. The same
+            // restore the tray uses: it brings the window back from the tray,
+            // the task bar, or from behind other windows alike.
+            Instance?.Listen(() => Dispatcher.UIThread.Post(() => TrayWindowBehaviour.Restore(window)));
         }
 
         base.OnFrameworkInitializationCompleted();

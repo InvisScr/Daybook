@@ -5582,6 +5582,55 @@ if (!OperatingSystem.IsWindows())
         notifyArgs.ToList().IndexOf("critical") == notifyArgs.ToList().IndexOf("-u") + 1);
 }
 
+// ---- Single instance ----
+{
+    // A fresh install directory per run, so a Daybook the user has open (or
+    // an earlier run of this suite) can never be the one that answers.
+    var install = Path.Combine(root, "single-instance-install");
+    Directory.CreateDirectory(install);
+
+    var first = SingleInstance.Acquire(install);
+    Check("the first launch becomes the running instance", first is not null);
+
+    var activations = 0;
+    first!.Listen(() => Interlocked.Increment(ref activations));
+
+    var second = SingleInstance.Acquire(install);
+    Check("a second launch of the same install does not start", second is null);
+    Check("and asks the running one to show itself", Volatile.Read(ref activations) == 1,
+        $"activations={activations}");
+
+    var other = Path.Combine(root, "single-instance-other");
+    Directory.CreateDirectory(other);
+    var elsewhere = SingleInstance.Acquire(other);
+    Check("a different install runs alongside", elsewhere is not null);
+    elsewhere?.Dispose();
+
+    first.Dispose();
+
+    // A crash leaves the socket file behind but not the lock.
+    var (_, socketPath) = SingleInstance.PathsFor(install);
+    File.WriteAllText(socketPath, "");
+    var afterCrash = SingleInstance.Acquire(install);
+    Check("a leftover socket from a crashed instance does not block starting", afterCrash is not null);
+
+    var activatedAfterCrash = 0;
+    afterCrash!.Listen(() => Interlocked.Increment(ref activatedAfterCrash));
+    Check("and the new instance answers later launches", SingleInstance.Acquire(install) is null
+        && Volatile.Read(ref activatedAfterCrash) == 1);
+    afterCrash.Dispose();
+
+    // The lock files live in the shared runtime directory, not under root, and
+    // every run uses fresh install paths — so without this each run leaves two
+    // more behind. Safe now that nothing holds them.
+    foreach (var dir in new[] { install, other })
+    {
+        var (lockPath, sock) = SingleInstance.PathsFor(dir);
+        File.Delete(lockPath);
+        File.Delete(sock);
+    }
+}
+
 Directory.Delete(root, true);
 Console.WriteLine(failures == 0 ? "\nALL PASSED" : $"\n{failures} FAILURE(S)");
 return failures == 0 ? 0 : 1;
