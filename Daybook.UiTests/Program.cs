@@ -5177,11 +5177,32 @@ if (entry is not null)
         }
 
         // A padding cell is not a day and must not open anything at all.
-        var blank = tracker.MonthDays.First(d => d.IsBlank);
-        var blankTask = tracker.ShowDayCommand.ExecuteAsync(blank);
+        //
+        // Not every month has one: a month that begins on the grid's first
+        // weekday has no leading blanks, and November 2026 starting on a
+        // Sunday crashed this line all month. Step back to the nearest month
+        // that has padding, then return, so the result does not depend on the
+        // date the harness runs.
+        var stepsBack = 0;
+        while (!tracker.MonthDays.Any(d => d.IsBlank) && stepsBack < 12)
+        {
+            tracker.PreviousMonthCommand.Execute(null);
+            stepsBack++;
+        }
         Pump();
-        Check("a padding cell opens no dialog", trackerVm.Dialog is null);
-        Finish(blankTask, "the blank day command completes");
+
+        var blank = tracker.MonthDays.FirstOrDefault(d => d.IsBlank);
+        Check("a month with a padding cell is within reach", blank is not null, $"{stepsBack} months back");
+        if (blank is not null)
+        {
+            var blankTask = tracker.ShowDayCommand.ExecuteAsync(blank);
+            Pump();
+            Check("a padding cell opens no dialog", trackerVm.Dialog is null);
+            Finish(blankTask, "the blank day command completes");
+        }
+
+        for (var i = 0; i < stepsBack; i++) tracker.NextMonthCommand.Execute(null);
+        Pump();
 
         // Put the tracker back to empty for the checks that follow.
         tracker.UndoLastCommand.Execute(null);
