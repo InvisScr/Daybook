@@ -90,7 +90,7 @@ public partial class App : Application
             // nothing is changed — minimising goes to the task bar as usual,
             // rather than hiding a window with nothing to restore it from.
             new TrayController(desktop, viewModel, window,
-                    () => viewModel.SaveWindowPlacement(window))
+                    state => viewModel.SaveWindowPlacement(window, state))
                 .Install(this);
 
             // Another launch of this install asked for the window. The same

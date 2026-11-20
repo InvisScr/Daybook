@@ -24,12 +24,17 @@ public static class TrayWindowBehaviour
     /// </summary>
     /// <param name="savePlacement">
     /// Called on the way out so restoring later puts the window back where it
-    /// was. Any failure is swallowed: losing a remembered position is not worth
+    /// was, with the state the window had before it was minimised. Any failure is swallowed: losing a remembered position is not worth
     /// taking the application down during a window transition.
     /// </param>
-    public static IDisposable Attach(Window window, Action savePlacement)
+    public static IDisposable Attach(Window window, Action<WindowState?> savePlacement)
     {
         var hiding = false;
+
+        // What the window was before it was minimised, for the placement. By
+        // the time the hide runs the window reports Minimized, which has no
+        // position worth recording.
+        var stateBefore = WindowState.Normal;
 
         void OnPropertyChanged(object? sender, Avalonia.AvaloniaPropertyChangedEventArgs e)
         {
@@ -38,6 +43,7 @@ public static class TrayWindowBehaviour
             if (hiding) return;
 
             hiding = true;
+            if (e.OldValue is WindowState old && old != WindowState.Minimized) stateBefore = old;
 
             // Deferred rather than done inline. This runs from inside the
             // window's own state-change notification, while the platform is
@@ -48,39 +54,44 @@ public static class TrayWindowBehaviour
             {
                 try
                 {
-                    // Withdraw the task-bar entry before changing the state
-                    // back to Normal. Some Linux window managers briefly
+                    // Before anything else: some Linux window managers briefly
                     // report Normal again during a task-bar minimise. Treating
                     // that bounce as a restore used to abandon this transition
                     // with `hiding` still true, so every later minimise was
                     // ignored and went to the task bar.
                     window.ShowInTaskbar = false;
 
-                    // Un-minimise first, then hide on the following turn.
-                    //
-                    // Hiding a window that is still minimised does not withdraw
-                    // it: it is already unmapped, so the hide is a no-op at the
-                    // platform level and the window stays in the task bar as a
-                    // minimised entry — the exact thing this is meant to avoid.
-                    // Measured, not assumed: after a hide from the minimised
-                    // state the window kept WM_STATE Iconic and stayed in the
-                    // window manager's client list.
+                    try
+                    {
+                        savePlacement(stateBefore);
+                    }
+                    catch (Exception)
+                    {
+                        // A position that could not be read or written is not
+                        // a reason to fail to minimise.
+                    }
+
+                    // On X11, straight from minimised to withdrawn — see
+                    // X11Withdraw for why the window must not be un-minimised
+                    // on the way. Hide() afterwards so Avalonia agrees it is
+                    // hidden; its own unmap is a no-op by then.
+                    if (X11Withdraw.TryWithdraw(window))
+                    {
+                        window.Hide();
+                        hiding = false;
+                        return;
+                    }
+
+                    // Elsewhere: un-minimise first, then hide on the following
+                    // turn. A hide from the minimised state is not guaranteed
+                    // to drop the task-bar entry, and Restore() expects to
+                    // find the window Normal.
                     window.WindowState = WindowState.Normal;
 
                     Dispatcher.UIThread.Post(() =>
                     {
                         try
                         {
-                            try
-                            {
-                                savePlacement();
-                            }
-                            catch (Exception)
-                            {
-                                // A position that could not be read or written
-                                // is not a reason to fail to minimise.
-                            }
-
                             window.Hide();
                         }
                         finally
@@ -103,6 +114,9 @@ public static class TrayWindowBehaviour
     /// <summary>Brings a window back from the tray.</summary>
     public static void Restore(Window window)
     {
+        // A window withdrawn straight from minimised is still flagged
+        // Minimized; Normal is set while it is hidden so it maps as a normal
+        // window rather than coming back minimised.
         // A full hide/show repairs the native surface too. In particular, it
         // recovers a compositor that left an outline mapped after a raced
         // task-bar restore instead of asking Show() to operate on a window it

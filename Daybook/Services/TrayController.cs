@@ -26,7 +26,7 @@ public sealed class TrayController
     private readonly IClassicDesktopStyleApplicationLifetime _lifetime;
     private readonly MainViewModel _model;
     private readonly Window _window;
-    private readonly Action _savePlacement;
+    private readonly Action<WindowState?> _savePlacement;
 
     private TrayIcon? _icon;
     private NativeMenuItem? _logItem;
@@ -41,7 +41,7 @@ public sealed class TrayController
     private DispatcherTimer? _labelTimer;
 
     public TrayController(IClassicDesktopStyleApplicationLifetime lifetime, MainViewModel model,
-        Window window, Action savePlacement)
+        Window window, Action<WindowState?> savePlacement)
     {
         _lifetime = lifetime;
         _model = model;
@@ -362,7 +362,7 @@ public sealed class TrayController
     {
         // Only meaningful while the window is up; hidden, it has no position
         // worth recording and the last real one is already saved.
-        if (_window.IsVisible) _savePlacement();
+        if (_window.IsVisible) _savePlacement(null);
 
         _minimiseToTray?.Dispose();
         _minimiseToTray = null;

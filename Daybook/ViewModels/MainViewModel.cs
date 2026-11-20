@@ -1117,9 +1117,10 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     public string VersionsDirectory => BackupService.VersionsDirectoryFor(_paths.DataDirectory);
 
     /// <summary>Records where the window ended up so the next launch matches.</summary>
-    public void SaveWindowPlacement(Avalonia.Controls.Window window)
+    public void SaveWindowPlacement(Avalonia.Controls.Window window,
+        Avalonia.Controls.WindowState? asState = null)
     {
-        WindowPlacementService.Capture(window, _settings.Current.Window);
+        WindowPlacementService.Capture(window, _settings.Current.Window, asState);
         _settings.Save();
     }
 

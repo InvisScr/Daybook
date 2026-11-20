@@ -3058,6 +3058,27 @@ int anchorToSurviveDisk;
         $"{placement.Width}x{placement.Height}");
     Check("captured as not maximized", !placement.IsMaximized);
 
+    // Going to the tray saves while the window already reports Minimized. Told
+    // what it was a moment before, the size and position must still be taken.
+    {
+        var minimisedPlacement = new WindowPlacement();
+        var minWindow = new Window { Width = 610, Height = 430 };
+        minWindow.Show();
+        Pump();
+        minWindow.WindowState = WindowState.Minimized;
+        Pump();
+        WindowPlacementService.Capture(minWindow, minimisedPlacement);
+        Check("a minimised window on its own records no size",
+            minimisedPlacement.Width == 0, minimisedPlacement.Width.ToString());
+        WindowPlacementService.Capture(minWindow, minimisedPlacement, WindowState.Normal);
+        Check("recorded as its earlier state, a minimised window keeps its size",
+            minimisedPlacement.IsValid && minimisedPlacement.Width == 610
+                && minimisedPlacement.Height == 430,
+            $"{minimisedPlacement.Width}x{minimisedPlacement.Height}");
+        minWindow.Close();
+        Pump();
+    }
+
     // A rectangle on a monitor that no longer exists must be refused, or the
     // window would open somewhere the user cannot reach it.
     var offScreen = new PixelRect(-99000, -99000, 1000, 700);
@@ -6617,7 +6638,12 @@ if (entry is not null)
     Pump();
 
     var placementSaves = 0;
-    var attached = TrayWindowBehaviour.Attach(trayWindow, () => placementSaves++);
+    WindowState? savedAs = null;
+    var attached = TrayWindowBehaviour.Attach(trayWindow, state =>
+    {
+        placementSaves++;
+        savedAs = state;
+    });
 
     Check("the window starts visible and normal",
         trayWindow.IsVisible && trayWindow.WindowState == WindowState.Normal);
@@ -6640,6 +6666,12 @@ if (entry is not null)
 
     Check("the placement is captured on the way out", placementSaves == 1,
         placementSaves.ToString());
+
+    // The window is Minimized by the time the save runs, and a Minimized
+    // window's placement is skipped entirely — so without the state it had
+    // before, going to the tray never recorded where the window was.
+    Check("and recorded as the state it was in before minimising",
+        savedAs == WindowState.Normal, savedAs?.ToString() ?? "null");
 
     TrayWindowBehaviour.Restore(trayWindow);
     Pump();
@@ -6683,7 +6715,7 @@ if (entry is not null)
     detachWindow.Show();
     Pump();
 
-    var detachAttached = TrayWindowBehaviour.Attach(detachWindow, () => { });
+    var detachAttached = TrayWindowBehaviour.Attach(detachWindow, _ => { });
     detachAttached.Dispose();
 
     detachWindow.WindowState = WindowState.Minimized;

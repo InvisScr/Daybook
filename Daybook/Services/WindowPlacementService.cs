@@ -61,7 +61,13 @@ public static class WindowPlacementService
     }
 
     /// <summary>Captures the window's current placement, ignoring a maximized frame's size.</summary>
-    public static void Capture(Window window, WindowPlacement placement)
+    /// <param name="asState">
+    /// The state to record the window as, when its own has just moved on. A
+    /// window going to the tray is already Minimized by the time anyone hears
+    /// about it, but its position and size are still the ones it had a moment
+    /// ago in that earlier state — and those are what it should come back to.
+    /// </param>
+    public static void Capture(Window window, WindowPlacement placement, WindowState? asState = null)
     {
         // A window that is no longer on screen has no placement worth recording.
         // Once it is hidden or destroyed the platform reports an origin of 0,0
@@ -70,11 +76,12 @@ public static class WindowPlacementService
         // position with the top-left corner of the screen.
         if (!window.IsVisible) return;
 
-        placement.IsMaximized = window.WindowState == WindowState.Maximized;
+        var state = asState ?? window.WindowState;
+        placement.IsMaximized = state == WindowState.Maximized;
 
         // A maximized window reports the screen rectangle; keep the restore size
         // so un-maximizing later returns to a sensible window.
-        if (window.WindowState != WindowState.Normal)
+        if (state != WindowState.Normal)
         {
             placement.IsValid = placement.IsValid || placement.Width > 0;
             return;
