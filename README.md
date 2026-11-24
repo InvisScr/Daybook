@@ -136,7 +136,11 @@ through can be tried out before you rely on it.
 
 Alarms are listed the way folders and trackers are — one row each, carrying the
 time, the name, a summary of when it next goes off, and the switch that arms it,
-so an alarm can be turned off without opening anything. Clicking a row opens
+so an alarm can be turned off without opening anything. For an interval alarm
+the time is its **next ring** while it is switched on, moving on by itself as
+each ring passes, and its **starting time** while it is switched off — the
+Starting at time if one is set, otherwise when it was set, which is what it
+counts from. Clicking a row opens
 that alarm on its own screen, with **← Alarms** to go back; its name is the
 header, and renaming it is clicking the header and typing, exactly as a
 document's title works.

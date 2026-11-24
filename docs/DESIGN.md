@@ -401,6 +401,19 @@ from before starting times — which reads only the anchor — rings at the same
 times, unlike the end date and the week gap. A test drops `startsAt` and
 checks the same twenty rings come out.
 
+**On the list, a switched-off interval shows its start; a switched-on one, its
+next ring.** The row's big time used to be the next ring whatever the switch
+said, worked out from the clock — so a switched-off interval showed a ring that
+was never going to happen, and a new one each time the list was rebuilt (every
+minute, for a one-minute interval, on leaving and coming back). Off, it now
+shows `startsAt`, or with no start chosen the `Anchor` — the moment it was set,
+which is what it counts from — and neither moves, since switching an alarm off
+or on does not touch the anchor. On, it shows the next ring, and the row
+refreshes it on the shell's one-second clock the same way it does the countdown:
+read only when the list was rebuilt, it sat on a ring already gone. Daily,
+weekly and monthly rows are unaffected; they show the rule's time of day, which
+does not move either way.
+
 The start is today's date at the chosen time, so a gap that does not divide the
 day keeps its rhythm from that day. Changing the gap recomputes the anchor from
 the start. The rhythm is elapsed time, like every interval: across a clock
@@ -739,15 +752,17 @@ tooltip is handed over inside an existing refresh: a second writer on the same
 text is how one of them ends up wiping the other. The cost is a handful of short
 strings rebuilt per second and thrown away unchanged, because each row compares
 the new wording against the old and raises a binding change only when it differs
-— one update a minute, and none in between.
+— one update a minute, and none in between. The row's big time is compared and
+refreshed the same way, which is what moves a switched-on interval on to its
+next ring.
 
 `AlarmSummary` is a static formatter shared by both. The row you clicked and the
 header you land on describe the same alarm and must not word it two different
 ways; two copies of that logic would drift, and the drift would be visible.
 It drops its countdown when the day already says the same thing — "Tomorrow ·
 In 1 day" is one fact twice — and keeps it where it is the more precise of the
-two ("Tomorrow · In 22 h 11 min"). Recurrence will read on this line as well,
-once alarms can repeat.
+two ("Tomorrow · In 22 h 11 min"). A repeat reads its rule on this line too —
+"Weekdays · In 14 h".
 
 The name is renamed **by clicking the header and typing**, as a document's is —
 there is no "Name" box restating what the toolbar already shows. What is typed
