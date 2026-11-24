@@ -25,15 +25,17 @@
         <SolidColorBrush x:Key="AppWarn" Color="#E8B44A" />
         <SolidColorBrush x:Key="AppGood" Color="#5FCB8A" />
 
-        <!-- The three home screens' backgrounds: the folder list (still under
-             its startup name), the tracker list and the alarm list. Solid here
-             and for every built-in theme; a custom theme can make them a
-             gradient or give each an image, and ThemeManager replaces these
-             keys with whichever brushes that needs. What is opened from those
-             lists stays on AppBackground. -->
+        <!-- The themed backgrounds: the folder list (still under its startup
+             name), the tracker list, an open tracker, the alarm list and an
+             open alarm. Solid here and for every built-in theme; a custom
+             theme gives each its own mode — flat, gradient or image — and
+             ThemeManager replaces these keys with whichever brushes that
+             needs. An open folder stays on AppBackground. -->
         <SolidColorBrush x:Key="AppStartupBackground" Color="#16181D" />
         <SolidColorBrush x:Key="AppTrackerBackground" Color="#16181D" />
         <SolidColorBrush x:Key="AppAlarmBackground" Color="#16181D" />
+        <SolidColorBrush x:Key="AppOpenTrackerBackground" Color="#16181D" />
+        <SolidColorBrush x:Key="AppOpenAlarmBackground" Color="#16181D" />
 
         <!-- Editor text size. Overwritten from settings at startup; kept here so
              the editor still has a size if settings never load. -->

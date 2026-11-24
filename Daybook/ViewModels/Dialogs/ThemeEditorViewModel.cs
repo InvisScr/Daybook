@@ -88,28 +88,159 @@ public partial class BackgroundChoiceViewModel : ViewModelBase
 }
 
 /// <summary>
-/// One home screen's image in the theme editor: which file, and whether it will
-/// load. Three of these sit side by side — the folder, tracker and alarm lists
-/// each take their own image — so everything a row needs lives on the row
-/// rather than as three sets of near-identical properties on the editor.
+/// One screen's background in the theme editor: its mode, its image and how
+/// the image is fitted. Five of these sit in a column — the three lists, an
+/// open tracker and an open alarm — so everything a row needs lives on the row
+/// rather than as five sets of near-identical properties on the editor.
+///
+/// The image, fit and gradient are kept when the mode moves away from them, so
+/// trying Solid and coming back does not lose the chosen picture or colours.
+///
+/// Each gradient end starts out following the theme — Page colour at the
+/// start, Panel at the far end — and keeps following it as those are edited,
+/// until a colour is picked for it. Stored empty while it follows, so a theme
+/// whose Page colour is changed later still starts its gradients there.
 /// </summary>
-public sealed partial class BackgroundImageSlotViewModel : ViewModelBase
+public sealed partial class ScreenBackgroundViewModel : ViewModelBase
 {
     private readonly Action _changed;
 
-    public HomeScreen Screen { get; }
+    public BackgroundScreen Screen { get; }
 
-    /// <summary>The mode it belongs to, as the rail names it.</summary>
+    /// <summary>"Notes list", "Open tracker" and so on.</summary>
     public string Label { get; }
 
-    [ObservableProperty] private string _path;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsImage))]
+    [NotifyPropertyChangedFor(nameof(IsGradient))]
+    private StartupBackgroundMode _mode;
 
-    public BackgroundImageSlotViewModel(HomeScreen screen, string label, string path, Action changed)
+    [ObservableProperty] private string _path;
+    [ObservableProperty] private BackgroundImageFit _fit;
+
+    /// <summary>Solid / Gradient / Image, a radio group of this row's own.</summary>
+    public ObservableCollection<BackgroundChoiceViewModel> Modes { get; } = new();
+
+    /// <summary>Stretched / Centred / Tiled. Shown only in image mode.</summary>
+    public ObservableCollection<BackgroundChoiceViewModel> Fits { get; } = new();
+
+    [ObservableProperty] private GradientDirection _direction;
+
+    /// <summary>Which way this row's gradient runs. Shown only in gradient mode.</summary>
+    public ObservableCollection<BackgroundChoiceViewModel> Directions { get; } = new();
+
+    /// <summary>The gradient's start colour.</summary>
+    public ThemeColorViewModel FromColor { get; }
+
+    /// <summary>The gradient's end colour.</summary>
+    public ThemeColorViewModel ToColor { get; }
+
+    /// <summary>True while that end has not been picked, and so tracks the theme.</summary>
+    public bool FromFollowsTheme { get; private set; }
+    public bool ToFollowsTheme { get; private set; }
+
+    /// <summary>Set while <see cref="FollowTheme"/> moves a colour, so that is not taken for a pick.</summary>
+    private bool _following;
+
+    public ScreenBackgroundViewModel(BackgroundScreen screen, ScreenBackground start,
+        string pageHex, string panelHex, Action changed)
     {
         Screen = screen;
-        Label = label;
-        _path = path ?? "";
+        Label = BackgroundScreens.Describe(screen);
+        _mode = start.Mode;
+        _path = start.Image ?? "";
+        _fit = start.Fit;
+        _direction = start.Direction;
         _changed = changed;
+
+        // A stored colour that will not parse follows the theme too, which is
+        // also what the painted brush does with it.
+        FromFollowsTheme = !Color.TryParse(start.GradientFrom, out _);
+        ToFollowsTheme = !Color.TryParse(start.GradientTo, out _);
+        FromColor = new ThemeColorViewModel("GradientFrom", "Starts at",
+            "Where the fade begins", FromFollowsTheme ? pageHex : start.GradientFrom);
+        ToColor = new ThemeColorViewModel("GradientTo", "Fades to",
+            "Where it ends", ToFollowsTheme ? panelHex : start.GradientTo);
+
+        FromColor.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName != nameof(ThemeColorViewModel.Color) || _following) return;
+            FromFollowsTheme = false;
+            _changed();
+        };
+        ToColor.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName != nameof(ThemeColorViewModel.Color) || _following) return;
+            ToFollowsTheme = false;
+            _changed();
+        };
+
+        foreach (var dir in new[]
+                 {
+                     GradientDirection.Vertical,
+                     GradientDirection.Horizontal,
+                     GradientDirection.DiagonalDown,
+                     GradientDirection.DiagonalUp,
+                 })
+        {
+            Directions.Add(new BackgroundChoiceViewModel(
+                $"bgDir-{screen}", dir, BackgroundStyle.Describe(dir), dir == _direction,
+                c => Direction = (GradientDirection)c.Value));
+        }
+
+        // Group names carry the screen: Avalonia scopes a radio group to the
+        // whole window, so five rows all calling theirs "mode" would be one
+        // group of fifteen buttons with only one checked.
+        foreach (var mode in new[]
+                 {
+                     StartupBackgroundMode.Solid,
+                     StartupBackgroundMode.Gradient,
+                     StartupBackgroundMode.Image,
+                 })
+        {
+            Modes.Add(new BackgroundChoiceViewModel(
+                $"bgMode-{screen}", mode, mode.ToString(), mode == _mode,
+                c => Mode = (StartupBackgroundMode)c.Value));
+        }
+
+        foreach (var fit in new[]
+                 {
+                     BackgroundImageFit.Stretch,
+                     BackgroundImageFit.Center,
+                     BackgroundImageFit.Tile,
+                 })
+        {
+            Fits.Add(new BackgroundChoiceViewModel(
+                $"bgFit-{screen}", fit, BackgroundStyle.Describe(fit), fit == _fit,
+                c => Fit = (BackgroundImageFit)c.Value));
+        }
+    }
+
+    /// <summary>The row as it stands, for the palette. A gradient end still following the theme is stored empty.</summary>
+    public ScreenBackground Background => new(Mode, Path, Fit,
+        FromFollowsTheme ? "" : FromColor.Hex,
+        ToFollowsTheme ? "" : ToColor.Hex,
+        Direction);
+
+    public bool IsImage => Mode == StartupBackgroundMode.Image;
+    public bool IsGradient => Mode == StartupBackgroundMode.Gradient;
+
+    /// <summary>
+    /// Moves any gradient end that has not been picked to the theme's current
+    /// Page and Panel colours, so its swatch shows what will be painted.
+    /// </summary>
+    public void FollowTheme(string pageHex, string panelHex)
+    {
+        _following = true;
+        try
+        {
+            if (FromFollowsTheme && Color.TryParse(pageHex, out var p)) FromColor.Color = p;
+            if (ToFollowsTheme && Color.TryParse(panelHex, out var q)) ToColor.Color = q;
+        }
+        finally
+        {
+            _following = false;
+        }
     }
 
     public bool HasImage => !string.IsNullOrWhiteSpace(Path);
@@ -128,6 +259,13 @@ public sealed partial class BackgroundImageSlotViewModel : ViewModelBase
     /// </summary>
     public bool Unreadable => HasImage && !StartupBackground.CanLoad(Path);
 
+    partial void OnModeChanged(StartupBackgroundMode value)
+    {
+        // Keep the radio group in step when the mode is set from code.
+        foreach (var c in Modes) c.IsSelected = (StartupBackgroundMode)c.Value == value;
+        _changed();
+    }
+
     partial void OnPathChanged(string value)
     {
         OnPropertyChanged(nameof(HasImage));
@@ -136,11 +274,21 @@ public sealed partial class BackgroundImageSlotViewModel : ViewModelBase
         _changed();
     }
 
+    partial void OnFitChanged(BackgroundImageFit value)
+    {
+        foreach (var c in Fits) c.IsSelected = (BackgroundImageFit)c.Value == value;
+        _changed();
+    }
+
+    partial void OnDirectionChanged(GradientDirection value)
+    {
+        foreach (var c in Directions) c.IsSelected = (GradientDirection)c.Value == value;
+        _changed();
+    }
+
     /// <summary>
-    /// Opens the native picker. Choosing image mode is left to the user rather
-    /// than switched automatically — picking a file to look at is not the same
-    /// as deciding to use it, and a picker that silently changed the mode would
-    /// repaint the app out from under a cancelled decision.
+    /// Opens the native picker. Only offered in image mode, so choosing a file
+    /// never changes the mode behind the user's back.
     /// </summary>
     [RelayCommand]
     private async Task Choose()
@@ -182,36 +330,20 @@ public partial class ThemeEditorViewModel : DialogViewModelBase
 
     [ObservableProperty] private bool _isDark;
 
-    // ---- Startup screen background -----------------------------------------
+    // ---- Screen backgrounds -------------------------------------------------
     //
-    // Guarded because the three radio groups are built in the constructor with
-    // their initial selections already set, and each of those raises
+    // Guarded because the radio groups are built in the constructor with their
+    // initial selections already set, and each of those raises
     // OnIsSelectedChanged. Without this the editor would preview — and so
     // repaint the whole app — several times before it had finished loading.
     private bool _loaded;
 
-    [ObservableProperty] private StartupBackgroundMode _backgroundMode;
-    [ObservableProperty] private GradientDirection _gradientDirection;
-    [ObservableProperty] private BackgroundImageFit _imageFit;
+    /// <summary>One row per themed screen, in rail order, each list followed by what it opens.</summary>
+    public IReadOnlyList<ScreenBackgroundViewModel> Screens { get; }
 
-    /// <summary>
-    /// One image per home screen, in rail order. The mode, gradient and fit
-    /// above are shared; only the picture differs.
-    /// </summary>
-    public IReadOnlyList<BackgroundImageSlotViewModel> ImageSlots { get; }
-
-    public BackgroundImageSlotViewModel NotesImage => ImageSlots[0];
-    public BackgroundImageSlotViewModel TrackerImage => ImageSlots[1];
-    public BackgroundImageSlotViewModel AlarmImage => ImageSlots[2];
-
-    /// <summary>Solid / Gradient / Image.</summary>
-    public ObservableCollection<BackgroundChoiceViewModel> BackgroundModes { get; } = new();
-
-    /// <summary>Which way the gradient runs. Only meaningful in gradient mode.</summary>
-    public ObservableCollection<BackgroundChoiceViewModel> GradientDirections { get; } = new();
-
-    /// <summary>Stretched / Centred / Tiled. Only meaningful in image mode.</summary>
-    public ObservableCollection<BackgroundChoiceViewModel> ImageFits { get; } = new();
+    /// <summary>The row for one screen.</summary>
+    public ScreenBackgroundViewModel ScreenFor(BackgroundScreen screen) =>
+        Screens.First(s => s.Screen == screen);
 
     public ObservableCollection<ThemeColorViewModel> Colors { get; } = new();
 
@@ -260,14 +392,6 @@ public partial class ThemeEditorViewModel : DialogViewModelBase
         Add("Warn", "Warning", "Weak-password warnings", startingPoint.Warn);
         Add("Good", "Good", "Strong-password confirmation", startingPoint.Good);
 
-        // Appended after the fourteen grouped colours, so the Groups slices
-        // below are unaffected. It is deliberately not in a group: it belongs
-        // to the background section, where it only appears in gradient mode.
-        Add("GradientTo", "Fades to", "The far end of the gradient",
-            string.IsNullOrWhiteSpace(startingPoint.GradientTo)
-                ? startingPoint.Surface
-                : startingPoint.GradientTo);
-
         Groups = new[]
         {
             new ThemeColorGroup("Surfaces", Colors.Take(5).ToList()),
@@ -284,59 +408,13 @@ public partial class ThemeEditorViewModel : DialogViewModelBase
 
         // ---- Background --------------------------------------------------
 
-        _backgroundMode = startingPoint.BackgroundMode;
-        _gradientDirection = startingPoint.GradientDirection;
-        _imageFit = startingPoint.BackgroundImageFit;
-
-        // Built with their stored paths already in place, so none of them
-        // reports a change — and the guard in OnBackgroundChanged would drop it
-        // anyway until loading finishes.
-        ImageSlots = new[]
-        {
-            new BackgroundImageSlotViewModel(HomeScreen.Notes, "Notes",
-                startingPoint.BackgroundImage, OnBackgroundChanged),
-            new BackgroundImageSlotViewModel(HomeScreen.Trackers, "Trackers",
-                startingPoint.TrackerBackgroundImage, OnBackgroundChanged),
-            new BackgroundImageSlotViewModel(HomeScreen.Alarms, "Alarms",
-                startingPoint.AlarmBackgroundImage, OnBackgroundChanged),
-        };
-
-        foreach (var mode in new[]
-                 {
-                     StartupBackgroundMode.Solid,
-                     StartupBackgroundMode.Gradient,
-                     StartupBackgroundMode.Image,
-                 })
-        {
-            BackgroundModes.Add(new BackgroundChoiceViewModel(
-                "bgMode", mode, mode.ToString(), mode == _backgroundMode,
-                c => BackgroundMode = (StartupBackgroundMode)c.Value));
-        }
-
-        foreach (var dir in new[]
-                 {
-                     Models.GradientDirection.Vertical,
-                     Models.GradientDirection.Horizontal,
-                     Models.GradientDirection.DiagonalDown,
-                     Models.GradientDirection.DiagonalUp,
-                 })
-        {
-            GradientDirections.Add(new BackgroundChoiceViewModel(
-                "bgDir", dir, BackgroundStyle.Describe(dir), dir == _gradientDirection,
-                c => GradientDirection = (Models.GradientDirection)c.Value));
-        }
-
-        foreach (var fit in new[]
-                 {
-                     BackgroundImageFit.Stretch,
-                     BackgroundImageFit.Center,
-                     BackgroundImageFit.Tile,
-                 })
-        {
-            ImageFits.Add(new BackgroundChoiceViewModel(
-                "bgFit", fit, BackgroundStyle.Describe(fit), fit == _imageFit,
-                c => ImageFit = (BackgroundImageFit)c.Value));
-        }
+        // Built with their stored values already in place; the guard in
+        // OnBackgroundChanged drops anything they report until loading ends.
+        Screens = BackgroundScreens.All
+            .Select(screen => new ScreenBackgroundViewModel(
+                screen, startingPoint.BackgroundFor(screen),
+                Value("Background"), Value("Surface"), OnBackgroundChanged))
+            .ToList();
 
         _loaded = true;
         Preview();
@@ -354,65 +432,28 @@ public partial class ThemeEditorViewModel : DialogViewModelBase
         Value("Danger"), Value("Warn"), Value("Good"))
     {
         IsCustom = true,
-        BackgroundMode = BackgroundMode,
-        GradientTo = Value("GradientTo"),
-        GradientDirection = GradientDirection,
-        BackgroundImage = NotesImage.Path,
-        TrackerBackgroundImage = TrackerImage.Path,
-        AlarmBackgroundImage = AlarmImage.Path,
-        BackgroundImageFit = ImageFit,
+        NotesBackground = ScreenFor(BackgroundScreen.Notes).Background,
+        TrackersBackground = ScreenFor(BackgroundScreen.Trackers).Background,
+        TrackerBackground = ScreenFor(BackgroundScreen.Tracker).Background,
+        AlarmsBackground = ScreenFor(BackgroundScreen.Alarms).Background,
+        AlarmBackground = ScreenFor(BackgroundScreen.Alarm).Background,
     };
 
-    // ---- Startup background ------------------------------------------------
+    // ---- Screen backgrounds -------------------------------------------------
 
-    public bool IsGradientBackground => BackgroundMode == StartupBackgroundMode.Gradient;
-    public bool IsImageBackground => BackgroundMode == StartupBackgroundMode.Image;
-
-    /// <summary>The colour row shown only in gradient mode.</summary>
-    public ThemeColorViewModel GradientToColor => Colors.First(c => c.Role == "GradientTo");
-
-    public string BackgroundAdvice => BackgroundMode switch
-    {
-        StartupBackgroundMode.Gradient =>
-            "The gradient starts from the Page colour above and fades to this one. "
-            + "It paints the three lists and an open tracker or alarm; an open folder stays flat.",
-        StartupBackgroundMode.Image =>
-            "Each list takes its own image, and one with none chosen stays on the Page colour. "
-            + "Images are read from where they sit — not copied into the vault — so moving "
-            + "or deleting one falls that list back to the Page colour too. Folders, trackers "
-            + "and alarms keep their own panel behind them, but each screen's heading sits "
-            + "directly on the image.",
-        _ => "Every screen is painted in the flat Page colour above.",
-    };
-
-    partial void OnBackgroundModeChanged(StartupBackgroundMode value)
-    {
-        // Keep the radio group in step when the mode is set from anywhere other
-        // than the radio group itself.
-        foreach (var c in BackgroundModes) c.IsSelected = (StartupBackgroundMode)c.Value == value;
-
-        OnPropertyChanged(nameof(IsGradientBackground));
-        OnPropertyChanged(nameof(IsImageBackground));
-        OnPropertyChanged(nameof(BackgroundAdvice));
-        OnBackgroundChanged();
-    }
-
-    partial void OnGradientDirectionChanged(Models.GradientDirection value)
-    {
-        foreach (var c in GradientDirections)
-            c.IsSelected = (Models.GradientDirection)c.Value == value;
-        OnBackgroundChanged();
-    }
-
-    partial void OnImageFitChanged(BackgroundImageFit value)
-    {
-        foreach (var c in ImageFits) c.IsSelected = (BackgroundImageFit)c.Value == value;
-        OnBackgroundChanged();
-    }
+    public string BackgroundAdvice =>
+        Screens.Any(s => s.Mode == StartupBackgroundMode.Image)
+            ? "Images are read from where they sit — not copied into the vault — so moving "
+              + "or deleting one falls that screen back to the Page colour, as does Image "
+              + "with no file chosen. Folders, trackers and alarms keep their own panel "
+              + "behind them, but each screen's heading sits directly on the image."
+            : "An open folder always uses the flat Page colour.";
 
     private void OnBackgroundChanged()
     {
-        if (_loaded) Preview();
+        if (!_loaded) return;
+        OnPropertyChanged(nameof(BackgroundAdvice));
+        Preview();
     }
 
     // ---- Contrast reporting ------------------------------------------------
@@ -493,6 +534,10 @@ public partial class ThemeEditorViewModel : DialogViewModelBase
         OnPropertyChanged(nameof(MutedContrastLow));
         OnPropertyChanged(nameof(AnyContrastLow));
         OnPropertyChanged(nameof(ContrastAdvice));
+
+        // Screens is still null while the constructor adds the colours.
+        if (Screens is not null)
+            foreach (var row in Screens) row.FollowTheme(Value("Background"), Value("Surface"));
 
         Preview();
     }

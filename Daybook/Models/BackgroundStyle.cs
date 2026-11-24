@@ -2,7 +2,7 @@ using System;
 
 namespace Daybook.Models;
 
-/// <summary>How the startup screen's background is painted.</summary>
+/// <summary>How one screen's background is painted.</summary>
 public enum StartupBackgroundMode
 {
     /// <summary>The theme's page colour, flat. What every built-in theme does.</summary>
@@ -25,15 +25,43 @@ public enum GradientDirection
 }
 
 /// <summary>
-/// The three home screens that take a background: the list each mode on the
-/// rail opens on. Each carries its own image; the mode, gradient and fit are
-/// shared.
+/// The screens that take a theme background: the list each mode on the rail
+/// opens on, and an open tracker and an open alarm. Each has its own mode,
+/// image, fit and gradient.
+///
+/// An open folder is deliberately not here — the editor and the document list
+/// are read directly off the page, and stay on the flat Page colour.
 /// </summary>
-public enum HomeScreen
+public enum BackgroundScreen
 {
     Notes,
     Trackers,
+    Tracker,
     Alarms,
+    Alarm,
+}
+
+/// <summary>
+/// How one screen is painted: flat, a gradient of its own, or an image.
+///
+/// The image and gradient settings are kept whatever the mode, so trying Solid
+/// and going back does not lose the chosen picture or colours.
+///
+/// An empty <see cref="GradientFrom"/> means "start at the theme's Page
+/// colour", and an empty <see cref="GradientTo"/> "fade to its Panel colour":
+/// a gradient nobody has picked colours for follows the theme as it changes,
+/// and a partial hand-written entry still makes a real gradient.
+/// </summary>
+public sealed record ScreenBackground(
+    StartupBackgroundMode Mode,
+    string Image,
+    BackgroundImageFit Fit,
+    string GradientFrom = "",
+    string GradientTo = "",
+    GradientDirection Direction = GradientDirection.Vertical)
+{
+    public static ScreenBackground Solid { get; } =
+        new(StartupBackgroundMode.Solid, "", BackgroundImageFit.Stretch);
 }
 
 /// <summary>How a background image is fitted to the screen.</summary>
@@ -119,5 +147,50 @@ public static class BackgroundStyle
         BackgroundImageFit.Center => "Centred",
         BackgroundImageFit.Tile => "Tiled",
         _ => "Stretched",
+    };
+}
+
+/// <summary>Naming for <see cref="BackgroundScreen"/>, in settings and in the editor.</summary>
+public static class BackgroundScreens
+{
+    /// <summary>Rail order, each list followed by what it opens.</summary>
+    public static readonly BackgroundScreen[] All =
+    {
+        BackgroundScreen.Notes,
+        BackgroundScreen.Trackers,
+        BackgroundScreen.Tracker,
+        BackgroundScreen.Alarms,
+        BackgroundScreen.Alarm,
+    };
+
+    /// <summary>The key used in <c>settings.json</c>'s <c>backgrounds</c> object.</summary>
+    public static string Key(BackgroundScreen screen) => screen switch
+    {
+        BackgroundScreen.Trackers => "trackers",
+        BackgroundScreen.Tracker => "tracker",
+        BackgroundScreen.Alarms => "alarms",
+        BackgroundScreen.Alarm => "alarm",
+        _ => "notes",
+    };
+
+    /// <summary>How the screen reads in the theme editor.</summary>
+    public static string Describe(BackgroundScreen screen) => screen switch
+    {
+        BackgroundScreen.Trackers => "Trackers list",
+        BackgroundScreen.Tracker => "Open tracker",
+        BackgroundScreen.Alarms => "Alarms list",
+        BackgroundScreen.Alarm => "Open alarm",
+        _ => "Notes list",
+    };
+
+    /// <summary>The application resource key the screen's view paints with.</summary>
+    public static string ResourceKey(BackgroundScreen screen) => screen switch
+    {
+        BackgroundScreen.Trackers => "AppTrackerBackground",
+        BackgroundScreen.Tracker => "AppOpenTrackerBackground",
+        BackgroundScreen.Alarms => "AppAlarmBackground",
+        BackgroundScreen.Alarm => "AppOpenAlarmBackground",
+        // Keeps the startup name it had when the folder list was the only one.
+        _ => "AppStartupBackground",
     };
 }

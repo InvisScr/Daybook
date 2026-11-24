@@ -39,10 +39,9 @@
         </Style>
     </UserControl.Styles>
 
-    <!-- Painted with the Alarms image, the same as the alarm list, so the
-         image belongs to the whole mode rather than stopping at its list —
-         the open tracker does the same with the Trackers image. -->
-    <Grid RowDefinitions="Auto,*,Auto" Background="{DynamicResource AppAlarmBackground}"
+    <!-- Painted with a background of its own, set apart from the alarm
+         list's in the theme editor — as the open tracker is. -->
+    <Grid RowDefinitions="Auto,*,Auto" Background="{DynamicResource AppOpenAlarmBackground}"
           RenderOptions.BitmapInterpolationMode="HighQuality">
 
         <!-- Toolbar. Deliberately the same shape as the open tracker's and the

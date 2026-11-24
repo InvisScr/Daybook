@@ -15,8 +15,8 @@ namespace Daybook.Services;
 /// Still named for the startup screen, which was once the only one to take it.
 /// Now the folder list, the tracker list and the alarm list all do, so the
 /// background follows you round the rail — and so do an open tracker and an
-/// open alarm, each with its list's image. Tracker mode in particular usually
-/// sits in an open tracker, since the app reopens the last one. An open folder
+/// open alarm, each with a background of its own. Tracker mode in particular
+/// usually sits in an open tracker, since the app reopens the last one. An open folder
 /// does not: the editor and the document lists are surfaces you read text off
 /// directly, and stay flat. The rows on the
 /// lists stay on the flat <c>AppSurface</c> colour so a title is legible
@@ -42,47 +42,49 @@ public static class StartupBackground
     /// nudge of the colour picker. Keying on the write time means replacing the
     /// file on disk is still picked up.
     ///
-    /// Holds one entry per home screen. A single slot — which is what this was
-    /// when only the folder list had an image — would be evicted by each of the
-    /// three builds in turn, so every palette change would decode all three
-    /// images from scratch. Bounded rather than open-ended because these are
+    /// Holds one entry per screen. A single slot — which is what this was when
+    /// only the folder list had an image — would be evicted by each of the
+    /// five builds in turn, so every palette change would decode every image
+    /// from scratch. Bounded rather than open-ended because these are
     /// decoded bitmaps, and choosing images in the editor would otherwise keep
     /// every one ever looked at alive.
     /// </summary>
     private static readonly List<(string Key, Bitmap Bitmap)> _cache = new();
-    private const int CacheSize = 3;
+    private const int CacheSize = 5;
 
     /// <summary>Resolves the brush for the folder list. Never throws.</summary>
-    public static IBrush Build(ThemePalette palette) => Build(palette, HomeScreen.Notes);
+    public static IBrush Build(ThemePalette palette) => Build(palette, BackgroundScreen.Notes);
 
     /// <summary>
-    /// Resolves the brush for one home screen. The mode, gradient and fit are
-    /// the palette's; only the image differs between screens. Never throws.
+    /// Resolves the brush for one screen, from that screen's own mode, image
+    /// and fit. The gradient's colours and direction are the palette's, shared
+    /// by every screen that uses one. Never throws.
     /// </summary>
-    public static IBrush Build(ThemePalette palette, HomeScreen screen)
+    public static IBrush Build(ThemePalette palette, BackgroundScreen screen)
     {
         var solid = new SolidColorBrush(ParseOr(palette.Background, ThemeManager.Default.Background));
+        var background = palette.BackgroundFor(screen);
 
-        return palette.BackgroundMode switch
+        return background.Mode switch
         {
-            StartupBackgroundMode.Gradient => BuildGradient(palette),
-            StartupBackgroundMode.Image => BuildImage(palette, palette.ImageFor(screen)) ?? solid,
+            StartupBackgroundMode.Gradient => BuildGradient(palette, background),
+            StartupBackgroundMode.Image => BuildImage(background, background.Image) ?? solid,
             _ => solid,
         };
     }
 
-    private static IBrush BuildGradient(ThemePalette palette)
+    private static IBrush BuildGradient(ThemePalette palette, ScreenBackground background)
     {
-        var from = ParseOr(palette.Background, ThemeManager.Default.Background);
+        // An empty end follows the theme — the Page colour at the start, the
+        // panel colour at the far end — which is what makes a partial
+        // hand-written entry produce a real gradient rather than a flat block.
+        // One that will not parse falls back the same way.
+        var page = ParseOr(palette.Background, ThemeManager.Default.Background);
+        var panel = ParseOr(palette.Surface, ThemeManager.Default.Surface);
+        var from = Color.TryParse(background.GradientFrom, out var f) ? f : page;
+        var to = Color.TryParse(background.GradientTo, out var t) ? t : panel;
 
-        // An empty far end means "fade to the panel colour", which is what
-        // makes a partial hand-written entry produce a real gradient rather
-        // than a flat block.
-        var to = string.IsNullOrWhiteSpace(palette.GradientTo)
-            ? ParseOr(palette.Surface, ThemeManager.Default.Surface)
-            : ParseOr(palette.GradientTo, palette.Surface);
-
-        var (start, end) = Endpoints(palette.GradientDirection);
+        var (start, end) = Endpoints(background.Direction);
 
         return new LinearGradientBrush
         {
@@ -106,7 +108,7 @@ public static class StartupBackground
     };
 
     /// <summary>The image brush, or null when the file cannot be used.</summary>
-    private static IBrush? BuildImage(ThemePalette palette, string path)
+    private static IBrush? BuildImage(ScreenBackground background, string path)
     {
         var bitmap = Load(path);
         if (bitmap is null) return null;
@@ -118,7 +120,7 @@ public static class StartupBackground
         // scaled to an arbitrary window size.
         var brush = new ImageBrush(bitmap);
 
-        switch (palette.BackgroundImageFit)
+        switch (background.Fit)
         {
             case BackgroundImageFit.Center:
                 // Drawn once at its own size. Whatever the image does not cover

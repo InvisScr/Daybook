@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Text.Json.Serialization;
 
 namespace Daybook.Models;
@@ -40,18 +41,22 @@ public sealed class CustomTheme
     [JsonPropertyName("warn")] public string Warn { get; set; } = "#E8B44A";
     [JsonPropertyName("good")] public string Good { get; set; } = "#5FCB8A";
 
-    // ---- Home screen background --------------------------------------------
+    // ---- Screen backgrounds -------------------------------------------------
     //
-    // The list each mode opens on — folders, trackers, alarms — takes a
-    // gradient or an image. Everywhere else keeps the flat Background colour
-    // above, because the editor, a tracker's figures and an alarm's form are
-    // things you read, and none survives being painted over a photograph.
+    // The three lists, an open tracker and an open alarm each take a flat
+    // colour, the gradient or an image — see Backgrounds at the end. An open
+    // folder keeps the flat Background colour above, because the editor is
+    // read straight off the page.
     //
     // Stored as words rather than numbers so the file stays hand-editable, and
     // parsed forgivingly: an unrecognised value falls back to the default, the
     // same way an unparseable colour does.
 
-    /// <summary>"solid", "gradient" or "image". Defaults to solid.</summary>
+    /// <summary>
+    /// "solid", "gradient" or "image". The mode every screen had when there was
+    /// one for all of them; now only the fallback for a screen missing from
+    /// <see cref="Backgrounds"/>.
+    /// </summary>
     [JsonPropertyName("backgroundMode")] public string BackgroundMode { get; set; } = "solid";
 
     /// <summary>
@@ -62,7 +67,11 @@ public sealed class CustomTheme
     /// </summary>
     [JsonPropertyName("gradientTo")] public string GradientTo { get; set; } = "";
 
-    /// <summary>"vertical", "horizontal", "diagonalDown" or "diagonalUp".</summary>
+    /// <summary>
+    /// "vertical", "horizontal", "diagonalDown" or "diagonalUp". Like
+    /// <see cref="GradientTo"/>, theme-wide from before each screen had its own
+    /// gradient, and now only the fallback for a screen without one.
+    /// </summary>
     [JsonPropertyName("gradientDirection")] public string GradientDirection { get; set; } = "vertical";
 
     /// <summary>
@@ -89,4 +98,49 @@ public sealed class CustomTheme
 
     /// <summary>"stretch", "center" or "tile".</summary>
     [JsonPropertyName("backgroundImageFit")] public string BackgroundImageFit { get; set; } = "stretch";
+
+    /// <summary>
+    /// Each screen's own background, keyed "notes", "trackers", "tracker",
+    /// "alarms" and "alarm". Where it exists it decides; the shared
+    /// <see cref="BackgroundMode"/>, the three image keys and
+    /// <see cref="BackgroundImageFit"/> above are only read for a screen missing
+    /// from it, which is every screen of a theme saved before backgrounds were
+    /// per screen.
+    ///
+    /// Those older keys are still written, from the Notes list's mode and fit
+    /// and each list's image, so a build from before this change reading the
+    /// same file sees roughly what it used to rather than nothing.
+    ///
+    /// Null rather than empty when absent, so a theme that predates this is
+    /// told apart from one that somehow has an empty object.
+    /// </summary>
+    [JsonPropertyName("backgrounds")]
+    public Dictionary<string, StoredScreenBackground>? Backgrounds { get; set; }
+}
+
+/// <summary>One screen's background as stored: the same lowercase words as the theme-wide keys.</summary>
+public sealed class StoredScreenBackground
+{
+    /// <summary>"solid", "gradient" or "image".</summary>
+    [JsonPropertyName("mode")] public string Mode { get; set; } = "solid";
+
+    /// <summary>Absolute path, referenced where it lies. Kept whatever the mode.</summary>
+    [JsonPropertyName("image")] public string Image { get; set; } = "";
+
+    /// <summary>"stretch", "center" or "tile".</summary>
+    [JsonPropertyName("fit")] public string Fit { get; set; } = "stretch";
+
+    // The gradient's three settings. Null when absent rather than defaulted,
+    // because the map existed briefly before gradients were per screen: an
+    // entry saved then has no gradient of its own, and takes the theme-wide
+    // gradientTo / gradientDirection it was painted with at the time.
+
+    /// <summary>Start colour. Empty is the theme's Page colour.</summary>
+    [JsonPropertyName("gradientFrom")] public string? GradientFrom { get; set; }
+
+    /// <summary>End colour. Empty is the theme's Panel colour.</summary>
+    [JsonPropertyName("gradientTo")] public string? GradientTo { get; set; }
+
+    /// <summary>"vertical", "horizontal", "diagonalDown" or "diagonalUp".</summary>
+    [JsonPropertyName("gradientDirection")] public string? GradientDirection { get; set; }
 }

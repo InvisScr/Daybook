@@ -38,41 +38,37 @@ public sealed record ThemePalette(
     /// </summary>
     public bool IsCustom { get; init; }
 
-    // ---- Startup screen background -----------------------------------------
+    // ---- Screen backgrounds --------------------------------------------------
     //
     // Added as init properties rather than as positional record parameters so
     // the built-in palettes below stay exactly as they were: every one of them
-    // is Solid, and none of them should have to say so.
+    // is Solid everywhere, and none of them should have to say so.
 
-    /// <summary>How the three home screens are painted. Shared: each has its own image, not its own mode.</summary>
-    public StartupBackgroundMode BackgroundMode { get; init; } = StartupBackgroundMode.Solid;
+    public ScreenBackground NotesBackground { get; init; } = ScreenBackground.Solid;
+    public ScreenBackground TrackersBackground { get; init; } = ScreenBackground.Solid;
+    public ScreenBackground TrackerBackground { get; init; } = ScreenBackground.Solid;
+    public ScreenBackground AlarmsBackground { get; init; } = ScreenBackground.Solid;
+    public ScreenBackground AlarmBackground { get; init; } = ScreenBackground.Solid;
 
-    /// <summary>
-    /// The far end of the gradient; the near end is always <see cref="Background"/>.
-    /// Empty fades to <see cref="Surface"/>.
-    /// </summary>
-    public string GradientTo { get; init; } = "";
-
-    public GradientDirection GradientDirection { get; init; } = GradientDirection.Vertical;
-
-    /// <summary>Absolute path to the folder list's image, referenced where it lies.</summary>
-    public string BackgroundImage { get; init; } = "";
-
-    /// <summary>The tracker list's image. Empty is the flat colour, not the folder list's image.</summary>
-    public string TrackerBackgroundImage { get; init; } = "";
-
-    /// <summary>The alarm list's image, likewise.</summary>
-    public string AlarmBackgroundImage { get; init; } = "";
-
-    /// <summary>The image for one home screen.</summary>
-    public string ImageFor(HomeScreen screen) => screen switch
+    /// <summary>How one screen is painted.</summary>
+    public ScreenBackground BackgroundFor(BackgroundScreen screen) => screen switch
     {
-        HomeScreen.Trackers => TrackerBackgroundImage,
-        HomeScreen.Alarms => AlarmBackgroundImage,
-        _ => BackgroundImage,
+        BackgroundScreen.Trackers => TrackersBackground,
+        BackgroundScreen.Tracker => TrackerBackground,
+        BackgroundScreen.Alarms => AlarmsBackground,
+        BackgroundScreen.Alarm => AlarmBackground,
+        _ => NotesBackground,
     };
 
-    public BackgroundImageFit BackgroundImageFit { get; init; } = BackgroundImageFit.Stretch;
+    /// <summary>This palette with one screen's background replaced.</summary>
+    public ThemePalette WithBackground(BackgroundScreen screen, ScreenBackground background) => screen switch
+    {
+        BackgroundScreen.Trackers => this with { TrackersBackground = background },
+        BackgroundScreen.Tracker => this with { TrackerBackground = background },
+        BackgroundScreen.Alarms => this with { AlarmsBackground = background },
+        BackgroundScreen.Alarm => this with { AlarmBackground = background },
+        _ => this with { NotesBackground = background },
+    };
 
     // Swatches for the settings picker, so a theme can be judged before it is
     // applied. Cached because a record's computed property is re-evaluated on
@@ -105,12 +101,11 @@ public sealed record ThemePalette(
         && Accent == other.Accent && AccentSolid == other.AccentSolid
         && AccentDim == other.AccentDim
         && Danger == other.Danger && Warn == other.Warn && Good == other.Good
-        && BackgroundMode == other.BackgroundMode
-        && GradientTo == other.GradientTo && GradientDirection == other.GradientDirection
-        && BackgroundImage == other.BackgroundImage
-        && TrackerBackgroundImage == other.TrackerBackgroundImage
-        && AlarmBackgroundImage == other.AlarmBackgroundImage
-        && BackgroundImageFit == other.BackgroundImageFit;
+        && NotesBackground == other.NotesBackground
+        && TrackersBackground == other.TrackersBackground
+        && TrackerBackground == other.TrackerBackground
+        && AlarmsBackground == other.AlarmsBackground
+        && AlarmBackground == other.AlarmBackground;
 
     public override int GetHashCode()
     {
@@ -132,50 +127,104 @@ public sealed record ThemePalette(
     public double MutedContrast => ColorMath.Contrast(TextMuted, Surface);
 
     /// <summary>Builds a runtime palette from a stored user-defined one.</summary>
-    public static ThemePalette FromCustom(CustomTheme t) =>
-        new(t.Name, t.Name, t.IsDark,
+    public static ThemePalette FromCustom(CustomTheme t)
+    {
+        // What each screen was before backgrounds were per screen: the one
+        // shared mode and fit, each list's own image, and an open tracker or
+        // alarm painted exactly as its list. Only used for a screen the
+        // per-screen map does not mention, so a theme saved before it existed
+        // looks the same as it did.
+        var legacyMode = BackgroundStyle.ParseMode(t.BackgroundMode);
+        var legacyFit = BackgroundStyle.ParseFit(t.BackgroundImageFit);
+        var legacyTo = t.GradientTo ?? "";
+        var legacyDirection = BackgroundStyle.ParseDirection(t.GradientDirection);
+        ScreenBackground Legacy(string? image) =>
+            new(legacyMode, image ?? "", legacyFit, "", legacyTo, legacyDirection);
+
+        var trackers = Legacy(t.TrackerBackgroundImage);
+        var alarms = Legacy(t.AlarmBackgroundImage);
+
+        ScreenBackground Read(BackgroundScreen screen, ScreenBackground fallback) =>
+            t.Backgrounds is not null
+            && t.Backgrounds.TryGetValue(BackgroundScreens.Key(screen), out var stored)
+            && stored is not null
+                ? new ScreenBackground(
+                    BackgroundStyle.ParseMode(stored.Mode),
+                    stored.Image ?? "",
+                    BackgroundStyle.ParseFit(stored.Fit),
+                    // An entry from before gradients were per screen has none
+                    // of these, and keeps the theme-wide one it had.
+                    stored.GradientFrom ?? "",
+                    stored.GradientTo ?? legacyTo,
+                    stored.GradientDirection is null
+                        ? legacyDirection
+                        : BackgroundStyle.ParseDirection(stored.GradientDirection))
+                : fallback;
+
+        return new ThemePalette(t.Name, t.Name, t.IsDark,
             t.Background, t.Surface, t.SurfaceRaised, t.SurfaceHover, t.Border,
             t.Text, t.TextMuted, t.TextFaint,
             t.Accent, t.AccentSolid, t.AccentDim,
             t.Danger, t.Warn, t.Good)
         {
             IsCustom = true,
-            BackgroundMode = BackgroundStyle.ParseMode(t.BackgroundMode),
-            GradientTo = t.GradientTo ?? "",
-            GradientDirection = BackgroundStyle.ParseDirection(t.GradientDirection),
-            BackgroundImage = t.BackgroundImage ?? "",
-            TrackerBackgroundImage = t.TrackerBackgroundImage ?? "",
-            AlarmBackgroundImage = t.AlarmBackgroundImage ?? "",
-            BackgroundImageFit = BackgroundStyle.ParseFit(t.BackgroundImageFit),
+            NotesBackground = Read(BackgroundScreen.Notes, Legacy(t.BackgroundImage)),
+            TrackersBackground = Read(BackgroundScreen.Trackers, trackers),
+            TrackerBackground = Read(BackgroundScreen.Tracker, trackers),
+            AlarmsBackground = Read(BackgroundScreen.Alarms, alarms),
+            AlarmBackground = Read(BackgroundScreen.Alarm, alarms),
         };
+    }
 
     /// <summary>The stored shape for this palette, for writing back to settings.</summary>
-    public CustomTheme ToCustom() => new()
+    public CustomTheme ToCustom()
     {
-        Name = Name,
-        IsDark = IsDark,
-        Background = Background,
-        Surface = Surface,
-        SurfaceRaised = SurfaceRaised,
-        SurfaceHover = SurfaceHover,
-        Border = Border,
-        Text = Text,
-        TextMuted = TextMuted,
-        TextFaint = TextFaint,
-        Accent = Accent,
-        AccentSolid = AccentSolid,
-        AccentDim = AccentDim,
-        Danger = Danger,
-        Warn = Warn,
-        Good = Good,
-        BackgroundMode = BackgroundStyle.Format(BackgroundMode),
-        GradientTo = GradientTo,
-        GradientDirection = BackgroundStyle.Format(GradientDirection),
-        BackgroundImage = BackgroundImage,
-        TrackerBackgroundImage = TrackerBackgroundImage,
-        AlarmBackgroundImage = AlarmBackgroundImage,
-        BackgroundImageFit = BackgroundStyle.Format(BackgroundImageFit),
-    };
+        var backgrounds = new Dictionary<string, StoredScreenBackground>();
+        foreach (var screen in BackgroundScreens.All)
+        {
+            var b = BackgroundFor(screen);
+            backgrounds[BackgroundScreens.Key(screen)] = new StoredScreenBackground
+            {
+                Mode = BackgroundStyle.Format(b.Mode),
+                Image = b.Image,
+                Fit = BackgroundStyle.Format(b.Fit),
+                GradientFrom = b.GradientFrom,
+                GradientTo = b.GradientTo,
+                GradientDirection = BackgroundStyle.Format(b.Direction),
+            };
+        }
+
+        return new CustomTheme
+        {
+            Name = Name,
+            IsDark = IsDark,
+            Background = Background,
+            Surface = Surface,
+            SurfaceRaised = SurfaceRaised,
+            SurfaceHover = SurfaceHover,
+            Border = Border,
+            Text = Text,
+            TextMuted = TextMuted,
+            TextFaint = TextFaint,
+            Accent = Accent,
+            AccentSolid = AccentSolid,
+            AccentDim = AccentDim,
+            Danger = Danger,
+            Warn = Warn,
+            Good = Good,
+            Backgrounds = backgrounds,
+
+            // For a build from before per-screen backgrounds, which reads only
+            // these. Never read back by this one while Backgrounds is present.
+            BackgroundMode = BackgroundStyle.Format(NotesBackground.Mode),
+            BackgroundImageFit = BackgroundStyle.Format(NotesBackground.Fit),
+            GradientTo = NotesBackground.GradientTo,
+            GradientDirection = BackgroundStyle.Format(NotesBackground.Direction),
+            BackgroundImage = NotesBackground.Image,
+            TrackerBackgroundImage = TrackersBackground.Image,
+            AlarmBackgroundImage = AlarmsBackground.Image,
+        };
+    }
 }
 
 /// <summary>
@@ -326,13 +375,12 @@ public static class ThemeManager
         // an image has to be rebuilt whenever the palette changes, and because
         // an unusable image must fall back rather than stop the theme applying.
         //
-        // One brush per screen, since each can have its own image. The folder
-        // list's keeps the startup name it had when it was the only one — the
-        // storage-unavailable screen shares it, as the other thing shown before
-        // any mode has been chosen.
-        app.Resources["AppStartupBackground"] = StartupBackground.Build(palette, HomeScreen.Notes);
-        app.Resources["AppTrackerBackground"] = StartupBackground.Build(palette, HomeScreen.Trackers);
-        app.Resources["AppAlarmBackground"] = StartupBackground.Build(palette, HomeScreen.Alarms);
+        // One brush per screen, since each has its own mode and image. The
+        // folder list's keeps the startup name it had when it was the only one
+        // — the storage-unavailable screen shares it, as the other thing shown
+        // before any mode has been chosen.
+        foreach (var screen in BackgroundScreens.All)
+            app.Resources[BackgroundScreens.ResourceKey(screen)] = StartupBackground.Build(palette, screen);
 
         // FluentTheme still draws scrollbars, checkboxes and the like, so it has
         // to agree with the palette about whether this is a light or dark theme.

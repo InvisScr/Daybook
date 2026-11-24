@@ -1146,6 +1146,10 @@ var store = new VaultStore(root);
     // hand-editable, which means they arrive as untrusted strings and every one
     // of them has to survive nonsense.
 
+    // A theme saved before backgrounds were per screen: one shared mode and
+    // fit, and an image for each list. It has to come up looking exactly as it
+    // did — each list with its own image, and an open tracker or alarm painted
+    // as its list, which is what those two screens did then.
     var scenic = new CustomTheme
     {
         Name = "Scenic",
@@ -1159,30 +1163,29 @@ var store = new VaultStore(root);
         BackgroundImageFit = "tile",
     };
 
-    var bgCfg = Path.Combine(root, "bg", "settings.json");
-    Directory.CreateDirectory(Path.GetDirectoryName(bgCfg)!);
-    var bgSvc = new SettingsService(bgCfg);
-    bgSvc.Current.CustomThemes.Add(scenic);
-    bgSvc.Save();
+    var scenicPalette = ThemePalette.FromCustom(scenic);
+    Check("an older theme has no per-screen map", scenic.Backgrounds is null);
+    Check("its shared mode and fit reach every screen",
+        BackgroundScreens.All.All(sc =>
+            scenicPalette.BackgroundFor(sc).Mode == StartupBackgroundMode.Gradient
+            && scenicPalette.BackgroundFor(sc).Fit == BackgroundImageFit.Tile),
+        string.Join(", ", BackgroundScreens.All.Select(sc => scenicPalette.BackgroundFor(sc))));
+    Check("each list keeps its own image",
+        scenicPalette.NotesBackground.Image == "/tmp/wall.png"
+        && scenicPalette.TrackersBackground.Image == "/tmp/trackers.png"
+        && scenicPalette.AlarmsBackground.Image == "/tmp/alarms.png");
+    Check("and an open tracker or alarm starts as its list",
+        scenicPalette.TrackerBackground == scenicPalette.TrackersBackground
+        && scenicPalette.AlarmBackground == scenicPalette.AlarmsBackground);
+    Check("its one gradient reaches every screen",
+        BackgroundScreens.All.All(sc =>
+            scenicPalette.BackgroundFor(sc).GradientTo == "#402060"
+            && scenicPalette.BackgroundFor(sc).GradientFrom == ""
+            && scenicPalette.BackgroundFor(sc).Direction == GradientDirection.DiagonalUp),
+        scenicPalette.TrackerBackground.ToString());
 
-    var bgBack = new SettingsService(bgCfg).Current.CustomThemes[0];
-    Check("background mode survives reload", bgBack.BackgroundMode == "gradient",
-        bgBack.BackgroundMode);
-    Check("gradient colour survives reload", bgBack.GradientTo == "#402060", bgBack.GradientTo);
-    Check("gradient direction survives reload", bgBack.GradientDirection == "diagonalUp",
-        bgBack.GradientDirection);
-    Check("image path survives reload", bgBack.BackgroundImage == "/tmp/wall.png",
-        bgBack.BackgroundImage);
-    Check("image fit survives reload", bgBack.BackgroundImageFit == "tile",
-        bgBack.BackgroundImageFit);
-    Check("the tracker list's image survives reload",
-        bgBack.TrackerBackgroundImage == "/tmp/trackers.png", bgBack.TrackerBackgroundImage);
-    Check("the alarm list's image survives reload",
-        bgBack.AlarmBackgroundImage == "/tmp/alarms.png", bgBack.AlarmBackgroundImage);
-
-    // A theme saved before the tracker and alarm lists had images of their own.
-    // Its one image is the folder list's, under the key it always had, and the
-    // other two lists come up with none rather than borrowing it.
+    // A theme from before the tracker and alarm lists had images at all. Its
+    // one image is the folder list's, and nothing else borrows it.
     {
         var legacyCfg = Path.Combine(root, "bg-legacy", "settings.json");
         Directory.CreateDirectory(Path.GetDirectoryName(legacyCfg)!);
@@ -1194,56 +1197,130 @@ var store = new VaultStore(root);
         var legacyPalette = legacy is null ? null : ThemePalette.FromCustom(legacy);
 
         Check("an older theme's image stays on the folder list",
-            legacyPalette?.ImageFor(HomeScreen.Notes) == "/tmp/old.png",
-            legacyPalette?.ImageFor(HomeScreen.Notes));
-        Check("and the other two lists have none of their own",
-            legacyPalette?.ImageFor(HomeScreen.Trackers) == ""
-            && legacyPalette?.ImageFor(HomeScreen.Alarms) == "");
+            legacyPalette?.NotesBackground.Image == "/tmp/old.png",
+            legacyPalette?.NotesBackground.Image);
+        Check("and no other screen has one",
+            legacyPalette is not null
+            && BackgroundScreens.All.Where(sc => sc != BackgroundScreen.Notes)
+                .All(sc => legacyPalette.BackgroundFor(sc).Image == ""));
     }
 
-    // Through the runtime palette and back, which is the path the theme editor
-    // actually takes on save.
-    var scenicPalette = ThemePalette.FromCustom(scenic);
-    Check("mode parses into the palette",
-        scenicPalette.BackgroundMode == StartupBackgroundMode.Gradient,
-        scenicPalette.BackgroundMode.ToString());
-    Check("direction parses into the palette",
-        scenicPalette.GradientDirection == GradientDirection.DiagonalUp,
-        scenicPalette.GradientDirection.ToString());
-    Check("fit parses into the palette",
-        scenicPalette.BackgroundImageFit == BackgroundImageFit.Tile,
-        scenicPalette.BackgroundImageFit.ToString());
+    // Every screen different from every other — gradient included — so a
+    // screen read from or written to its neighbour's slot cannot pass.
+    var perScreen = ThemePalette.FromCustom(new CustomTheme { Name = "Per screen" }) with
+    {
+        NotesBackground = new(StartupBackgroundMode.Image, "/tmp/notes.png", BackgroundImageFit.Center,
+            "#110000", "#001100", GradientDirection.Horizontal),
+        TrackersBackground = new(StartupBackgroundMode.Gradient, "/tmp/trackers.png", BackgroundImageFit.Tile,
+            "#220000", "#002200", GradientDirection.DiagonalDown),
+        TrackerBackground = new(StartupBackgroundMode.Gradient, "/tmp/tracker.png", BackgroundImageFit.Tile,
+            "", "#003300", GradientDirection.DiagonalUp),
+        AlarmsBackground = new(StartupBackgroundMode.Solid, "/tmp/alarms.png", BackgroundImageFit.Center,
+            "#440000", "", GradientDirection.Vertical),
+        AlarmBackground = new(StartupBackgroundMode.Image, "/tmp/alarm.png", BackgroundImageFit.Stretch,
+            "#550000", "#005500", GradientDirection.Horizontal),
+    };
+    Check("the five test backgrounds really are all different",
+        BackgroundScreens.All.Select(perScreen.BackgroundFor).Distinct().Count() == 5);
+    Check("and so are their gradients alone",
+        BackgroundScreens.All.Select(sc => perScreen.BackgroundFor(sc))
+            .Select(b => (b.GradientFrom, b.GradientTo)).Distinct().Count() == 5);
 
-    var scenicBack = scenicPalette.ToCustom();
-    Check("mode round-trips back to its stored word",
-        scenicBack.BackgroundMode == "gradient", scenicBack.BackgroundMode);
-    Check("direction round-trips back to its stored word",
-        scenicBack.GradientDirection == "diagonalUp", scenicBack.GradientDirection);
-    Check("fit round-trips back to its stored word",
-        scenicBack.BackgroundImageFit == "tile", scenicBack.BackgroundImageFit);
-    Check("each list's image round-trips to its own field",
-        scenicBack.BackgroundImage == "/tmp/wall.png"
-        && scenicBack.TrackerBackgroundImage == "/tmp/trackers.png"
-        && scenicBack.AlarmBackgroundImage == "/tmp/alarms.png",
-        $"{scenicBack.BackgroundImage} | {scenicBack.TrackerBackgroundImage} | {scenicBack.AlarmBackgroundImage}");
-    Check("and each screen is handed its own",
-        scenicPalette.ImageFor(HomeScreen.Notes) == "/tmp/wall.png"
-        && scenicPalette.ImageFor(HomeScreen.Trackers) == "/tmp/trackers.png"
-        && scenicPalette.ImageFor(HomeScreen.Alarms) == "/tmp/alarms.png");
+    var bgCfg = Path.Combine(root, "bg", "settings.json");
+    Directory.CreateDirectory(Path.GetDirectoryName(bgCfg)!);
+    var bgSvc = new SettingsService(bgCfg);
+    bgSvc.Current.CustomThemes.Add(perScreen.ToCustom());
+    bgSvc.Save();
+
+    var bgBack = new SettingsService(bgCfg).Current.CustomThemes[0];
+    var bgBackPalette = ThemePalette.FromCustom(bgBack);
+    foreach (var sc in BackgroundScreens.All)
+        Check($"the {BackgroundScreens.Describe(sc)} background survives a reload",
+            bgBackPalette.BackgroundFor(sc) == perScreen.BackgroundFor(sc),
+            $"{bgBackPalette.BackgroundFor(sc)} vs {perScreen.BackgroundFor(sc)}");
+    Check("the whole palette survives a reload", bgBackPalette == perScreen);
+    Check("each screen is stored under its own word",
+        bgBack.Backgrounds is not null
+        && bgBack.Backgrounds["tracker"].Image == "/tmp/tracker.png"
+        && bgBack.Backgrounds["trackers"].Mode == "gradient"
+        && bgBack.Backgrounds["alarms"].Fit == "center"
+        && bgBack.Backgrounds["trackers"].GradientFrom == "#220000"
+        && bgBack.Backgrounds["tracker"].GradientDirection == "diagonalUp",
+        bgBack.Backgrounds is null ? "none" : string.Join(", ", bgBack.Backgrounds.Keys));
+
+    // What a build from before this change reads from the same file: the
+    // Notes list's mode and fit, and each list's image.
+    Check("the older keys are still written for an older build",
+        bgBack.BackgroundMode == "image" && bgBack.BackgroundImageFit == "center"
+        && bgBack.BackgroundImage == "/tmp/notes.png"
+        && bgBack.TrackerBackgroundImage == "/tmp/trackers.png"
+        && bgBack.AlarmBackgroundImage == "/tmp/alarms.png"
+        && bgBack.GradientTo == "#001100" && bgBack.GradientDirection == "horizontal",
+        $"{bgBack.BackgroundMode} {bgBack.BackgroundImageFit} {bgBack.BackgroundImage}");
+
+    // Once the map is there it decides, even where the older keys disagree —
+    // they are only a fallback for a screen it does not mention. Nonsense in it
+    // falls back to defaults like everything else in the file.
+    {
+        var mixedCfg = Path.Combine(root, "bg-mixed", "settings.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(mixedCfg)!);
+        File.WriteAllText(mixedCfg, """
+            { "customThemes": [ { "name": "Mixed", "backgroundMode": "image",
+                                  "trackerBackgroundImage": "/tmp/old-trackers.png",
+                                  "gradientTo": "#123456", "gradientDirection": "horizontal",
+                                  "backgrounds": {
+                                    "tracker": { "mode": "solid" },
+                                    "alarm": { "mode": "wallpaper", "fit": "zoom" },
+                                    "notes": null } } ] }
+            """);
+        var mixed = new SettingsService(mixedCfg).Current.CustomThemes.FirstOrDefault();
+        var mixedPalette = mixed is null ? null : ThemePalette.FromCustom(mixed);
+
+        Check("a screen in the map takes its mode from there",
+            mixedPalette?.TrackerBackground.Mode == StartupBackgroundMode.Solid,
+            mixedPalette?.TrackerBackground.ToString());
+        Check("a screen missing from the map falls back to the older keys",
+            mixedPalette?.TrackersBackground ==
+                new ScreenBackground(StartupBackgroundMode.Image, "/tmp/old-trackers.png", BackgroundImageFit.Stretch,
+                    "", "#123456", GradientDirection.Horizontal),
+            mixedPalette?.TrackersBackground.ToString());
+        // An entry written before gradients were per screen has a mode but no
+        // gradient keys. It keeps the theme-wide gradient it was painted with.
+        Check("a map entry without a gradient takes the theme-wide one",
+            mixedPalette?.TrackerBackground.GradientTo == "#123456"
+            && mixedPalette?.TrackerBackground.Direction == GradientDirection.Horizontal
+            && mixedPalette?.TrackerBackground.GradientFrom == "",
+            mixedPalette?.TrackerBackground.ToString());
+        Check("so does one that is null in it",
+            mixedPalette?.NotesBackground.Mode == StartupBackgroundMode.Image,
+            mixedPalette?.NotesBackground.ToString());
+        Check("an unknown mode or fit in the map reads as the default",
+            mixedPalette?.AlarmBackground.Mode == StartupBackgroundMode.Solid
+            && mixedPalette?.AlarmBackground.Fit == BackgroundImageFit.Stretch,
+            mixedPalette?.AlarmBackground.ToString());
+    }
 
     // A palette equality check, for the same reason as the swatch one above:
     // the settings picker matches SelectedItem by equality, so two themes that
-    // differ only in their background must not compare equal.
-    Check("two palettes with the same background are equal",
+    // differ only in one screen's background must not compare equal.
+    Check("two palettes with the same backgrounds are equal",
         scenicPalette == ThemePalette.FromCustom(scenic));
-    Check("a background mode difference makes two palettes unequal",
-        scenicPalette != scenicPalette with { BackgroundMode = StartupBackgroundMode.Image });
-    Check("an image path difference makes two palettes unequal",
-        scenicPalette != scenicPalette with { BackgroundImage = "/tmp/other.png" });
-    Check("so does a different tracker list image",
-        scenicPalette != scenicPalette with { TrackerBackgroundImage = "/tmp/other.png" });
-    Check("and a different alarm list image",
-        scenicPalette != scenicPalette with { AlarmBackgroundImage = "/tmp/other.png" });
+    foreach (var sc in BackgroundScreens.All)
+    {
+        var b0 = perScreen.BackgroundFor(sc);
+        Check($"a different {BackgroundScreens.Describe(sc)} mode makes two palettes unequal",
+            perScreen != perScreen.WithBackground(sc, b0 with { Mode = StartupBackgroundMode.Gradient == b0.Mode ? StartupBackgroundMode.Solid : StartupBackgroundMode.Gradient }));
+        Check($"so does a different {BackgroundScreens.Describe(sc)} image",
+            perScreen != perScreen.WithBackground(sc, b0 with { Image = "/tmp/other.png" }));
+        Check($"or a different {BackgroundScreens.Describe(sc)} gradient start",
+            perScreen != perScreen.WithBackground(sc, b0 with { GradientFrom = "#ABCDEF" }));
+        Check($"or end",
+            perScreen != perScreen.WithBackground(sc, b0 with { GradientTo = "#ABCDEF" }));
+        Check($"and WithBackground changes only the {BackgroundScreens.Describe(sc)}",
+            BackgroundScreens.All.Where(o => o != sc).All(o =>
+                perScreen.WithBackground(sc, ScreenBackground.Solid).BackgroundFor(o) == perScreen.BackgroundFor(o))
+            && perScreen.WithBackground(sc, ScreenBackground.Solid).BackgroundFor(sc) == ScreenBackground.Solid);
+    }
 
     // Every value round-trips through its stored word.
     //

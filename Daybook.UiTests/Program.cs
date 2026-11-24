@@ -414,12 +414,12 @@ Capture(main, "startup-empty");
     // Deliberately garish primaries: a fade between two near-identical greys
     // would pass whatever the direction, and the point of these is to fail
     // loudly when the endpoints are wrong.
+    // The start is left empty, so it follows the Page colour.
     ThemePalette Grad(GradientDirection dir) => dark with
     {
         Background = "#FF0000",
-        GradientTo = "#0000FF",
-        BackgroundMode = StartupBackgroundMode.Gradient,
-        GradientDirection = dir,
+        NotesBackground = new(StartupBackgroundMode.Gradient, "", BackgroundImageFit.Stretch,
+            "", "#0000FF", dir),
     };
 
     ThemeManager.ApplyPalette(Grad(GradientDirection.Vertical));
@@ -448,12 +448,24 @@ Capture(main, "startup-empty");
 
     Capture(main, "startup-gradient");
 
+    // A start colour of its own replaces the Page colour; the page itself is
+    // still red, so a start that ignored the setting would show it.
+    ThemeManager.ApplyPalette(dark with
+    {
+        Background = "#FF0000",
+        NotesBackground = new(StartupBackgroundMode.Gradient, "", BackgroundImageFit.Stretch,
+            "#00FF00", "#0000FF", GradientDirection.Vertical),
+    });
+    Check("a chosen start colour replaces the page colour",
+        Near(Sample(main, Right, Top), "#00FF00", 20), Show(Sample(main, Right, Top)));
+    Check("and the chosen end colour is kept",
+        Near(Sample(main, Right, Bottom), "#0000FF", 20), Show(Sample(main, Right, Bottom)));
+
     // An empty far colour is documented to fade to the panel colour, which is
     // what makes a hand-written partial entry produce a real gradient.
     ThemeManager.ApplyPalette(dark with
     {
-        BackgroundMode = StartupBackgroundMode.Gradient,
-        GradientTo = "",
+        NotesBackground = new(StartupBackgroundMode.Gradient, "", BackgroundImageFit.Stretch),
     });
     Check("an unset gradient colour falls back to the panel colour",
         Near(Sample(main, Right, Bottom), dark.Surface, 20),
@@ -483,9 +495,7 @@ Capture(main, "startup-empty");
 
     ThemePalette Img(BackgroundImageFit fit, string path) => dark with
     {
-        BackgroundMode = StartupBackgroundMode.Image,
-        BackgroundImage = path,
-        BackgroundImageFit = fit,
+        NotesBackground = new(StartupBackgroundMode.Image, path, fit),
     };
 
     // Stretched: scaled to cover 1100x700, so the halves split at the window's
@@ -2540,16 +2550,13 @@ int anchorToSurviveDisk;
                 editor.CurrentPalette.Background);
             Check("copy is given an unused name by default", editor.Name == "Midnight copy",
                 editor.Name);
-            // Fourteen palette colours plus the gradient's far end, which is
-            // deliberately outside the groups: it belongs to the background
-            // section and is only shown in gradient mode.
-            Check("all fourteen colours are editable", editor.Colors.Count == 15,
+            // Fourteen palette colours. The gradients' colours belong to each
+            // screen's row in the background section, not here.
+            Check("all fourteen colours are editable", editor.Colors.Count == 14,
                 $"{editor.Colors.Count}");
             Check("colours are grouped for reading", editor.Groups.Count == 4);
             Check("every palette colour belongs to a group",
                 editor.Groups.Sum(g => g.Colors.Count) == 14);
-            Check("the gradient colour is not in a group",
-                editor.Groups.SelectMany(g => g.Colors).All(c => c.Role != "GradientTo"));
 
             // Editing a colour must repaint the whole app, not just a swatch.
             var page = editor.Colors.First(c => c.Role == "Background");
@@ -2605,135 +2612,217 @@ int anchorToSurviveDisk;
                     saveButton.Bounds.Height > 0 && saveButton.Bounds.Width > 0);
             }
 
-            // ---- The startup background section ----
+            // ---- The screen backgrounds section ----
             //
-            // Asserted on the controls as well as the view model: the gradient
-            // and image rows are shown by mode, and a section that is built
-            // correctly but never revealed looks identical from up here.
+            // Asserted on the controls as well as the view model: each row's
+            // image controls and the shared gradient rows are shown by mode,
+            // and a section that is built correctly but never revealed looks
+            // identical from up here.
             {
                 var tilePath = Path.Combine(dataHome, "tile.png");
+                object Res(BackgroundScreen sc) =>
+                    Application.Current!.Resources[BackgroundScreens.ResourceKey(sc)]!;
+                var notesRow = editor.ScreenFor(BackgroundScreen.Notes);
+                var trackersRow = editor.ScreenFor(BackgroundScreen.Trackers);
+                var trackerRow = editor.ScreenFor(BackgroundScreen.Tracker);
+                var alarmsRow = editor.ScreenFor(BackgroundScreen.Alarms);
+                var alarmRow = editor.ScreenFor(BackgroundScreen.Alarm);
 
-                Check("a built-in starts out solid",
-                    editor.BackgroundMode == StartupBackgroundMode.Solid,
-                    editor.BackgroundMode.ToString());
-                Check("exactly one mode is selected",
-                    editor.BackgroundModes.Count(m => m.IsSelected) == 1);
-                Check("the gradient rows are hidden while solid", !editor.IsGradientBackground);
-                Check("the image rows are hidden while solid", !editor.IsImageBackground);
+                Check("there is a row for each themed screen, lists before what they open",
+                    editor.Screens.Select(r => r.Label).SequenceEqual(new[]
+                        { "Notes list", "Trackers list", "Open tracker", "Alarms list", "Open alarm" }),
+                    string.Join(", ", editor.Screens.Select(r => r.Label)));
+                Check("a built-in starts out solid on every screen",
+                    editor.Screens.All(r => r.Mode == StartupBackgroundMode.Solid));
+                Check("each row has exactly one mode selected",
+                    editor.Screens.All(r => r.Modes.Count(m => m.IsSelected) == 1));
 
                 int VisibleRadios() => main.GetVisualDescendants().OfType<RadioButton>()
                     .Count(r => r.IsEffectivelyVisible);
+                List<Button> VisibleChooses() => main.GetVisualDescendants().OfType<ItemsControl>()
+                    .FirstOrDefault(c => c.Name == "ScreenBackgrounds")?.GetVisualDescendants()
+                    .OfType<Button>().Where(b => b.Content as string == "Choose…"
+                                                 && b.IsEffectivelyVisible).ToList()
+                    ?? new List<Button>();
+                // The gradient swatch buttons on screen, two per gradient row.
+                int VisibleGradientSwatches() => main.GetVisualDescendants().OfType<Grid>()
+                    .Where(gr => gr.Name == "GradientEnds" && gr.IsEffectivelyVisible)
+                    .Sum(gr => gr.GetVisualDescendants().OfType<Button>().Count());
+                Check("no gradient controls while no row uses one",
+                    VisibleGradientSwatches() == 0, $"{VisibleGradientSwatches()}");
 
-                var solidRadios = VisibleRadios();
-                Check("only the mode radios are on screen while solid", solidRadios == 3,
-                    $"{solidRadios}");
+                // The radio control for one choice, so a test can click it the
+                // way the user does rather than setting the view model.
+                RadioButton? RadioFor(ScreenBackgroundViewModel row, StartupBackgroundMode mode) =>
+                    main.GetVisualDescendants().OfType<RadioButton>().FirstOrDefault(r =>
+                        r.DataContext is BackgroundChoiceViewModel c
+                        && row.Modes.Contains(c) && (StartupBackgroundMode)c.Value == mode);
 
-                // Switching through the radio button, not by setting the
-                // property — that is the path the user takes, and the two can
-                // disagree.
-                var gradientRadio = editor.BackgroundModes
-                    .First(m => (StartupBackgroundMode)m.Value == StartupBackgroundMode.Gradient);
-                gradientRadio.IsSelected = true;
+                Check("only the mode radios are on screen while all solid",
+                    VisibleRadios() == 5 * 3, $"{VisibleRadios()}");
+                Check("no Choose button while nothing is an image", VisibleChooses().Count == 0,
+                    $"{VisibleChooses().Count}");
+
+                // Through the RadioButton itself. Avalonia scopes a group name
+                // to the whole window, so rows sharing one would uncheck each
+                // other — which setting the view model alone would never show.
+                var notesGradient = RadioFor(notesRow, StartupBackgroundMode.Gradient);
+                Check("the Notes row's gradient radio is on screen", notesGradient is not null);
+                if (notesGradient is not null) notesGradient.IsChecked = true;
                 Pump();
 
-                Check("the radio switched the mode",
-                    editor.BackgroundMode == StartupBackgroundMode.Gradient,
-                    editor.BackgroundMode.ToString());
-                Check("selecting a mode deselects the others",
-                    editor.BackgroundModes.Count(m => m.IsSelected) == 1);
+                Check("the radio switched that row's mode",
+                    notesRow.Mode == StartupBackgroundMode.Gradient, notesRow.Mode.ToString());
+                Check("and no other row's",
+                    editor.Screens.Where(r => r != notesRow).All(r =>
+                        r.Mode == StartupBackgroundMode.Solid
+                        && r.Modes.Count(m => m.IsSelected) == 1));
+                Check("the other rows' radios are still checked on screen",
+                    editor.Screens.Where(r => r != notesRow).All(r =>
+                        RadioFor(r, StartupBackgroundMode.Solid)?.IsChecked == true));
 
-                var gradientRadios = VisibleRadios();
-                Check("the direction radios appear in gradient mode",
-                    gradientRadios == 3 + editor.GradientDirections.Count,
-                    $"{gradientRadios}");
+                Check("that row's direction radios appear, and no other row's",
+                    VisibleRadios() == 5 * 3 + notesRow.Directions.Count, $"{VisibleRadios()}");
+                Check("and both of its colour swatches",
+                    VisibleGradientSwatches() == 2, $"{VisibleGradientSwatches()}");
 
                 // Live preview: the whole point of the editor is that you judge
                 // a background against the app, not against a description of it.
                 Check("choosing gradient previews a gradient immediately",
-                    Application.Current!.Resources["AppStartupBackground"] is LinearGradientBrush);
+                    Res(BackgroundScreen.Notes) is LinearGradientBrush);
+                Check("on that screen only",
+                    BackgroundScreens.All.Where(sc => sc != BackgroundScreen.Notes)
+                        .All(sc => Res(sc) is ISolidColorBrush));
 
-                var diagonal = editor.GradientDirections
+                var diagonal = notesRow.Directions
                     .First(d => (GradientDirection)d.Value == GradientDirection.DiagonalDown);
                 diagonal.IsSelected = true;
                 Pump();
-                Check("the direction radio drives the palette",
-                    editor.GradientDirection == GradientDirection.DiagonalDown,
-                    editor.GradientDirection.ToString());
+                Check("the direction radio drives the row",
+                    notesRow.Direction == GradientDirection.DiagonalDown,
+                    notesRow.Direction.ToString());
                 Check("the direction reaches the painted brush",
-                    Application.Current!.Resources["AppStartupBackground"] is LinearGradientBrush g
+                    Res(BackgroundScreen.Notes) is LinearGradientBrush g
                     && g.StartPoint.Point == new Point(0, 0)
                     && g.EndPoint.Point == new Point(1, 1),
-                    (Application.Current!.Resources["AppStartupBackground"] as LinearGradientBrush)
-                        ?.EndPoint.ToString());
+                    (Res(BackgroundScreen.Notes) as LinearGradientBrush)?.EndPoint.ToString());
 
-                // Image mode.
-                var imageRadio = editor.BackgroundModes
-                    .First(m => (StartupBackgroundMode)m.Value == StartupBackgroundMode.Image);
-                imageRadio.IsSelected = true;
-                Check("there is an image row for each mode",
-                    editor.ImageSlots.Select(i => i.Label).SequenceEqual(new[] { "Notes", "Trackers", "Alarms" }),
-                    string.Join(", ", editor.ImageSlots.Select(i => i.Label)));
-                Pump();
-                var chooseButtons = main.GetVisualDescendants().OfType<ItemsControl>()
-                    .FirstOrDefault(c => c.Name == "ImageSlots")?.GetVisualDescendants()
-                    .OfType<Button>().Count(b => b.Content as string == "Choose…"
-                                                  && b.IsEffectivelyVisible) ?? -1;
-                Check("and all three are on screen in image mode", chooseButtons == 3,
-                    $"{chooseButtons}");
-
-                editor.NotesImage.Path = tilePath;
-                Pump();
-
-                Check("an image path previews an image immediately",
-                    Application.Current!.Resources["AppStartupBackground"] is ImageBrush);
-                Check("a readable image is not reported as broken", !editor.NotesImage.Unreadable);
-                Check("the file name is shown rather than the path",
-                    editor.NotesImage.FileName == "tile.png", editor.NotesImage.FileName);
-
-                // Each list is painted from its own row. With only the folder
-                // list's image chosen, the other two stay flat — they do not
-                // borrow it.
-                Check("the other lists do not borrow the folder list's image",
-                    Application.Current!.Resources["AppTrackerBackground"] is ISolidColorBrush
-                    && Application.Current!.Resources["AppAlarmBackground"] is ISolidColorBrush);
-
-                editor.TrackerImage.Path = tilePath;
-                Pump();
-                Check("the tracker row paints the tracker list",
-                    Application.Current!.Resources["AppTrackerBackground"] is ImageBrush);
-                Check("and only the tracker list",
-                    Application.Current!.Resources["AppAlarmBackground"] is ISolidColorBrush);
-                Check("the palette carries each list's image separately",
-                    editor.CurrentPalette.BackgroundImage == tilePath
-                    && editor.CurrentPalette.TrackerBackgroundImage == tilePath
-                    && editor.CurrentPalette.AlarmBackgroundImage == "");
-
-                editor.AlarmImage.Path = tilePath;
-                Pump();
-                Check("the alarm row paints the alarm list",
-                    Application.Current!.Resources["AppAlarmBackground"] is ImageBrush);
-
-                // The rows as drawn. One broken path among them, so the capture
-                // shows the warning sitting under its own row. The Choose
-                // buttons are checked for a shared left edge: the file name
-                // column is the only flexible one, and a Clear button that
-                // collapsed when hidden would pull the row it belongs to out of
-                // line with the others.
+                // Both ends. Unpicked, they follow the theme: the start is the
+                // Page colour, and moves when the Page colour does.
                 {
-                    editor.TrackerImage.Path = Path.Combine(dataHome, "gone.png");
+                    var pageRow = editor.Colors.First(c => c.Role == "Background");
+                    var pageBefore = pageRow.Color;
+                    GradientStop Stop(int i) =>
+                        ((LinearGradientBrush)Res(BackgroundScreen.Notes)).GradientStops[i];
+
+                    Check("an unpicked start follows the Page colour",
+                        notesRow.FromFollowsTheme && notesRow.FromColor.Hex == pageRow.Hex,
+                        $"{notesRow.FromColor.Hex} vs {pageRow.Hex}");
+                    Check("and is stored empty, so it keeps following after saving",
+                        editor.CurrentPalette.NotesBackground.GradientFrom == "");
+
+                    pageRow.Color = Color.Parse("#335577");
+                    Pump();
+                    Check("changing the Page colour moves an unpicked start with it",
+                        notesRow.FromColor.Hex == "#335577" && Stop(0).Color == Color.Parse("#335577"),
+                        $"{notesRow.FromColor.Hex} / {Stop(0).Color}");
+                    Check("without counting as a pick", notesRow.FromFollowsTheme);
+
+                    // Picked through the colour itself, as the flyout's ColorView does.
+                    notesRow.FromColor.Color = Color.Parse("#00FF00");
+                    notesRow.ToColor.Color = Color.Parse("#FF00FF");
+                    Pump();
+                    Check("a picked start reaches the painted brush",
+                        Stop(0).Color == Color.Parse("#00FF00"), Stop(0).Color.ToString());
+                    Check("and so does a picked end",
+                        Stop(1).Color == Color.Parse("#FF00FF"), Stop(1).Color.ToString());
+                    Check("a picked colour is no longer following",
+                        !notesRow.FromFollowsTheme && !notesRow.ToFollowsTheme);
+
+                    pageRow.Color = pageBefore;
+                    Pump();
+                    Check("and stays put when the Page colour changes",
+                        notesRow.FromColor.Hex == "#00FF00" && Stop(0).Color == Color.Parse("#00FF00"),
+                        notesRow.FromColor.Hex);
+                    Check("the palette carries both picked colours",
+                        editor.CurrentPalette.NotesBackground.GradientFrom == "#00FF00"
+                        && editor.CurrentPalette.NotesBackground.GradientTo == "#FF00FF",
+                        editor.CurrentPalette.NotesBackground.ToString());
+
+                    if (VisibleGradientSwatches() > 0)
+                    {
+                        main.GetVisualDescendants().OfType<Grid>()
+                            .First(gr => gr.Name == "GradientEnds" && gr.IsEffectivelyVisible)
+                            .BringIntoView();
+                        Pump();
+                        Capture(main, "theme-editor-gradient");
+                    }
+                }
+
+                // An open tracker apart from its list — the reason this
+                // section has five rows rather than three.
+                RadioFor(trackerRow, StartupBackgroundMode.Image)!.IsChecked = true;
+                Pump();
+                Check("only the image row shows its file controls",
+                    VisibleChooses().Count == 1, $"{VisibleChooses().Count}");
+                Check("image mode with no file paints the Page colour",
+                    Res(BackgroundScreen.Tracker) is ISolidColorBrush);
+
+                trackerRow.Path = tilePath;
+                Pump();
+                Check("an image path previews an image immediately",
+                    Res(BackgroundScreen.Tracker) is ImageBrush);
+                Check("an open tracker's image leaves the tracker list alone",
+                    Res(BackgroundScreen.Trackers) is ISolidColorBrush);
+                Check("a readable image is not reported as broken", !trackerRow.Unreadable);
+                Check("the file name is shown rather than the path",
+                    trackerRow.FileName == "tile.png", trackerRow.FileName);
+
+                // Fit is per row too.
+                alarmRow.Mode = StartupBackgroundMode.Image;
+                alarmRow.Path = tilePath;
+                trackerRow.Fits.First(f => (BackgroundImageFit)f.Value == BackgroundImageFit.Tile)
+                    .IsSelected = true;
+                Pump();
+                Check("an open alarm's image leaves the alarm list alone",
+                    Res(BackgroundScreen.Alarm) is ImageBrush
+                    && Res(BackgroundScreen.Alarms) is ISolidColorBrush);
+                Check("one row's fit does not change another's",
+                    Res(BackgroundScreen.Tracker) is ImageBrush { TileMode: TileMode.Tile }
+                    && Res(BackgroundScreen.Alarm) is ImageBrush { TileMode: not TileMode.Tile },
+                    $"{(Res(BackgroundScreen.Tracker) as ImageBrush)?.TileMode} / {(Res(BackgroundScreen.Alarm) as ImageBrush)?.TileMode}");
+                Check("the fit radios appear for each image row",
+                    VisibleRadios() == 5 * 3 + notesRow.Directions.Count + 2 * 3,
+                    $"{VisibleRadios()}");
+
+                // Leaving Image keeps the file, so trying another mode is free.
+                trackerRow.Mode = StartupBackgroundMode.Solid;
+                Pump();
+                Check("switching a row to solid paints it flat",
+                    Res(BackgroundScreen.Tracker) is ISolidColorBrush);
+                Check("but keeps its image for later", trackerRow.Path == tilePath);
+                trackerRow.Mode = StartupBackgroundMode.Image;
+                Pump();
+                Check("and switching back brings the image back",
+                    Res(BackgroundScreen.Tracker) is ImageBrush { TileMode: TileMode.Tile });
+
+                // Every row on Image, so the file controls are compared down
+                // the whole column. One broken path among them, so the capture
+                // shows the warning under its own row.
+                {
+                    foreach (var r in editor.Screens) r.Mode = StartupBackgroundMode.Image;
+                    notesRow.Path = tilePath;
+                    trackersRow.Path = tilePath;
+                    alarmsRow.Path = Path.Combine(dataHome, "gone.png");
                     Pump();
 
-                    var chooses = main.GetVisualDescendants().OfType<ItemsControl>()
-                        .FirstOrDefault(c => c.Name == "ImageSlots")?.GetVisualDescendants()
-                        .OfType<Button>().Where(b => b.Content as string == "Choose…").ToList()
-                        ?? new List<Button>();
+                    var chooses = VisibleChooses();
                     var lefts = chooses.Select(b => b.TranslatePoint(default, main)?.X ?? -1).ToList();
-
                     Check("the Choose buttons line up down the rows",
-                        lefts.Count == 3 && lefts.Max() - lefts.Min() < 1,
+                        lefts.Count == 5 && lefts.Max() - lefts.Min() < 1,
                         string.Join(", ", lefts.Select(x => x.ToString("F0"))));
 
-                    editor.TrackerImage.ClearCommand.Execute(null);
+                    trackersRow.ClearCommand.Execute(null);
                     Pump();
                     var clearedLefts = chooses.Select(b => b.TranslatePoint(default, main)?.X ?? -1).ToList();
                     Check("and stay in line when one row has nothing to clear",
@@ -2742,81 +2831,76 @@ int anchorToSurviveDisk;
 
                     if (card is not null)
                     {
-                        var rightmost = chooses
-                            .Select(b => (b.TranslatePoint(default, card)?.X ?? 0) + b.Bounds.Width)
+                        var rightmost = main.GetVisualDescendants().OfType<ItemsControl>()
+                            .First(c => c.Name == "ScreenBackgrounds").GetVisualDescendants()
+                            .OfType<Control>().Where(c => c.IsEffectivelyVisible
+                                                          && c is Button or RadioButton)
+                            .Select(c => (c.TranslatePoint(default, card)?.X ?? 0) + c.Bounds.Width)
                             .DefaultIfEmpty(0).Max();
-                        Check("the image rows stay inside the card",
+                        Check("the background rows stay inside the card",
                             rightmost <= card.Bounds.Width,
                             $"rightmost {rightmost:F0} of {card.Bounds.Width:F0}");
                     }
 
-                    editor.TrackerImage.Path = Path.Combine(dataHome, "gone.png");
-                    Pump();
-                    // The last row's warning, so all three rows are in frame
-                    // above it rather than just the first.
-                    main.GetVisualDescendants().OfType<ItemsControl>()
-                        .FirstOrDefault(c => c.Name == "ImageSlots")?.BringIntoView();
+                    Check("a broken path is reported on its own row only",
+                        alarmsRow.Unreadable
+                        && editor.Screens.Where(r => r != alarmsRow).All(r => !r.Unreadable));
+                    Check("a broken path still paints something",
+                        Res(BackgroundScreen.Alarms) is ISolidColorBrush);
+
                     chooses.LastOrDefault()?.BringIntoView();
                     Pump();
                     Capture(main, "theme-editor-images");
-
-                    editor.TrackerImage.Path = tilePath;
-                    Pump();
                 }
 
-                // Clearing one list leaves the other two alone.
-                editor.TrackerImage.ClearCommand.Execute(null);
-                Pump();
-                Check("clearing the tracker row flattens the tracker list",
-                    Application.Current!.Resources["AppTrackerBackground"] is ISolidColorBrush);
-                Check("without touching the other two",
-                    Application.Current!.Resources["AppStartupBackground"] is ImageBrush
-                    && Application.Current!.Resources["AppAlarmBackground"] is ImageBrush);
-                editor.AlarmImage.ClearCommand.Execute(null);
-                Pump();
-                Check("the fit radios appear in image mode",
-                    VisibleRadios() == 3 + editor.ImageFits.Count, $"{VisibleRadios()}");
-                Check("the direction radios are gone in image mode",
-                    !editor.IsGradientBackground);
+                Check("each row's image is carried to the palette separately",
+                    editor.CurrentPalette.NotesBackground.Image == tilePath
+                    && editor.CurrentPalette.TrackersBackground.Image == ""
+                    && editor.CurrentPalette.TrackerBackground.Image == tilePath
+                    && editor.CurrentPalette.AlarmBackground.Image == tilePath,
+                    string.Join(" | ", editor.Screens.Select(r => r.Path)));
 
-                var tiled = editor.ImageFits
-                    .First(f => (BackgroundImageFit)f.Value == BackgroundImageFit.Tile);
-                tiled.IsSelected = true;
+                alarmsRow.ClearCommand.Execute(null);
                 Pump();
-                Check("the fit radio reaches the painted brush",
-                    Application.Current!.Resources["AppStartupBackground"] is ImageBrush ib
-                    && ib.TileMode == TileMode.Tile,
-                    (Application.Current!.Resources["AppStartupBackground"] as ImageBrush)
-                        ?.TileMode.ToString());
+                Check("a cleared image reports no file", !alarmsRow.HasImage);
+                Check("a cleared image is not reported as broken", !alarmsRow.Unreadable);
+                Check("the gradient controls go once no row uses one",
+                    VisibleGradientSwatches() == 0, $"{VisibleGradientSwatches()}");
 
-                // A path that does not resolve is reported and falls back, so
-                // the app is still drawable while the user fixes it.
-                editor.NotesImage.Path = Path.Combine(dataHome, "gone.png");
-                Pump();
-                Check("a broken path is reported in the editor", editor.NotesImage.Unreadable);
-                Check("on its own row only",
-                    !editor.TrackerImage.Unreadable && !editor.AlarmImage.Unreadable);
-                Check("a broken path still paints something",
-                    Application.Current!.Resources["AppStartupBackground"] is ISolidColorBrush);
-
-                Check("clearing the image empties the path",
-                    editor.NotesImage.ClearCommand.CanExecute(null));
-                editor.NotesImage.ClearCommand.Execute(null);
-                Pump();
-                Check("a cleared image reports no file", !editor.NotesImage.HasImage);
-                Check("a cleared image is not reported as broken", !editor.NotesImage.Unreadable);
-
-                // Back to a gradient, so the save below carries a background
+                // Two rows on the gradient, so the save below carries a mix
                 // worth checking on the other side.
-                gradientRadio.IsSelected = true;
+                notesRow.Mode = StartupBackgroundMode.Gradient;
+                alarmsRow.Mode = StartupBackgroundMode.Gradient;
+                trackersRow.Mode = StartupBackgroundMode.Solid;
                 Pump();
-                Check("the saved palette carries the background",
-                    editor.CurrentPalette.BackgroundMode == StartupBackgroundMode.Gradient
-                    && editor.CurrentPalette.GradientDirection == GradientDirection.DiagonalDown,
-                    editor.CurrentPalette.GradientDirection.ToString());
-                Check("the saved palette carries the gradient colour",
-                    editor.CurrentPalette.GradientTo == editor.GradientToColor.Hex,
-                    editor.CurrentPalette.GradientTo);
+                // Notes kept its picked gradient while it was an image; the
+                // alarm list gets a different one of its own.
+                alarmsRow.Directions.First(d => (GradientDirection)d.Value == GradientDirection.Horizontal)
+                    .IsSelected = true;
+                alarmsRow.ToColor.Color = Color.Parse("#0000FF");
+                Pump();
+                Check("each gradient row paints its own gradient",
+                    Res(BackgroundScreen.Notes) is LinearGradientBrush a1
+                    && Res(BackgroundScreen.Alarms) is LinearGradientBrush a2
+                    && a1.EndPoint.Point == new Point(1, 1) && a2.EndPoint.Point == new Point(1, 0)
+                    && a1.GradientStops[0].Color == Color.Parse("#00FF00")
+                    && a2.GradientStops[1].Color == Color.Parse("#0000FF"),
+                    $"{(Res(BackgroundScreen.Notes) as LinearGradientBrush)?.EndPoint} / {(Res(BackgroundScreen.Alarms) as LinearGradientBrush)?.EndPoint}");
+                Check("changing one row's direction leaves the other's",
+                    notesRow.Direction == GradientDirection.DiagonalDown);
+                Check("the saved palette carries each row's mode",
+                    editor.CurrentPalette.NotesBackground.Mode == StartupBackgroundMode.Gradient
+                    && editor.CurrentPalette.TrackersBackground.Mode == StartupBackgroundMode.Solid
+                    && editor.CurrentPalette.TrackerBackground.Mode == StartupBackgroundMode.Image
+                    && editor.CurrentPalette.AlarmsBackground.Mode == StartupBackgroundMode.Gradient
+                    && editor.CurrentPalette.NotesBackground.Direction == GradientDirection.DiagonalDown
+                    && editor.CurrentPalette.AlarmsBackground.Direction == GradientDirection.Horizontal,
+                    string.Join(", ", editor.Screens.Select(r => r.Mode)));
+                Check("the saved palette carries each row's gradient colours",
+                    editor.CurrentPalette.AlarmsBackground.GradientTo == "#0000FF"
+                    && editor.CurrentPalette.AlarmsBackground.GradientFrom == ""
+                    && editor.CurrentPalette.NotesBackground.GradientTo == "#FF00FF",
+                    editor.CurrentPalette.AlarmsBackground.ToString());
 
                 // Geometry, not just state. The section lives at the bottom of a
                 // scrolling body inside a fixed-width card, which is exactly
@@ -2848,6 +2932,7 @@ int anchorToSurviveDisk;
                 // Scrolled into view so the screenshot is a record of the
                 // section rather than of the colour list above it.
                 modeRadios.FirstOrDefault()?.BringIntoView();
+                Pump();
                 Capture(main, "theme-editor-background");
             }
 
@@ -4242,11 +4327,13 @@ if (entry is not null)
     Check("the tracker got its own file",
         Directory.EnumerateFiles(trackerDir, "*" + TrackerStore.Extension).Any(), trackerDir);
 
-    // An open tracker carries the Trackers image too. Tracker mode reopens the
-    // last tracker, so this is the screen the mode is usually on; an image kept
-    // to the list alone was one the user almost never saw.
-    Check("an open tracker is painted with the Trackers background",
-        PaintsHomeBackground<Daybook.Views.TrackerView>(trackerWindow, "AppTrackerBackground"));
+    // An open tracker has a themed background of its own, set apart from the
+    // list's. Tracker mode reopens the last tracker, so this is the screen the
+    // mode is usually on.
+    Check("an open tracker is painted with its own background",
+        PaintsHomeBackground<Daybook.Views.TrackerView>(trackerWindow, "AppOpenTrackerBackground"));
+    Check("not the tracker list's",
+        !PaintsHomeBackground<Daybook.Views.TrackerView>(trackerWindow, "AppTrackerBackground"));
     Check("and not with the flat page colour",
         !PaintsHomeBackground<Daybook.Views.TrackerView>(trackerWindow, "AppBackground"));
 
@@ -7141,9 +7228,11 @@ if (entry is not null)
     Check("and that reached the disk",
         !new AlarmStore(alarmVm.Paths.DataDirectory).Current.Alarms[0].Delivery.Notify);
 
-    // An open alarm carries the Alarms image, the same as the list it came from.
-    Check("an open alarm is painted with the Alarms background",
-        PaintsHomeBackground<Daybook.Views.AlarmView>(alarmWindow, "AppAlarmBackground"));
+    // An open alarm has a themed background of its own, as an open tracker does.
+    Check("an open alarm is painted with its own background",
+        PaintsHomeBackground<Daybook.Views.AlarmView>(alarmWindow, "AppOpenAlarmBackground"));
+    Check("not the alarm list's",
+        !PaintsHomeBackground<Daybook.Views.AlarmView>(alarmWindow, "AppAlarmBackground"));
     Check("and not with the flat page colour",
         !PaintsHomeBackground<Daybook.Views.AlarmView>(alarmWindow, "AppBackground"));
 
