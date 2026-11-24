@@ -5174,8 +5174,13 @@ if (entry is not null)
         Check("and lists both entries", dayDialog!.Entries.Count == 2);
         Check("each entry keeps its own row",
             dayDialog.Entries.All(r => !string.IsNullOrWhiteSpace(r.TimeText)));
-        Check("the first entry has no preceding gap to show",
-            dayDialog.Entries[0].SincePreviousText == "");
+        // An entry from an earlier day was logged above, so even the day's
+        // first row measures back across midnight rather than showing nothing.
+        Check("the day's first entry still measures back to an earlier day",
+            dayDialog.Entries[0].SincePreviousText.Contains("since last", StringComparison.Ordinal),
+            dayDialog.Entries[0].SincePreviousText);
+        Check("and so does the first row of today's log",
+            tracker.TodayLog[0].SincePrevious is not null);
         Check("and the second one does",
             dayDialog.Entries[1].SincePreviousText.Contains("since last", StringComparison.Ordinal),
             dayDialog.Entries[1].SincePreviousText);

@@ -3091,6 +3091,22 @@ if (!OperatingSystem.IsWindows())
         gaps[1].SincePrevious?.ToString());
     Check("every entry appears exactly once", gaps.Count == logs.Count);
 
+    // A day's list is a slice of the history; its first entry still measures
+    // back to the last one of an earlier day rather than showing no gap.
+    {
+        var aDay = TrackerStats.OnDay(logs, new DateOnly(2026, 4, 8)).ToList();
+        var sliced = TrackerStats.WithGaps(aDay, logs).ToList();
+        Check("a day's slice keeps only that day's entries",
+            sliced.Count == aDay.Count && sliced.All(e => aDay.Contains(e.Log)));
+        Check("the day's first entry measures back across midnight",
+            sliced[0].SincePrevious == TimeSpan.FromDays(7),
+            sliced[0].SincePrevious?.ToString());
+        Check("the very first entry ever still has no gap",
+            TrackerStats.WithGaps(
+                TrackerStats.OnDay(logs, new DateOnly(2026, 4, 1)).ToList(), logs)
+                .First().SincePrevious is null);
+    }
+
     // ---- Bucketing uses the offset the entry was logged under ----
     {
         // The same instant, logged in two different zones. 2026-04-15 23:00

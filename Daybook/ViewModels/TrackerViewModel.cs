@@ -1566,14 +1566,17 @@ public partial class TrackerViewModel : ViewModelBase
     {
         if (day?.Date is not { } date) return;
 
-        IReadOnlyList<DayEntryData> LoadRows() =>
-            TrackerStats.WithGaps(TrackerStats.OnDay(ActiveLogs, date))
+        IReadOnlyList<DayEntryData> LoadRows()
+        {
+            var logs = ActiveLogs;
+            return TrackerStats.WithGaps(TrackerStats.OnDay(logs, date), logs)
                 .Select(e => new DayEntryData(
                     e.Log.Id,
                     e.Log.HasKnownTime ? e.Log.Timestamp.ToString("h:mm:ss tt") : "Time unknown",
                     DescribeGap(e.SincePrevious),
                     e.Log.Remark))
                 .ToList();
+        }
 
         void Add(int count, double amount, bool timeKnown, int hour, int minute)
         {
@@ -1741,8 +1744,11 @@ public partial class TrackerViewModel : ViewModelBase
         TodayLog.Clear();
 
         var unit = ActiveItem.Unit;
-        var today = TrackerStats.InWindow(ActiveLogs, StatWindow.Today, Now);
-        foreach (var (log, gap) in TrackerStats.WithGaps(today))
+        // Gapped against everything, not just today: the day's first entry
+        // still has a "since last", measured back to yesterday's last one.
+        var logs = ActiveLogs;
+        var today = TrackerStats.InWindow(logs, StatWindow.Today, Now);
+        foreach (var (log, gap) in TrackerStats.WithGaps(today, logs))
             TodayLog.Add(new TrackerEntryViewModel(log, gap, OnRemarkChanged, OnAmountChanged, unit));
 
         OnPropertyChanged(nameof(HasEntriesToday));

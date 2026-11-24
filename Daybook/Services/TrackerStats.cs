@@ -604,4 +604,20 @@ public static class TrackerStats
             previous = log;
         }
     }
+
+    /// <summary>
+    /// The gaps for <paramref name="shown"/> only, but measured against the
+    /// whole of <paramref name="history"/>. A day's list is a slice of the
+    /// history, and the first entry of a day still has a predecessor — the
+    /// last one of some earlier day. Gapping the slice on its own would drop
+    /// "since last" from that row every morning.
+    /// </summary>
+    public static IEnumerable<(TrackerLog Log, TimeSpan? SincePrevious)> WithGaps(
+        IEnumerable<TrackerLog> shown, IEnumerable<TrackerLog> history)
+    {
+        // By reference: two entries can share a timestamp, and a count of
+        // three logged at once is three rows, each wanting its own gap.
+        var wanted = new HashSet<TrackerLog>(shown, ReferenceEqualityComparer.Instance);
+        return WithGaps(history).Where(e => wanted.Contains(e.Log));
+    }
 }
