@@ -9240,6 +9240,72 @@ if (entry is not null)
         service.Save();
         list.Refresh();
         Pump();
+
+        // ---- An interval's big time on the list ----
+        //
+        // On, it is the next ring and moves on as rings pass. Off, it is where
+        // the interval starts and never moves — it used to go on showing a
+        // "next ring", recomputed every time the list was rebuilt, on an alarm
+        // that was not going to ring.
+        {
+            // On the real clock: the row reads it. Set to ring in two seconds —
+            // not rounded to a whole second, which could move it back by up to a
+            // second and put the ring in the past before the test began.
+            var setAt = DateTimeOffset.Now.AddSeconds(-58);
+            var everyMinute = new Alarm
+            {
+                Label = "Every minute",
+                Schedule = new AlarmSchedule { Kind = AlarmSchedule.IntervalKind, EveryMinutes = 1, Anchor = setAt },
+                Delivery = new AlarmDelivery { PlaySound = false, Notify = false },
+            };
+            service.Data.Alarms.Add(everyMinute);
+            list.Refresh();
+            Pump();
+
+            TextBlock BigTime() => snoozeWindow.GetVisualDescendants().OfType<TextBlock>()
+                .First(t => t.Classes.Contains("alarmTime") && t.DataContext is AlarmCardViewModel c
+                    && ReferenceEquals(c.Alarm, everyMinute) && t.IsEffectivelyVisible);
+            string Clock(DateTimeOffset at) => at.ToLocalTime().ToString("h:mm tt");
+
+            var firstRing = AlarmOccurrence.Next(everyMinute.Schedule, DateTimeOffset.Now)!.Value;
+            Check("switched on, it shows the next ring", BigTime().Text == Clock(firstRing),
+                $"{BigTime().Text} vs {Clock(firstRing)}");
+
+            Thread.Sleep(TimeSpan.FromSeconds(2.5));
+            list.Tick();
+            Pump();
+            var secondRing = AlarmOccurrence.Next(everyMinute.Schedule, DateTimeOffset.Now)!.Value;
+            Check("precondition: a ring has passed, and the next is a minute later",
+                secondRing - firstRing == TimeSpan.FromMinutes(1), $"{firstRing:T} then {secondRing:T}");
+            Check("and the big time moves on to it by itself",
+                BigTime().Text == Clock(secondRing), $"{BigTime().Text} vs {Clock(secondRing)}");
+
+            RowSwitch("Every minute").IsChecked = false;
+            Pump();
+            Check("switched off, it shows when it was set — where it counts from",
+                BigTime().Text == Clock(setAt), $"{BigTime().Text} vs {Clock(setAt)}");
+
+            // Leaving and coming back rebuilt the rows, which is where the
+            // moving "next ring" came from.
+            Thread.Sleep(TimeSpan.FromSeconds(1));
+            list.Refresh();
+            Pump();
+            Check("and still does once the list is rebuilt, a ring later",
+                BigTime().Text == Clock(setAt), $"{BigTime().Text} vs {Clock(setAt)}");
+
+            // With a start chosen, that is the time shown.
+            var eightAm = new DateTimeOffset(DateTime.Today.AddHours(8), TimeZoneInfo.Local.GetUtcOffset(DateTime.Today.AddHours(8)));
+            everyMinute.Schedule.StartsAt = eightAm;
+            list.Refresh();
+            Pump();
+            Check("with a Starting at time, off, it shows that",
+                BigTime().Text == "8:00 AM", BigTime().Text);
+
+            service.Data.Alarms.Remove(everyMinute);
+            service.Save();
+            list.Refresh();
+            Pump();
+        }
     }
 
     // The same trap on every scrolling screen, checked in the markup itself.

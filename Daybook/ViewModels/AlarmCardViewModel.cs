@@ -59,6 +59,7 @@ public partial class AlarmCardViewModel : ObservableObject
         // Seeded, or the first tick after the row is built always reports a
         // change it did not make.
         _shown = AlarmSummary.SummaryText(alarm);
+        _shownTime = AlarmSummary.TimeText(alarm);
 
         _loading = false;
     }
@@ -164,6 +165,9 @@ public partial class AlarmCardViewModel : ObservableObject
     /// <summary>What the summary line last said, so a tick can tell whether it has moved.</summary>
     private string? _shown;
 
+    /// <summary>What the big time last said, likewise.</summary>
+    private string? _shownTime;
+
     /// <summary>
     /// Re-reads everything from the model. Called after the switch, and after
     /// the alarm comes back from its own screen having possibly been renamed,
@@ -172,6 +176,7 @@ public partial class AlarmCardViewModel : ObservableObject
     public void Refresh()
     {
         _shown = AlarmSummary.SummaryText(Alarm);
+        _shownTime = TimeText;
 
         OnPropertyChanged(nameof(Label));
         OnPropertyChanged(nameof(TimeText));
@@ -196,6 +201,15 @@ public partial class AlarmCardViewModel : ObservableObject
     /// </summary>
     public void Tick()
     {
+        // The big time moves too, for an interval switched on: its next ring
+        // passes and the one after becomes the time. It used to be read only
+        // when the list was rebuilt, and sat on a ring already gone.
+        if (TimeText != _shownTime)
+        {
+            _shownTime = TimeText;
+            OnPropertyChanged(nameof(TimeText));
+        }
+
         // The alarm's switch can change without this row touching it: a one-off
         // switches itself off as it rings, and back on when it is snoozed. The
         // row follows within the second, guarded so following it is not taken

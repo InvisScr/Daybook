@@ -63,6 +63,17 @@ public static class AlarmSummary
         if (alarm.Schedule.HasTimeOfDay && alarm.Schedule.TimeOfDay is { } daily)
             return (DateTime.Today + daily).ToString("h:mm tt");
 
+        // A switched-off interval shows where it starts, not a next ring that
+        // will not happen. Worked out from the clock, that "next ring" moved on
+        // every time the list was rebuilt — every minute, for a one-minute
+        // interval — on an alarm that was not going to ring at all. The start
+        // is the time chosen, or, with none chosen, the moment it was set,
+        // which is what it counts from. Neither moves.
+        if (alarm.Schedule.Kind == AlarmSchedule.IntervalKind && !alarm.IsEnabled)
+            return (alarm.Schedule.StartsAt ?? alarm.Schedule.Anchor) is { } start
+                ? start.ToLocalTime().ToString("h:mm tt")
+                : "—";
+
         return Upcoming(alarm) is { } at ? at.ToLocalTime().ToString("h:mm tt") : "—";
     }
 
