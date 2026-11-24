@@ -93,9 +93,21 @@
             </Grid>
         </Border>
 
-        <ScrollViewer Grid.Row="1" Padding="32,24,32,20"
-                      HorizontalScrollBarVisibility="Disabled">
-            <StackPanel Spacing="20" MaxWidth="820" HorizontalAlignment="Left">
+        <!-- The scrollbar stays drawn while there is more to scroll. Fluent's
+             default hides it to a hairline until hovered, and with a strip or
+             two above the form the bottom of the settings went off the window
+             with nothing to say there was more. The right padding keeps it off
+             the card.
+
+             The gap around the form is a margin on the content, not the
+             viewer's Padding: Avalonia leaves Padding out of the scrollable
+             extent, so the bottom 44 px of the settings could never be scrolled
+             into view however far down you went. -->
+        <ScrollViewer Grid.Row="1" Name="AlarmScroll"
+                      HorizontalScrollBarVisibility="Disabled"
+                      VerticalScrollBarVisibility="Auto"
+                      AllowAutoHide="False">
+            <StackPanel Spacing="20" MaxWidth="820" Margin="32,24,32,20" HorizontalAlignment="Left">
 
                 <!-- A kind of schedule this build cannot honour. Said plainly
                      and left alone: guessing at it would be worse than saying
@@ -105,6 +117,21 @@
                         IsVisible="{Binding IsUnsupported}"
                         BorderBrush="{DynamicResource AppDanger}" BorderThickness="1">
                     <TextBlock Text="{Binding UnsupportedText}" TextWrapping="Wrap" />
+                </Border>
+
+                <!-- A snoozed ring still to come, and the way to call it off. A
+                     one-off is already switched off by then, so its switch is
+                     no use for this. -->
+                <Border Classes="card" Padding="20" Name="AlarmSnoozedStrip"
+                        IsVisible="{Binding IsSnoozed}"
+                        BorderBrush="{DynamicResource AppAccent}" BorderThickness="1">
+                    <DockPanel LastChildFill="True">
+                        <Button DockPanel.Dock="Right" Content="Cancel snooze" Classes="flat"
+                                Name="CancelSnooze" Command="{Binding CancelSnoozeCommand}"
+                                Margin="12,0,0,0" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding SnoozeText}" VerticalAlignment="Center"
+                                   TextWrapping="Wrap" />
+                    </DockPanel>
                 </Border>
 
                 <Border Classes="card" Padding="20" Name="AlarmMissedStrip"
@@ -301,6 +328,45 @@
                                 <CheckBox Content="Play a sound" IsChecked="{Binding PlaySound}" />
                                 <CheckBox Content="Desktop notification" IsChecked="{Binding Notify}" />
                                 <CheckBox Content="Banner in Daybook" IsChecked="{Binding Banner}" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <!-- How long Snooze puts it off for. The banner offers this
+                             each time and can change it for that one snooze. -->
+                        <!-- Off unless turned on, with the length appearing only
+                             then — the same blue switch and vanishing field as
+                             "On a particular day" and "Until a date". -->
+                        <StackPanel Spacing="6">
+                            <TextBlock Classes="muted" Text="Snooze" />
+                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                <ToggleSwitch Name="SnoozeOn" IsChecked="{Binding SnoozeOn}"
+                                              OnContent="" OffContent=""
+                                              VerticalAlignment="Center"
+                                              ToolTip.Tip="Let this alarm be snoozed">
+                                    <ToggleSwitch.Resources>
+                                        <SolidColorBrush x:Key="ToggleSwitchFillOn" Color="#2F6FD0" />
+                                        <SolidColorBrush x:Key="ToggleSwitchFillOnPointerOver" Color="#6EA8FE" />
+                                        <SolidColorBrush x:Key="ToggleSwitchFillOnPressed" Color="#6EA8FE" />
+                                        <SolidColorBrush x:Key="ToggleSwitchStrokeOn" Color="#2F6FD0" />
+                                        <SolidColorBrush x:Key="ToggleSwitchStrokeOnPointerOver" Color="#6EA8FE" />
+                                        <SolidColorBrush x:Key="ToggleSwitchStrokeOnPressed" Color="#6EA8FE" />
+                                    </ToggleSwitch.Resources>
+                                </ToggleSwitch>
+                                <TextBlock Text="Allow snooze" VerticalAlignment="Center" />
+                                <TextBlock Text="for" VerticalAlignment="Center"
+                                           IsVisible="{Binding SnoozeOn}" />
+                                <NumericUpDown Value="{Binding SnoozeFor, Mode=TwoWay}"
+                                               Name="AlarmSnoozeFor"
+                                               Minimum="0" Maximum="86400" Increment="1"
+                                               FormatString="0.###" Width="130"
+                                               IsVisible="{Binding SnoozeOn}"
+                                               LostFocus="OnRepeatBoxLostFocus" />
+                                <ComboBox SelectedIndex="{Binding SnoozeUnitIndex, Mode=TwoWay}"
+                                          Name="AlarmSnoozeUnit" MinWidth="110"
+                                          IsVisible="{Binding SnoozeOn}">
+                                    <ComboBoxItem Content="seconds" />
+                                    <ComboBoxItem Content="minutes" />
+                                </ComboBox>
                             </StackPanel>
                         </StackPanel>
 

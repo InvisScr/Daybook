@@ -84,6 +84,17 @@ public static class AlarmScheduler
 
         if (Handled(alarm, at)) return AlarmDueness.NotDue;
 
+        return Timing(at, lastSeen, now, wakeGrace);
+    }
+
+    /// <summary>
+    /// What to do about something due at <paramref name="at"/>, which has come:
+    /// ring it, ring it late, or list it as missed. Shared by an alarm's own
+    /// occurrences and by a snoozed ring, which are judged by the same rules.
+    /// </summary>
+    private static AlarmDueness Timing(
+        DateTimeOffset at, DateTimeOffset lastSeen, DateTimeOffset now, TimeSpan wakeGrace)
+    {
         // Overdue. Was anything here to notice?
         //
         // Both halves matter. A fresh heartbeat says the application is running
@@ -98,6 +109,53 @@ public static class AlarmScheduler
         return now - at <= wakeGrace && wakeGrace > TimeSpan.Zero
             ? AlarmDueness.Late
             : AlarmDueness.Missed;
+    }
+
+    /// <summary>
+    /// What to do about an alarm's snooze at <paramref name="now"/>.
+    ///
+    /// Separate from <see cref="Classify"/> on purpose. A snooze is not an
+    /// occurrence: ringing it must not move <see cref="Alarm.FiredAt"/>, which
+    /// is what stops a repeat ringing its occurrence again, and it does not care
+    /// whether the alarm is switched on — a one-off is switched off by the very
+    /// ring that was snoozed.
+    /// </summary>
+    public static AlarmDueness ClassifySnooze(
+        Alarm alarm, DateTimeOffset lastSeen, DateTimeOffset now, TimeSpan wakeGrace) =>
+        alarm.SnoozedUntil is { } at && at <= now
+            ? Timing(at, lastSeen, now, wakeGrace)
+            : AlarmDueness.NotDue;
+
+    /// <summary>
+    /// Calls off a snooze. A one-off that has rung — or a repeat that has
+    /// ended — was switched back on only because the snooze had a ring to come;
+    /// with the snooze gone it has none, and its switch goes back off rather
+    /// than leave an alarm that looks armed and never rings.
+    /// </summary>
+    public static void CallOffSnooze(Alarm alarm, DateTimeOffset now)
+    {
+        if (alarm.SnoozedUntil is null) return;
+
+        alarm.SnoozedUntil = null;
+
+        if ((!alarm.Schedule.Repeats && alarm.IsSpent) || AlarmOccurrence.HasEnded(alarm.Schedule, now))
+            alarm.IsEnabled = false;
+    }
+
+    /// <summary>Every snooze that has come round, with the time it was due.</summary>
+    public static IReadOnlyList<(Alarm Alarm, AlarmDueness How, DateTimeOffset Due)> EvaluateSnoozes(
+        AlarmData data, DateTimeOffset now, TimeSpan wakeGrace)
+    {
+        var lastSeen = data.LastSeen ?? now;
+        var found = new List<(Alarm, AlarmDueness, DateTimeOffset)>();
+
+        foreach (var alarm in data.Alarms)
+        {
+            var how = ClassifySnooze(alarm, lastSeen, now, wakeGrace);
+            if (how != AlarmDueness.NotDue) found.Add((alarm, how, alarm.SnoozedUntil!.Value));
+        }
+
+        return found;
     }
 
     /// <summary>
@@ -174,8 +232,18 @@ public static class AlarmScheduler
 
         foreach (var alarm in data.Alarms)
         {
-            if (!alarm.Schedule.IsSupported || !alarm.IsEnabled) continue;
             if (only is not null && !only(alarm)) continue;
+
+            // A snooze is waited for whatever the switch says — a one-off is off
+            // by the time it is snoozed — and whatever the schedule is.
+            if (alarm.SnoozedUntil is { } snoozed)
+            {
+                var untilSnooze = snoozed - now;
+                if (untilSnooze <= TimeSpan.Zero) return TimeSpan.Zero;
+                if (untilSnooze < soonest) soonest = untilSnooze;
+            }
+
+            if (!alarm.Schedule.IsSupported || !alarm.IsEnabled) continue;
 
             // A one-off with an outcome is finished for good, and its instant
             // sits in the future only because that is where it always was.

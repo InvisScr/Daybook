@@ -195,6 +195,12 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
         _repeatMode = RepeatModes.FirstOrDefault(c => c.Key == alarm.Delivery.Repeat) ?? RepeatModes[0];
         _repeatTimes = alarm.Delivery.RepeatTimes ?? 3;
 
+        var snoozeUnit = alarm.SnoozeUnit == SoundRepeat.Seconds ? SoundRepeat.Seconds : SoundRepeat.Minutes;
+        _snoozeUnitIndex = snoozeUnit == SoundRepeat.Seconds ? 0 : 1;
+        _snoozeFor = InUnit(alarm.SnoozeLength.TotalMilliseconds, snoozeUnit);
+        _snoozeOn = alarm.SnoozeOn;
+        _shownSnooze = SnoozeText;
+
         // Read back in the unit it was typed in: a limit set as two minutes
         // should not return as 120 seconds and look like someone else's setting,
         // and 1.53 seconds should not return as 1530 ms.
@@ -557,6 +563,95 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
             RepeatFor = InUnit(SoundRepeat.LimitMs(Alarm.Delivery) ?? 60_000, RepeatUnit);
     }
 
+    // ---- Snooze ----------------------------------------------------------
+
+    /// <summary>
+    /// Whether this alarm offers a snooze. Off unless turned on. Turning it off
+    /// also calls off a snooze already set — "no snooze" should leave none.
+    /// </summary>
+    [ObservableProperty] private bool _snoozeOn;
+
+    partial void OnSnoozeOnChanged(bool value)
+    {
+        if (_loading) return;
+
+        Alarm.SnoozeOn = value;
+        if (!value) AlarmScheduler.CallOffSnooze(Alarm, DateTimeOffset.Now);
+        FollowSwitch();
+        Commit();
+    }
+
+    /// <summary>This alarm's snooze length, in the unit beside it.</summary>
+    [ObservableProperty] private decimal? _snoozeFor;
+
+    /// <summary>0 seconds, 1 minutes.</summary>
+    [ObservableProperty] private int _snoozeUnitIndex;
+
+    private string SnoozeUnitKey => SnoozeUnitIndex == 0 ? SoundRepeat.Seconds : SoundRepeat.Minutes;
+
+    partial void OnSnoozeForChanged(decimal? value) => CommitSnooze();
+
+    partial void OnSnoozeUnitIndexChanged(int value) => CommitSnooze();
+
+    /// <summary>
+    /// Writes the snooze length through. A blank or zero box is a number being
+    /// retyped and writes nothing; <see cref="CommitSnoozeBox"/> settles it.
+    /// </summary>
+    private void CommitSnooze()
+    {
+        if (_loading || SnoozeFor is not > 0 || SnoozeFor is not { } amount) return;
+
+        var ms = Math.Round(amount * SoundRepeat.UnitMs(SnoozeUnitKey), 3);
+        ms = Math.Clamp(ms, (decimal)Alarm.ShortestSnooze.TotalMilliseconds,
+            (decimal)Alarm.LongestSnooze.TotalMilliseconds);
+
+        Alarm.SnoozeMs = (double)ms;
+        Alarm.SnoozeUnit = SnoozeUnitKey;
+        Commit();
+    }
+
+    /// <summary>Puts an emptied snooze box back to the stored length.</summary>
+    public void CommitSnoozeBox()
+    {
+        if (SnoozeFor is null or 0)
+            SnoozeFor = InUnit(Alarm.SnoozeLength.TotalMilliseconds, SnoozeUnitKey);
+    }
+
+    /// <summary>True while a snoozed ring is still to come.</summary>
+    public bool IsSnoozed => Alarm.IsSnoozed;
+
+    /// <summary>"Snoozed — goes off again at 7:20 AM", or null.</summary>
+    public string? SnoozeText => Alarm.SnoozedUntil is { } at
+        ? $"Snoozed — goes off again at {at.ToLocalTime().ToString(at.Second == 0 ? "h:mm tt" : "h:mm:ss tt")}."
+        : null;
+
+    /// <summary>What the snooze strip last said, so a tick can tell when the snooze has rung.</summary>
+    private string? _shownSnooze;
+
+    /// <summary>Calls off a snooze, leaving the alarm itself as it was.</summary>
+    [RelayCommand]
+    private void CancelSnooze()
+    {
+        AlarmScheduler.CallOffSnooze(Alarm, DateTimeOffset.Now);
+        FollowSwitch();
+        Commit();
+    }
+
+    /// <summary>
+    /// Brings the switch on screen into line with the alarm, without that
+    /// counting as somebody flicking it. The alarm's switch changes on its own:
+    /// a one-off goes off as it rings, back on when snoozed, and off again when
+    /// the snooze is called off.
+    /// </summary>
+    private void FollowSwitch()
+    {
+        if (IsEnabled == Alarm.IsEnabled) return;
+
+        _reverting = true;
+        IsEnabled = Alarm.IsEnabled;
+        _reverting = false;
+    }
+
     // ---- The header ------------------------------------------------------
 
     /// <summary>
@@ -576,6 +671,18 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
     /// </summary>
     public void Tick()
     {
+        // The switch can change without this screen touching it — a one-off goes
+        // off as it rings and back on when snoozed.
+        FollowSwitch();
+
+        // The snooze strip goes when the snooze rings, which happens elsewhere.
+        if (SnoozeText != _shownSnooze)
+        {
+            _shownSnooze = SnoozeText;
+            OnPropertyChanged(nameof(SnoozeText));
+            OnPropertyChanged(nameof(IsSnoozed));
+        }
+
         var next = SummaryText;
 
         if (next == _shownSummary) return;
@@ -624,6 +731,9 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(IsMissed));
         OnPropertyChanged(nameof(IsUnsupported));
         OnPropertyChanged(nameof(NextText));
+        OnPropertyChanged(nameof(IsSnoozed));
+        OnPropertyChanged(nameof(SnoozeText));
+        _shownSnooze = SnoozeText;
 
         // The strip names the kind, so it has to be refreshed with it. Left out
         // once, and the strip went on naming the kind the alarm used to be.
@@ -731,8 +841,13 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
 
         // As on the list's switch: turning off an alarm that is going off right
         // now stops it. The two switches are the same control on two screens and
-        // must not mean different things.
-        if (!value) _silence?.Invoke(Alarm);
+        // must not mean different things. Turning one off by hand calls off a
+        // snooze too: "off" has to mean nothing more will ring.
+        if (!value)
+        {
+            _silence?.Invoke(Alarm);
+            Alarm.SnoozedUntil = null;
+        }
 
         Commit();
     }

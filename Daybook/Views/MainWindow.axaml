@@ -129,6 +129,25 @@
                                     <Button DockPanel.Dock="Right" Name="DismissAlarm"
                                             Command="{Binding DismissCommand}"
                                             Content="Dismiss" Margin="12,0,0,0" />
+                                    <!-- Snooze, and how long for. The box starts at
+                                         the alarm's own length; changing it is for
+                                         this snooze only. -->
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"
+                                                Spacing="6" Margin="12,0,0,0"
+                                                IsVisible="{Binding CanSnooze}">
+                                        <Button Name="SnoozeAlarm" Content="Snooze"
+                                                Command="{Binding SnoozeCommand}" />
+                                        <NumericUpDown Name="SnoozeFor"
+                                                       Value="{Binding SnoozeFor, Mode=TwoWay}"
+                                                       Minimum="0" Maximum="1440" Increment="1"
+                                                       FormatString="0.###" Width="110" />
+                                        <ComboBox Name="SnoozeUnit"
+                                                  SelectedIndex="{Binding SnoozeUnitIndex, Mode=TwoWay}"
+                                                  MinWidth="100">
+                                            <ComboBoxItem Content="seconds" />
+                                            <ComboBoxItem Content="minutes" />
+                                        </ComboBox>
+                                    </StackPanel>
                                     <TextBlock Name="AlarmBannerText"
                                                Text="{Binding Text}"
                                                VerticalAlignment="Center"

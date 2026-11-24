@@ -118,7 +118,13 @@ public partial class AlarmCardViewModel : ObservableObject
         // playing — so the one control anybody reaches for to make the noise
         // stop appeared to do nothing at all, and the alarm stayed unacknowledged
         // underneath it.
-        if (!value) _silence?.Invoke(Alarm);
+        //
+        // And it calls off a snooze: "off" has to mean nothing more will ring.
+        if (!value)
+        {
+            _silence?.Invoke(Alarm);
+            Alarm.SnoozedUntil = null;
+        }
 
         // Switching one back on is asking it to go off again, so a spent one
         // starts waiting rather than staying stuck on its old outcome — and a
@@ -190,6 +196,17 @@ public partial class AlarmCardViewModel : ObservableObject
     /// </summary>
     public void Tick()
     {
+        // The alarm's switch can change without this row touching it: a one-off
+        // switches itself off as it rings, and back on when it is snoozed. The
+        // row follows within the second, guarded so following it is not taken
+        // for somebody flicking the switch.
+        if (IsEnabled != Alarm.IsEnabled)
+        {
+            _reverting = true;
+            IsEnabled = Alarm.IsEnabled;
+            _reverting = false;
+        }
+
         var next = AlarmSummary.SummaryText(Alarm);
 
         if (next == _shown) return;

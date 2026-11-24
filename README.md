@@ -150,6 +150,18 @@ Several alarms going off at once get **a banner each**, named, with a Dismiss on
 each — so you can see which they are and clear them one at a time. The tray's
 **Dismiss alarm** clears them all at once, for when the window is hidden.
 
+An alarm can offer **Snooze** once you switch on *Allow snooze* on its screen —
+it is off unless you do — and set how long for, in seconds or minutes, fractions
+allowed (ten minutes to start with). Its banner then has Snooze with a box
+beside it holding that length, which you can change for that one snooze without
+changing the alarm. The tray's **Snooze alarm** snoozes everything ringing that
+allows it, each for its own length. A snoozed alarm says so on its row and its
+screen, and its switch is **on** — it has a ring to come — so switching it off
+calls the snooze off; so does **Cancel snooze** on its screen, or turning
+*Allow snooze* off. A one-off goes back to off once its snoozed ring has rung. A snooze survives Daybook being
+closed, and one that comes due while it is closed rings late or is reported
+missed, by the same rules as the alarm itself.
+
 **If Daybook was closed or the machine was asleep** when an alarm came due, what
 happens depends on how overdue it is:
 
@@ -234,8 +246,8 @@ goal countdown — so an entry always lands in the history you meant. A protecte
 tracker is listed but inert: logging into it needs its password, and that needs
 a window.
 
-It also carries **Show alarms** and **Dismiss alarm** — the latter enabled only
-while one is ringing, so a noise that started with the window hidden can be
+It also carries **Show alarms**, **Snooze alarm** and **Dismiss alarm** — the
+last two enabled only while one is ringing, so a noise that started with the window hidden can be
 stopped without bringing the whole application back. A ringing alarm takes over
 the icon's tooltip until it is dismissed.
 

@@ -385,6 +385,70 @@ Only an unrecognised *kind* earns that strip; a known kind with a gap in it name
 the gap. This was found by running the application, not by the harness, which had
 only ever asserted that such a schedule would not fire.
 
+### Snooze
+
+A snooze is **one extra ring on top of the rule**, kept in `snoozedUntil`, and
+never a change to the schedule. The schedule does not move (see above), so
+snoozing this morning's daily alarm cannot touch tomorrow's; and the snoozed
+ring does not move `FiredAt`, which is what stops a repeat ringing its own
+occurrence again. It is judged separately — `AlarmScheduler.ClassifySnooze`,
+`EvaluateSnoozes` — but by the same timing rules as an occurrence, so a snooze
+that came due while Daybook was closed rings late inside the wake grace and is
+reported missed past it. A late snoozed ring is announced as on time, since the
+"was due at" wording reads the occurrence and the snooze is not one.
+
+**Snoozing switches a rung one-off back on.** It switched itself off as it rang
+— precisely the moment somebody presses Snooze — and left that way the list
+showed a snoozed alarm as off, with no switch to turn it off by. It has a ring
+still to come, so the switch says so; once the snoozed ring has rung, it goes
+off again the way it did the first time. The same for a repeat that has ended.
+Both switches follow the alarm live from the shell's one-second clock, guarded
+so following is not taken for somebody flicking them, because snoozing from
+the banner or tray changes the switch without rebuilding the list.
+
+Switching an alarm off **by hand** calls off its snooze, because "off" has to
+mean nothing more will ring. So does re-arming it with a new time, **Cancel
+snooze** on its screen, and turning *Allow snooze* off.
+`AlarmScheduler.CallOffSnooze` is the one place that does it, and it puts a rung
+one-off's switch back off as well — left on with nothing to ring, it would be
+the "looks armed and never rings" state the one-off design exists to prevent.
+The scheduler still waits for a snooze before it looks at `IsEnabled`, so the
+ring comes whatever the switch says in between.
+
+**Snooze is off unless an alarm allows it** (`snoozeOn`, default false): an
+alarm meant to get somebody up should not grow a button that puts it off. Only
+alarms that allow it get Snooze on their banner, and the tray's entry snoozes
+only those, enabled only while one is ringing.
+
+**The length** is per alarm (`snoozeMs`, with `snoozeUnit` for display, the same
+arrangement as the sound's length), default ten minutes, clamped between a
+second and a day. Each banner carries a box holding that length; changing it
+there applies to that one snooze and does not touch the alarm. The tray has no
+box, so it snoozes each ringing alarm for its own length. It reads the ringing
+set and not the banners, like the tray's Dismiss — an alarm that asked for no
+banner is ringing all the same, and the tray is its only way out.
+
+Snoozing leaves the ringing set the same way a dismiss does — banner, sound,
+tray and row all follow from that — and saves through the service, which
+re-aims the timer at the snooze and primes the audio output a second before it
+if the alarm has a sound.
+
+**The alarm screen scrolls, with the scrollbar always drawn while there is more
+to see.** Two things were wrong. Fluent's scrollbar auto-hides to a hairline until
+hovered, so nothing said there was more below. And the gap around the form was
+the `ScrollViewer`'s `Padding`, which Avalonia leaves *out of the scrollable
+extent*: scrolled to the end, the last 44 px of the settings — Delete included —
+were still below the window and could not be reached. The gap is now a margin on
+the content.
+
+The Notes, Trackers and Alarms lists were moved to the same arrangement, with
+the scrollbar drawn, for consistency. They had **not** been losing anything:
+they pad only the sides and the bottom, and with that padding put back the test
+still finds the last row and the gap beneath it in reach — the loss on the alarm
+screen needed its 24 px of *top* padding. The harness guards the markup so no
+scrolling screen puts top or bottom padding on its viewer again; right-hand
+padding, as the theme editor uses to keep the bar off its content, is allowed.
+
 ### Every few weeks
 
 "Every 3 weeks on Thursdays" is a **weekly** alarm with `everyWeeks: 3` and a
@@ -782,10 +846,14 @@ means only "I cannot work out how long to keep making this noise" and the alarm
 itself is still perfectly legible. Refusing there would silence an alarm over a
 detail of its sound.
 
-**Notifications** use `notify-send` rather than DBus. A DBus client would be a
-new dependency in an application whose only other subprocess is `xdg-open`, and
-it buys exactly one thing not used here: buttons on the notification itself.
-When an alarm can be snoozed from the popup, that is the moment to reach for it.
+**Notifications** use `notify-send` and are fire-and-forget. A button on the
+popup does *not* need a DBus client, as this section used to say: `notify-send`
+0.8 has `-A/--action` (prints the chosen action) and `-w/--wait`. Snooze was
+nonetheless kept off the popup, by choice. A popup with a button means a
+tracked child process per notification; `--wait` cannot say *why* it closed —
+expiry, its X and the desktop's "clear all" look the same; and with no
+notification daemon running it exits at once, which must not be read as a
+snooze. The banner and the tray do the job without any of that.
 The label is the user's own words, so it goes in the argument list as a single
 entry behind a `--` terminator — a label of `-u critical` is text, not two more
 flags.
@@ -1267,7 +1335,8 @@ Daybook/
   they keep ringing past it (see *Forward compatibility*); likewise an
   every-few-weeks alarm rings every week there. No yearly alarms and no "fifth
   Friday".
-- **No snooze.** Its absence is what keeps `notify-send` sufficient — a button on
-  the notification itself would mean a DBus client.
+- **No Snooze button on the desktop notification** — snooze is on the banner and
+  the tray only (see *Notifications* for why). A build from before snooze
+  ignores `snoozedUntil`, so a snooze set here does not ring there.
 - Plain text only: no bold/italic or fonts.
 - No search across documents; find/replace works within the open document.

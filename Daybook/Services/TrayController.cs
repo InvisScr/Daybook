@@ -31,6 +31,7 @@ public sealed class TrayController
     private TrayIcon? _icon;
     private NativeMenuItem? _logItem;
     private NativeMenuItem? _dismissItem;
+    private NativeMenuItem? _snoozeItem;
     private IDisposable? _minimiseToTray;
 
     /// <summary>
@@ -195,13 +196,22 @@ public sealed class TrayController
             RefreshLogLabel();
         });
 
+        // Each ringing alarm snoozes for its own length. There is nowhere in a
+        // tray menu to type a different one; the banner is where that is done.
+        _snoozeItem = new NativeMenuItem("Snooze alarm") { IsEnabled = false };
+        _snoozeItem.Click += (_, _) => Dispatcher.UIThread.Post(() =>
+        {
+            _model.SnoozeAlarm();
+            RefreshLogLabel();
+        });
+
         var quit = new NativeMenuItem("Quit Daybook");
         quit.Click += (_, _) => Dispatcher.UIThread.Post(Quit);
 
         return new NativeMenu
         {
             Items = { _logItem, new NativeMenuItemSeparator(), notes, tracker, alarms, window,
-                      _dismissItem, new NativeMenuItemSeparator(), quit },
+                      _snoozeItem, _dismissItem, new NativeMenuItemSeparator(), quit },
         };
     }
 
@@ -258,6 +268,7 @@ public sealed class TrayController
         var ringing = _model.RingingText;
 
         if (_dismissItem is not null) _dismissItem.IsEnabled = ringing is not null;
+        if (_snoozeItem is not null) _snoozeItem.IsEnabled = _model.CanSnoozeRinging;
 
         if (_icon is not null && ringing is not null)
             _icon.ToolTipText = $"Daybook — {ringing}";

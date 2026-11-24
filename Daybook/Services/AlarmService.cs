@@ -182,6 +182,41 @@ public sealed class AlarmService : IDisposable
             touched = true;
         }
 
+        // Snoozes that have come round. After the occurrences, and apart from
+        // them: none of the occurrence bookkeeping applies — FiredAt is not
+        // moved, the outcome is not rewritten, the switch is not touched.
+        foreach (var (alarm, how, due) in AlarmScheduler.EvaluateSnoozes(_store.Current, now, _wakeGrace()))
+        {
+            alarm.SnoozedUntil = null;
+            alarm.Acknowledged = false;
+
+            // A one-off was switched back on by being snoozed — it had a ring
+            // still to come. This was that ring, so it goes off again, the way it
+            // did the first time. Likewise a repeat that had already ended.
+            if (!alarm.Schedule.Repeats || AlarmOccurrence.HasEnded(alarm.Schedule, now))
+                alarm.IsEnabled = false;
+
+            switch (how)
+            {
+                // Announced as on time even when caught up on waking: the
+                // "was due at" wording reads the occurrence, and the snooze is
+                // not one. Within the wake grace it is near enough to now.
+                case AlarmDueness.Due:
+                case AlarmDueness.Late:
+                    rang.Add((alarm, false));
+                    break;
+
+                // A snooze nobody was here for is a reminder that never came, and
+                // is reported like one — added to any report already standing.
+                case AlarmDueness.Missed:
+                    alarm.MissedCount = alarm.HasMissedReport ? (alarm.MissedCount ?? 1) + 1 : null;
+                    alarm.MissedAt = due;
+                    break;
+            }
+
+            touched = true;
+        }
+
         _store.Current.LastSeen = now;
 
         // Before delivering, not after. An alarm that has been announced but

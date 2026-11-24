@@ -504,6 +504,68 @@ public sealed class Alarm
     /// </summary>
     [JsonPropertyName("missedCount")] public int? MissedCount { get; set; }
 
+    /// <summary>
+    /// How long a snooze lasts, in milliseconds, for this alarm. Null for the
+    /// default, <see cref="DefaultSnooze"/>. The banner offers this each time
+    /// and lets it be changed for that one snooze without changing it here.
+    ///
+    /// Stored in milliseconds with the typed unit beside it, the same way the
+    /// sound's length is — so 7.5 minutes reopens as 7.5 minutes.
+    /// </summary>
+    [JsonPropertyName("snoozeMs")] public double? SnoozeMs { get; set; }
+
+    /// <summary>
+    /// Whether this alarm can be snoozed at all. Off unless turned on: an alarm
+    /// meant to get somebody up should not grow a button that puts it off.
+    /// Only governs offering a snooze — banner and tray — not a snooze already
+    /// set, which turning this off calls off separately.
+    /// </summary>
+    [JsonPropertyName("snoozeOn")] public bool SnoozeOn { get; set; }
+
+    /// <summary>The unit the snooze length was typed in — <c>s</c> or <c>min</c>. Display only.</summary>
+    [JsonPropertyName("snoozeUnit")] public string? SnoozeUnit { get; set; }
+
+    /// <summary>
+    /// When a snoozed alarm goes off again, or null when it is not snoozed.
+    ///
+    /// A field of its own and never a change to the schedule. The schedule is a
+    /// rule and does not move (see <see cref="AlarmSchedule"/>); a snooze is one
+    /// extra ring on top of it. Snoozing this morning's daily alarm must not
+    /// touch tomorrow's, and must not move <see cref="FiredAt"/> either, which
+    /// is the record of which occurrence has been dealt with.
+    ///
+    /// Independent of <see cref="IsEnabled"/>: a one-off switches itself off as
+    /// it rings, which is exactly the moment somebody presses Snooze.
+    ///
+    /// Persisted, so a snooze survives Daybook being closed or the machine
+    /// sleeping, and is then rung late or reported missed by the same rules as
+    /// any other alarm. A build from before snooze ignores it — the snoozed ring
+    /// does not happen there.
+    /// </summary>
+    [JsonPropertyName("snoozedUntil")] public DateTimeOffset? SnoozedUntil { get; set; }
+
+    /// <summary>The snooze length when none is set.</summary>
+    public static readonly TimeSpan DefaultSnooze = TimeSpan.FromMinutes(10);
+
+    /// <summary>The shortest and longest snooze, guarding a hand-edited file.</summary>
+    public static readonly TimeSpan ShortestSnooze = TimeSpan.FromSeconds(1);
+
+    /// <inheritdoc cref="ShortestSnooze"/>
+    public static readonly TimeSpan LongestSnooze = TimeSpan.FromHours(24);
+
+    /// <summary>How long a snooze of this alarm lasts, clamped to what will be honoured.</summary>
+    [JsonIgnore]
+    public TimeSpan SnoozeLength => ClampSnooze(SnoozeMs is > 0 and var ms
+        ? TimeSpan.FromMilliseconds(ms)
+        : DefaultSnooze);
+
+    /// <summary>A snooze length kept between <see cref="ShortestSnooze"/> and <see cref="LongestSnooze"/>.</summary>
+    public static TimeSpan ClampSnooze(TimeSpan length) =>
+        length < ShortestSnooze ? ShortestSnooze : length > LongestSnooze ? LongestSnooze : length;
+
+    /// <summary>True while a snoozed ring is still to come.</summary>
+    [JsonIgnore] public bool IsSnoozed => SnoozedUntil is not null;
+
     /// <inheritdoc cref="AlarmSchedule.Extra"/>
     [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
 
@@ -542,6 +604,11 @@ public sealed class Alarm
         Outcome = null;
         FiredAt = null;
         Acknowledged = false;
+
+        // A snooze belonged to the ring it postponed. An alarm given a new time
+        // is a new question, and a stray extra ring from the old one would be a
+        // noise nobody asked for.
+        SnoozedUntil = null;
 
         // The missed report goes too. Re-arming happens when the schedule is
         // edited, and an alarm that has been given a new time is a new question

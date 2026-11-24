@@ -43,8 +43,13 @@
         </StackPanel>
 
         <!-- Folder list -->
-        <ScrollViewer Grid.Row="1" Padding="40,0,40,20">
-            <StackPanel Spacing="10">
+        <!-- The gap is a margin on the content rather than the viewer's
+             Padding, the same as on the alarm screen, where top and bottom
+             Padding put the end of the form out of reach. Here it had cost
+             nothing — there was no top padding — so this is for consistency.
+             The scrollbar stays drawn while there is more to see. -->
+        <ScrollViewer Grid.Row="1" Name="FoldersScroll" AllowAutoHide="False">
+            <StackPanel Spacing="10" Margin="40,0,40,20">
                 <!-- Empty state -->
                 <Border Classes="card" IsVisible="{Binding !HasFolders}" Padding="26">
                     <StackPanel Spacing="8">

@@ -47,9 +47,15 @@
         <!-- Horizontal scrolling off: with it on the ScrollViewer offers its
              content unbounded width, so every TextWrapping="Wrap" below stops
              wrapping and the explanatory text runs off the right edge instead. -->
-        <ScrollViewer Grid.Row="1" Padding="40,0,40,20"
-                      HorizontalScrollBarVisibility="Disabled">
-            <StackPanel Spacing="10">
+        <!-- The gap is a margin on the content rather than the viewer's
+             Padding, the same as on the alarm screen, where top and bottom
+             Padding put the end of the form out of reach. Here it had cost
+             nothing — there was no top padding — so this is for consistency.
+             The scrollbar stays drawn while there is more to see. -->
+        <ScrollViewer Grid.Row="1" Name="AlarmsScroll"
+                      HorizontalScrollBarVisibility="Disabled"
+                      AllowAutoHide="False">
+            <StackPanel Spacing="10" Margin="40,0,40,20">
 
                 <!-- The alarms file could not be read. Shown rather than
                      swallowed: the old one has been kept, and the user is the

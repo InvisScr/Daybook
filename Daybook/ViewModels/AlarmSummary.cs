@@ -230,6 +230,12 @@ public static class AlarmSummary
                 ? $"{RecurrenceText(alarm.Schedule)} — it will not go off"
                 : "No time set";
 
+        // Snoozed comes before anything about the switch or the last outcome:
+        // it is the next thing this alarm will do, and it happens whether the
+        // switch is on or not — a one-off is off by the time it is snoozed.
+        if (alarm.SnoozedUntil is { } snoozed)
+            return $"Snoozed · {Countdown(snoozed - DateTimeOffset.Now)}";
+
         // Off, and with nothing to report. An alarm that has already had its
         // moment reports it even though the switch is now off — a one-off turns
         // itself off as it rings, so "Off" here would replace "Missed — was due
@@ -327,7 +333,12 @@ public static class AlarmSummary
         if (Upcoming(alarm) is not { } next)
             return alarm.Schedule.Repeats && alarm.Schedule.Until is not null ? "Ended" : "Never";
 
-        var left = next - DateTimeOffset.Now;
+        return Countdown(next - DateTimeOffset.Now);
+    }
+
+    /// <summary>"In 9 min 12 s", "In 3 h", "In 2 days" — or "Due" once it has come.</summary>
+    private static string Countdown(TimeSpan left)
+    {
 
         // Seconds inside the hour, because the countdown is watched there and
         // whole minutes were being read as an error. Nine minutes from now is

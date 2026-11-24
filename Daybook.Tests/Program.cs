@@ -6381,6 +6381,150 @@ if (!OperatingSystem.IsWindows())
     }
 }
 
+// ---- Alarms: snooze ----
+{
+    var dir = Path.Combine(root, "alarms-snooze");
+    Directory.CreateDirectory(dir);
+    var delivered = new List<(string Label, bool Late)>();
+    var grace = TimeSpan.FromMinutes(10);
+    // Local: a daily alarm's 07:00 is wall-clock time, not UTC.
+    var seven = new DateTimeOffset(new DateTime(2026, 9, 6, 7, 0, 0),
+        TimeZoneInfo.Local.GetUtcOffset(new DateTime(2026, 9, 6, 7, 0, 0)));
+
+    Check("an alarm with no snooze set snoozes for ten minutes",
+        new Alarm().SnoozeLength == TimeSpan.FromMinutes(10));
+    Check("a set length is used, fractions and all",
+        new Alarm { SnoozeMs = 7.5 * 60_000 }.SnoozeLength == TimeSpan.FromMinutes(7.5));
+    Check("and a hand-edited absurd one is clamped",
+        new Alarm { SnoozeMs = 1e12 }.SnoozeLength == Alarm.LongestSnooze
+        && new Alarm { SnoozeMs = 1 }.SnoozeLength == Alarm.ShortestSnooze);
+
+    var snoozeStore = new AlarmStore(dir);
+    var daily = new Alarm
+    {
+        Label = "Wake",
+        Schedule = new AlarmSchedule { Kind = AlarmSchedule.DailyKind, TimeOfDay = new TimeSpan(7, 0, 0),
+            Anchor = seven.AddDays(-1) },
+        Delivery = new AlarmDelivery { PlaySound = false, Notify = false },
+    };
+    var once = new Alarm
+    {
+        Label = "Pills",
+        Schedule = new AlarmSchedule { At = seven },
+        Delivery = new AlarmDelivery { PlaySound = false, Notify = false },
+    };
+    snoozeStore.Current.Alarms.Add(daily);
+    snoozeStore.Current.Alarms.Add(once);
+    snoozeStore.Current.LastSeen = seven.AddSeconds(-30);
+    snoozeStore.Save();
+
+    using (var svc = new AlarmService(new AlarmStore(dir), new CountingDelivery(delivered), () => grace))
+    {
+        svc.Tick(seven);
+        Check("precondition: both ring at seven", delivered.Count == 2, $"{delivered.Count}");
+
+        var d = svc.Data.Alarms[0];
+        var o = svc.Data.Alarms[1];
+        var firedBefore = d.FiredAt;
+
+        // What the shell does on Snooze, minus the window.
+        d.SnoozedUntil = seven.AddMinutes(10);
+        o.SnoozedUntil = seven.AddMinutes(5);
+        svc.Save();
+
+        Check("the one-off has switched itself off, as it does on ringing",
+            !o.IsEnabled);
+        // Asked half a minute before the sooner one: the scheduler never sleeps
+        // past a minute, so this is the range where the snooze decides it.
+        Check("the timer waits for the sooner snooze, not tomorrow's seven",
+            AlarmScheduler.UntilNext(svc.Data, seven.AddSeconds(270)) == TimeSpan.FromSeconds(30),
+            $"{AlarmScheduler.UntilNext(svc.Data, seven.AddSeconds(270))}");
+
+        delivered.Clear();
+        for (var s = 30; s < 5 * 60; s += 30) svc.Tick(seven.AddSeconds(s));
+        Check("nothing rings before the snooze is up", delivered.Count == 0, $"{delivered.Count}");
+
+        svc.Tick(seven.AddMinutes(5));
+        Check("the switched-off one-off rings again when its snooze is up",
+            delivered.Count == 1 && delivered[0].Label == "Pills", string.Join(",", delivered.Select(x => x.Label)));
+        Check("and the snooze is spent", o.SnoozedUntil is null);
+
+        svc.Tick(seven.AddMinutes(5).AddSeconds(30));
+        Check("once", delivered.Count == 1, $"{delivered.Count}");
+
+        svc.Tick(seven.AddMinutes(10));
+        Check("the daily one rings again at its snooze",
+            delivered.Count == 2 && delivered[1].Label == "Wake", string.Join(",", delivered.Select(x => x.Label)));
+
+        // The snooze is an extra ring, not a move of the rule. Tomorrow is
+        // unaffected, and the occurrence last handled is still this morning's.
+        Check("without touching which occurrence was handled", d.FiredAt == firedBefore, $"{d.FiredAt}");
+        Check("so tomorrow's seven is still the next",
+            AlarmOccurrence.Next(d.Schedule, seven.AddMinutes(10)) == seven.AddDays(1));
+        Check("and the alarm is asking for attention again", !d.Acknowledged);
+    }
+
+    // ---- A snooze across a close ----
+    snoozeStore = new AlarmStore(dir);
+    snoozeStore.Current.Alarms[1].SnoozedUntil = seven.AddHours(1);
+    snoozeStore.Current.Alarms[0].SnoozedUntil = seven.AddHours(1).AddMinutes(5);
+    snoozeStore.Current.LastSeen = seven.AddMinutes(30);
+    snoozeStore.Current.Alarms[1].ClearMissedReport();
+    snoozeStore.Save();
+
+    delivered.Clear();
+    using (var svc = new AlarmService(new AlarmStore(dir), new CountingDelivery(delivered), () => grace))
+    {
+        // Back three minutes after the first, two before the second.
+        svc.Tick(seven.AddHours(1).AddMinutes(3));
+        Check("a snooze that came due while closed rings late inside the wake grace",
+            delivered.Count == 1 && delivered[0].Label == "Pills", string.Join(",", delivered.Select(x => x.Label)));
+        Check("and the other is still waiting", svc.Data.Alarms[0].SnoozedUntil is not null);
+    }
+
+    snoozeStore = new AlarmStore(dir);
+    snoozeStore.Current.Alarms[0].SnoozedUntil = seven.AddHours(2);
+    snoozeStore.Current.LastSeen = seven.AddHours(1).AddMinutes(30);
+    snoozeStore.Save();
+
+    delivered.Clear();
+    using (var svc = new AlarmService(new AlarmStore(dir), new CountingDelivery(delivered), () => grace))
+    {
+        svc.Tick(seven.AddHours(5));
+        var w = svc.Data.Alarms[0];
+        Check("a snooze long past is not rung", delivered.Count == 0, $"{delivered.Count}");
+        Check("but reported missed, at the time it was due",
+            w.SnoozedUntil is null && w.MissedAt == seven.AddHours(2), $"{w.MissedAt}");
+    }
+
+    // Giving the alarm a new time calls off a snooze from the old one.
+    var edited = new Alarm { SnoozedUntil = seven };
+    edited.Rearm();
+    Check("re-arming calls off a snooze", edited.SnoozedUntil is null);
+
+    // The output is woken for a snooze with a sound, like for an alarm.
+    var primeDir = Path.Combine(root, "alarms-snooze-prime");
+    Directory.CreateDirectory(primeDir);
+    var primeStore = new AlarmStore(primeDir);
+    primeStore.Current.Alarms.Add(new Alarm
+    {
+        Schedule = new AlarmSchedule { At = seven }, IsEnabled = false, Outcome = AlarmOutcome.Rang,
+        SnoozedUntil = seven.AddMinutes(10),
+    });
+    primeStore.Save();
+    var primes = 0;
+    using (var svc = new AlarmService(new AlarmStore(primeDir), new CountingDelivery(new()), () => grace, () => primes++))
+    {
+        svc.Tick(seven.AddMinutes(10).AddMilliseconds(-500));
+        Check("a snooze with a sound wakes the output a moment before", primes == 1, $"{primes}");
+    }
+
+    // On disk.
+    var raw = File.ReadAllText(Path.Combine(primeDir, "alarms.json"));
+    Check("the snooze is written down, so it survives a restart",
+        raw.Contains("\"snoozedUntil\": \"2026-09-06T07:10:00"), raw);
+}
+
 // ---- Alarms: a label is text, never options ----
 {
     // The label is whatever the user typed. Anything that treats it as part of

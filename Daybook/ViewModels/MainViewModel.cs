@@ -606,7 +606,7 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
             if (Ringing.FirstOrDefault(r => ReferenceEquals(r.Alarm, alarm)) is { } already)
                 already.RingAgain(text);
             else
-                Ringing.Add(new RingingAlarmViewModel(alarm, text, DismissOne));
+                Ringing.Add(new RingingAlarmViewModel(alarm, text, DismissOne, SnoozeOne));
         }
 
         RefreshRinging();
@@ -625,7 +625,7 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         if (Ringing.FirstOrDefault(r => ReferenceEquals(r.Alarm, alarm)) is { } banner)
             banner.AddTrouble(problem);
         else
-            Ringing.Add(new RingingAlarmViewModel(alarm, $"{alarm.Label}  ({problem})", DismissOne));
+            Ringing.Add(new RingingAlarmViewModel(alarm, $"{alarm.Label}  ({problem})", DismissOne, SnoozeOne));
 
         RefreshRinging();
     }
@@ -674,6 +674,64 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     }
 
     private void DismissOne(RingingAlarmViewModel banner) => DismissRinging(banner.Alarm);
+
+    /// <summary>
+    /// Silences one ringing alarm and has it go off again after
+    /// <paramref name="length"/> — or after the alarm's own snooze length when
+    /// none is given, which is what the tray does.
+    ///
+    /// Leaves the ringing set the same way a dismiss does, so the sound, the
+    /// banner, the tray and the row all follow; the difference is only the
+    /// extra ring it leaves behind. Saved through the service, which re-aims the
+    /// timer at it.
+    /// </summary>
+    /// <remarks>Idempotent, like <see cref="DismissRinging"/>, and for the same reason.</remarks>
+    public void SnoozeRinging(Alarm alarm, TimeSpan? length = null)
+    {
+        if (!_ringing.Remove(alarm)) return;
+
+        var now = Alarms.Clock();
+        var until = now + Alarm.ClampSnooze(length ?? alarm.SnoozeLength);
+
+        // Whole seconds, so the countdown reads "In 10 min" and not "In 9 min
+        // 59 s" a heartbeat after pressing it.
+        alarm.SnoozedUntil = until.AddTicks(-(until.Ticks % TimeSpan.TicksPerSecond));
+        alarm.Acknowledged = true;
+
+        // A one-off switched itself off as it rang. Snoozed, it has a ring still
+        // to come, and its switch has to say so — and be the obvious way to call
+        // the snooze off. It goes off again once the snoozed ring has happened.
+        if (!alarm.Schedule.Repeats || AlarmOccurrence.HasEnded(alarm.Schedule, now))
+            alarm.IsEnabled = true;
+
+        if (Ringing.FirstOrDefault(r => ReferenceEquals(r.Alarm, alarm)) is { } banner)
+            Ringing.Remove(banner);
+
+        if (!_ringing.Exists(a => a.Delivery.PlaySound)) SoundService.Stop();
+
+        RefreshRinging();
+        _alarms?.Save();
+    }
+
+    private void SnoozeOne(RingingAlarmViewModel banner, TimeSpan length) => SnoozeRinging(banner.Alarm, length);
+
+    /// <summary>
+    /// Snoozes everything that is ringing, each for its own length. The tray's
+    /// entry — and, like the tray's Dismiss, it reads the ringing set rather
+    /// than the banners, so an alarm that asked for a sound and no banner can be
+    /// snoozed too.
+    /// </summary>
+    [RelayCommand]
+    public void SnoozeAlarm()
+    {
+        // Only those with snooze turned on. The rest stay ringing, to be
+        // dismissed — snoozing is something each alarm has to allow.
+        foreach (var alarm in _ringing.Where(a => a.SnoozeOn).ToList())
+            SnoozeRinging(alarm);
+    }
+
+    /// <summary>Whether anything ringing can be snoozed — what enables the tray's entry.</summary>
+    public bool CanSnoozeRinging => _ringing.Any(a => a.SnoozeOn);
 
     /// <summary>
     /// Keeps the one-line summary in step with what is ringing.

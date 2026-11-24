@@ -10,12 +10,11 @@ namespace Daybook.Services;
 /// Puts an alarm on the desktop's own notification popup, through
 /// <c>notify-send</c>.
 ///
-/// Deliberately the command rather than speaking to
-/// <c>org.freedesktop.Notifications</c> over DBus. A DBus client would be a new
-/// dependency in an application whose only other subprocess is xdg-open, and it
-/// would buy exactly one thing this feature does not use: buttons on the
-/// notification itself. Once an alarm can be snoozed from the popup, that is
-/// the moment to reach for DBus — not before.
+/// Fire-and-forget. Buttons on the popup would not need DBus — notify-send 0.8
+/// has <c>-A</c> and <c>-w</c> — but snooze was deliberately kept to the banner
+/// and the tray: a popup with a button is a tracked child per notification,
+/// <c>--wait</c> cannot tell expiry from a deliberate close, and with no
+/// notification daemon it exits at once, which must not read as a snooze.
 /// </summary>
 public static class NotifyService
 {

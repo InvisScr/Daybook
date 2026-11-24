@@ -8938,6 +8938,378 @@ if (entry is not null)
     ringWindow.Close();
 }
 
+// ---- Alarms: snooze, from the banner, the tray and the alarm ----
+{
+    // The shared data directory again — see the block above.
+    var sharedAlarms = Path.Combine(AppPaths.DefaultDataDirectory, "alarms.json");
+    if (File.Exists(sharedAlarms)) File.Delete(sharedAlarms);
+
+    var snoozePaths = AppPaths.Resolve(Path.Combine(dataHome, "alarms-snooze"));
+    var snoozeVm = new MainViewModel(new SettingsService(snoozePaths.SettingsFile), snoozePaths);
+    var snoozeWindow = new Daybook.Views.MainWindow { DataContext = snoozeVm };
+    snoozeWindow.Show();
+    Pump();
+
+    var now = new DateTimeOffset(2026, 9, 6, 7, 0, 0, TimeSpan.Zero);
+    var service = snoozeVm.Alarms;
+    service.Clock = () => now;
+
+    Alarm Stored(string label) => new AlarmStore(snoozePaths.DataDirectory).Current.Alarms.First(a => a.Label == label);
+
+    var banner = snoozeWindow.GetVisualDescendants().OfType<ItemsControl>().First(c => c.Name == "AlarmBanner");
+
+    // ---- Snooze is off unless an alarm turns it on ----
+    service.Data.Alarms.Add(new Alarm
+    {
+        Label = "No snooze",
+        Schedule = new AlarmSchedule { At = now.AddSeconds(-1) },
+        Delivery = new AlarmDelivery { PlaySound = false, Notify = false, Banner = true },
+    });
+    service.Data.LastSeen = now.AddSeconds(-2);
+    service.Tick(now);
+    Pump();
+
+    Check("a new alarm does not offer a snooze", !new Alarm().SnoozeOn);
+    Check("so its banner has Dismiss and no Snooze",
+        snoozeVm.IsRinging
+        && banner.GetVisualDescendants().OfType<Button>().Any(b => b.Name == "DismissAlarm" && b.IsEffectivelyVisible)
+        && !banner.GetVisualDescendants().OfType<Button>().Any(b => b.Name == "SnoozeAlarm" && b.IsEffectivelyVisible));
+    Check("and the tray cannot snooze it", !snoozeVm.CanSnoozeRinging);
+    snoozeVm.SnoozeAlarmCommand.Execute(null);
+    Pump();
+    Check("asking anyway leaves it ringing, unsnoozed",
+        snoozeVm.IsRinging && Stored("No snooze").SnoozedUntil is null);
+    snoozeVm.DismissAlarmCommand.Execute(null);
+    Pump();
+
+    service.Data.Alarms.Add(new Alarm
+    {
+        Label = "Take pills",
+        Schedule = new AlarmSchedule { At = now.AddSeconds(-1) },
+        Delivery = new AlarmDelivery { PlaySound = false, Notify = false, Banner = true },
+        SnoozeOn = true,
+    });
+    service.Tick(now);
+    Pump();
+    T BannerControl<T>(string name) where T : Control =>
+        banner.GetVisualDescendants().OfType<T>().First(c => c.Name == name && c.IsEffectivelyVisible);
+
+    Check("precondition: the alarm is ringing with its banner up", snoozeVm.IsRinging
+        && banner.GetVisualDescendants().OfType<Button>().Any(b => b.Name == "SnoozeAlarm" && b.IsEffectivelyVisible));
+
+    var box = BannerControl<NumericUpDown>("SnoozeFor");
+    var unit = BannerControl<ComboBox>("SnoozeUnit");
+    Check("the banner offers the alarm's own snooze length, ten minutes",
+        box.Value == 10 && unit.SelectedIndex == 1, $"{box.Value} / {unit.SelectedIndex}");
+
+    Capture(snoozeWindow, "alarm-banner-snooze");
+
+    // This snooze only: thirty seconds, typed on the banner.
+    unit.SelectedIndex = 0;
+    box.Text = "30";
+    box.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+    Pump();
+    Check("precondition: the box took 30 seconds", box.Value == 30 && unit.SelectedIndex == 0,
+        $"{box.Value} / {unit.SelectedIndex}");
+
+    BannerControl<Button>("SnoozeAlarm").Command!.Execute(null);
+    Pump();
+
+    Check("snoozing silences it and takes the banner down",
+        !snoozeVm.IsRinging && !banner.GetVisualDescendants().OfType<Button>().Any(b => b.Name == "SnoozeAlarm"));
+    Check("for the thirty seconds typed on the banner",
+        Stored("Take pills").SnoozedUntil == now.AddSeconds(30), $"{Stored("Take pills").SnoozedUntil}");
+    Check("without changing the alarm's own snooze length",
+        Stored("Take pills").SnoozeMs is null, $"{Stored("Take pills").SnoozeMs}");
+
+    now = now.AddSeconds(29);
+    service.Tick(now);
+    Pump();
+    Check("nothing a second early", !snoozeVm.IsRinging);
+
+    now = now.AddSeconds(1);
+    service.Tick(now);
+    Pump();
+    Check("and it goes off again when the snooze is up", snoozeVm.IsRinging);
+    Check("with its banner back, offering the alarm's own length again, not the last snooze's",
+        BannerControl<NumericUpDown>("SnoozeFor").Value == 10
+        && BannerControl<ComboBox>("SnoozeUnit").SelectedIndex == 1,
+        $"{BannerControl<NumericUpDown>("SnoozeFor").Value}");
+
+    snoozeVm.DismissAlarmCommand.Execute(null);
+    Pump();
+
+    // ---- The tray, for an alarm with no banner to press ----
+    //
+    // The ringing set, not the banner set: an alarm that asked for no banner
+    // is ringing all the same, and the tray is the only way to reach it.
+    service.Data.Alarms.Add(new Alarm
+    {
+        Label = "Quiet one",
+        Schedule = new AlarmSchedule { At = now.AddSeconds(-1) },
+        Delivery = new AlarmDelivery { PlaySound = false, Notify = false, Banner = false },
+        SnoozeMs = 2 * 60_000,
+        SnoozeUnit = "min",
+        SnoozeOn = true,
+    });
+    service.Tick(now);
+    Pump();
+    Check("precondition: a banner-less alarm is ringing", snoozeVm.IsRinging
+        && !banner.GetVisualDescendants().OfType<Button>().Any(b => b.Name == "SnoozeAlarm"));
+
+    snoozeVm.SnoozeAlarmCommand.Execute(null);
+    Pump();
+    Check("the tray's snooze reaches it, for its own two minutes",
+        !snoozeVm.IsRinging && Stored("Quiet one").SnoozedUntil == now.AddMinutes(2),
+        $"{Stored("Quiet one").SnoozedUntil}");
+
+    // ---- A snoozed alarm's switch is on ----
+    //
+    // A one-off switches itself off as it rings. Snoozed, it has a ring to
+    // come, and its switch has to say so — and turning it off is the obvious
+    // way to call the snooze off.
+    Check("snoozing switches a rung one-off back on", Stored("Quiet one").IsEnabled);
+
+    {
+        var rail = snoozeWindow.GetVisualDescendants().OfType<Button>().First(b => b.Name == "AlarmsMode");
+        rail.Command!.Execute(null);
+        PumpUntil(() => snoozeVm.Current is AlarmsViewModel, "the alarms list opens");
+        var list = (AlarmsViewModel)snoozeVm.Current!;
+
+        ToggleSwitch RowSwitch(string label) => snoozeWindow.GetVisualDescendants().OfType<ToggleSwitch>()
+            .First(t => t.DataContext is AlarmCardViewModel c && c.Alarm.Label == label && t.IsEffectivelyVisible);
+
+        Check("the list shows a snoozed alarm switched on", RowSwitch("Quiet one").IsChecked == true);
+
+        RowSwitch("Quiet one").IsChecked = false;
+        Pump();
+        Check("and switching it off there calls the snooze off",
+            Stored("Quiet one").SnoozedUntil is null && !Stored("Quiet one").IsEnabled);
+
+        // The switch follows the alarm while the list is open. A ring rebuilds
+        // the rows; a snooze from the banner or tray does not, and the row has
+        // to catch up by itself.
+        var q = service.Data.Alarms.First(a => a.Label == "Quiet one");
+        q.Rearm();
+        q.IsEnabled = true;
+        q.Schedule.At = now.AddSeconds(1);
+        now = now.AddSeconds(1);
+        service.Tick(now);
+        Pump();
+        Check("precondition: it rang, and switched itself off on the row",
+            snoozeVm.IsRinging && RowSwitch("Quiet one").IsChecked == false);
+
+        snoozeVm.SnoozeAlarmCommand.Execute(null);
+        Pump();
+        list.Tick();
+        Pump();
+        Check("snoozed from the tray while the list is open, its row switch comes on",
+            RowSwitch("Quiet one").IsChecked == true && Stored("Quiet one").IsEnabled);
+
+        // After the snoozed ring, a one-off goes off again the way it did.
+        now = Stored("Quiet one").SnoozedUntil!.Value;
+        service.Tick(now);
+        Pump();
+        Check("the snoozed ring rings", snoozeVm.IsRinging);
+        Check("and a one-off switches itself off again after it", !Stored("Quiet one").IsEnabled);
+        snoozeVm.SnoozeAlarmCommand.Execute(null);
+        Pump();
+
+        // ---- A long list scrolls all the way to its last row ----
+        //
+        // The gap around the list was the viewer's Padding, which Avalonia
+        // leaves out of the scrollable extent: scrolled to the end, the bottom
+        // of the last row stayed below the window.
+        for (var i = 0; i < 12; i++)
+            service.Data.Alarms.Add(new Alarm
+            {
+                Label = $"Filler {i:00}",
+                Schedule = new AlarmSchedule { At = now.AddDays(30 + i) },
+                Delivery = new AlarmDelivery { PlaySound = false, Notify = false },
+            });
+        service.Save();
+        list.Refresh();
+        snoozeWindow.Height = 480;
+        Pump();
+
+        var listScroll = snoozeWindow.GetVisualDescendants().OfType<ScrollViewer>().First(v => v.Name == "AlarmsScroll");
+        Check("precondition: the list is longer than the window",
+            listScroll.Extent.Height > listScroll.Viewport.Height + 1,
+            $"{listScroll.Extent.Height:0} in {listScroll.Viewport.Height:0}");
+
+        listScroll.Offset = new Vector(0, listScroll.Extent.Height);
+        Pump();
+
+        var rows = snoozeWindow.GetVisualDescendants().OfType<Button>()
+            .Where(b => b.Name == "AlarmRow" && b.IsEffectivelyVisible).ToList();
+        var lastBottom = rows.Select(r => r.TranslatePoint(new Point(0, r.Bounds.Height), listScroll)?.Y ?? 0).Max();
+        // The row and the gap beneath it. Note this passes with the list's old
+        // bottom-only Padding put back too — the lost content on the alarm
+        // screen needed top padding, which the lists never had. The markup
+        // guard below is what stops that combination coming back.
+        Check("scrolled to the end, the last row is in view with its gap below it",
+            lastBottom <= listScroll.Viewport.Height - 19,
+            $"{lastBottom:0} / {listScroll.Viewport.Height:0}, offset {listScroll.Offset.Y:0}");
+        Check("with the scrollbar drawn", !listScroll.AllowAutoHide);
+        Capture(snoozeWindow, "alarms-list-scrolled-to-end");
+
+        snoozeWindow.Height = 700;
+        service.Data.Alarms.RemoveAll(a => a.Label.StartsWith("Filler"));
+        service.Save();
+        list.Refresh();
+        Pump();
+    }
+
+    // The same trap on every scrolling screen, checked in the markup itself.
+    // A structural guard rather than a behavioural one: filling the folder and
+    // tracker lists until they overflow is heavy, and this is the one attribute
+    // that caused it. The behaviour is checked above on the alarm list and the
+    // alarm screen.
+    {
+        var viewsDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "Daybook", "Views"));
+        // Only top and bottom padding shortens a vertical scroll. Right-hand
+        // padding, as the theme editor uses to keep the bar off its content, is
+        // harmless and stays allowed.
+        var offenders = Directory.GetFiles(viewsDir, "*.axaml", SearchOption.AllDirectories)
+            .Where(f => System.Text.RegularExpressions.Regex.Matches(File.ReadAllText(f),
+                    @"<ScrollViewer\b[^>]*?\sPadding=""([^""]*)""")
+                .Any(m => Thickness.Parse(m.Groups[1].Value) is { } t && (t.Top > 0 || t.Bottom > 0)))
+            .Select(Path.GetFileName).ToList();
+        Check("precondition: the views were found", Directory.Exists(viewsDir), viewsDir);
+        Check("no scrolling list puts its gap in the viewer's Padding",
+            offenders.Count == 0, string.Join(", ", offenders));
+    }
+
+    // ---- On the alarm's own screen ----
+    var quiet = service.Data.Alarms.First(a => a.Label == "Quiet one");
+    var screen = new AlarmViewModel(quiet, service, snoozeVm, snoozeVm.DismissRinging);
+    // 480 is the main window's minimum height.
+    var screenWindow = new Window { Width = 1100, Height = 480,
+        Content = new Daybook.Views.AlarmView { DataContext = screen } };
+    screenWindow.Show();
+    Pump();
+
+    T OnScreen<T>(string name) where T : Control =>
+        screenWindow.GetVisualDescendants().OfType<T>().First(c => c.Name == name);
+
+    Check("a snoozed alarm says so on its screen",
+        OnScreen<Border>("AlarmSnoozedStrip").IsEffectivelyVisible
+        && screen.SnoozeText!.Contains("goes off again at"), screen.SnoozeText);
+    Check("and on its row's line",
+        AlarmSummary.StateText(quiet).StartsWith("Snoozed"), AlarmSummary.StateText(quiet));
+    // ---- Room for it all ----
+    //
+    // A strip or two above the form pushed the bottom of the settings off the
+    // window. The area scrolls, and the scrollbar is drawn rather than hidden
+    // to a hairline until hovered.
+    {
+        var scroll = OnScreen<ScrollViewer>("AlarmScroll");
+        Check("precondition: at this height the settings do not fit",
+            scroll.Extent.Height > scroll.Viewport.Height + 1,
+            $"{scroll.Extent.Height:0} in {scroll.Viewport.Height:0}");
+        Check("the scrolling area stays inside the window",
+            scroll.Bounds.Height <= screenWindow.Height, $"{scroll.Bounds.Height:0}");
+
+        var bar = scroll.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.ScrollBar>()
+            .First(b => b.Orientation == Avalonia.Layout.Orientation.Vertical
+                && ReferenceEquals(b.TemplatedParent, scroll));
+        Check("and a scrollbar is drawn at full width without hovering",
+            bar.IsEffectivelyVisible && bar.IsExpanded && !scroll.AllowAutoHide,
+            $"{bar.IsEffectivelyVisible} {bar.IsExpanded} {bar.Bounds.Width:0}");
+
+        scroll.Offset = new Vector(0, scroll.Extent.Height);
+        Pump();
+        var delete = OnScreen<Button>("DeleteAlarm");
+        var bottom = delete.TranslatePoint(new Point(0, delete.Bounds.Height), scroll);
+        Check("scrolled down, the last setting comes into view",
+            bottom is { } p && p.Y <= scroll.Viewport.Height + 1,
+            $"{bottom?.Y:0} / {scroll.Viewport.Height:0}, offset {scroll.Offset.Y:0}");
+        Capture(screenWindow, "alarm-snoozed-scrolled");
+        scroll.Offset = new Vector(0, 0);
+        Pump();
+    }
+
+    Check("its snooze length shows as set, in minutes",
+        OnScreen<NumericUpDown>("AlarmSnoozeFor").Value == 2 && OnScreen<ComboBox>("AlarmSnoozeUnit").SelectedIndex == 1);
+
+    var lengthBox = OnScreen<NumericUpDown>("AlarmSnoozeFor");
+    lengthBox.Text = "7.5";
+    lengthBox.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+    Pump();
+    Check("a snooze length typed on the screen is stored, fractions and all",
+        Stored("Quiet one").SnoozeMs == 450_000 && Stored("Quiet one").SnoozeUnit == "min",
+        $"{Stored("Quiet one").SnoozeMs}");
+
+    OnScreen<ComboBox>("AlarmSnoozeUnit").SelectedIndex = 0;
+    Pump();
+    Check("and in seconds", Stored("Quiet one").SnoozeMs == 7_500, $"{Stored("Quiet one").SnoozeMs}");
+
+    lengthBox.Value = null;
+    Pump();
+    Check("emptying the box writes nothing", Stored("Quiet one").SnoozeMs == 7_500
+        && !DataValidationErrors.GetHasErrors(lengthBox));
+    screen.CommitSnoozeBox();
+    Pump();
+    Check("and leaving it settles back", lengthBox.Value == 7.5m, $"{lengthBox.Value}");
+
+    Capture(screenWindow, "alarm-snoozed");
+
+    OnScreen<Button>("CancelSnooze").Command!.Execute(null);
+    Pump();
+    Check("cancelling the snooze clears it, on screen and on disk",
+        !OnScreen<Border>("AlarmSnoozedStrip").IsEffectivelyVisible && Stored("Quiet one").SnoozedUntil is null);
+    Check("and a rung one-off's switch goes back off, with nothing left to ring",
+        !Stored("Quiet one").IsEnabled && OnScreen<ToggleSwitch>("AlarmEnabled").IsChecked == false,
+        $"{Stored("Quiet one").IsEnabled} {OnScreen<ToggleSwitch>("AlarmEnabled").IsChecked}");
+
+    // ---- The Allow snooze switch ----
+    {
+        var allow = OnScreen<ToggleSwitch>("SnoozeOn");
+        Check("snooze shows as allowed, with its length beside it",
+            allow.IsChecked == true && OnScreen<NumericUpDown>("AlarmSnoozeFor").IsEffectivelyVisible);
+
+        quiet.SnoozedUntil = now.AddMinutes(3);
+        quiet.IsEnabled = true;
+        screen.Tick();
+        Pump();
+        Check("precondition: snoozed again, switch on",
+            OnScreen<Border>("AlarmSnoozedStrip").IsEffectivelyVisible
+            && OnScreen<ToggleSwitch>("AlarmEnabled").IsChecked == true);
+
+        allow.IsChecked = false;
+        Pump();
+        Check("turning snooze off stores it, and hides the length",
+            !Stored("Quiet one").SnoozeOn && !OnScreen<NumericUpDown>("AlarmSnoozeFor").IsEffectivelyVisible
+            && !OnScreen<ComboBox>("AlarmSnoozeUnit").IsEffectivelyVisible);
+        Check("and calls off the snooze that was set",
+            Stored("Quiet one").SnoozedUntil is null && !OnScreen<Border>("AlarmSnoozedStrip").IsEffectivelyVisible);
+        Check("switching the rung one-off back off with it",
+            !Stored("Quiet one").IsEnabled && OnScreen<ToggleSwitch>("AlarmEnabled").IsChecked == false);
+
+        Capture(screenWindow, "alarm-snooze-off");
+
+        allow.IsChecked = true;
+        Pump();
+        Check("turning it back on keeps the length that was set",
+            Stored("Quiet one").SnoozeOn && Stored("Quiet one").SnoozeMs == 7_500
+            && OnScreen<NumericUpDown>("AlarmSnoozeFor").Value == 7.5m);
+    }
+
+    // Switching an alarm off by hand calls off its snooze: "off" means nothing
+    // more will ring.
+    quiet.SnoozedUntil = now.AddMinutes(5);
+    quiet.IsEnabled = true;
+    var again = new AlarmViewModel(quiet, service, snoozeVm, snoozeVm.DismissRinging);
+    again.IsEnabled = false;
+    Pump();
+    Check("switching an alarm off calls off its snooze", Stored("Quiet one").SnoozedUntil is null);
+    again.Dispose();
+
+    screen.Dispose();
+    screenWindow.Close();
+    snoozeWindow.Close();
+}
+
 // ---- Alarms: what was missed is listed, and nothing is heard ----
 {
     // XDG_DATA_HOME is redirected once for the whole harness, so every block
