@@ -164,13 +164,18 @@ public static class AlarmScheduler
     /// leave <see cref="AlarmData.LastSeen"/> six hours stale, and every alarm
     /// in between would then look as though the machine had been asleep.
     /// </summary>
-    public static TimeSpan UntilNext(AlarmData data, DateTimeOffset now)
+    /// <param name="only">
+    /// Counts only the alarms this accepts — how the service finds the next one
+    /// that will make a sound, to wake the output a moment before it.
+    /// </param>
+    public static TimeSpan UntilNext(AlarmData data, DateTimeOffset now, Func<Alarm, bool>? only = null)
     {
         var soonest = MaxSleep;
 
         foreach (var alarm in data.Alarms)
         {
             if (!alarm.Schedule.IsSupported || !alarm.IsEnabled) continue;
+            if (only is not null && !only(alarm)) continue;
 
             // A one-off with an outcome is finished for good, and its instant
             // sits in the future only because that is where it always was.

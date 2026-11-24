@@ -56,6 +56,13 @@ public sealed partial class RingingAlarmViewModel : ViewModelBase
         Text = $"{_announcement} — rang {Times} times";
     }
 
+    /// <summary>Adds something that went wrong after the banner was already up.</summary>
+    public void AddTrouble(string problem)
+    {
+        _announcement = $"{_announcement}  ({problem})";
+        Text = Times > 1 ? $"{_announcement} — rang {Times} times" : _announcement;
+    }
+
     /// <summary>Silences and acknowledges this one alarm, leaving the others alone.</summary>
     [RelayCommand]
     private void Dismiss() => _dismiss(this);

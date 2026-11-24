@@ -54,12 +54,70 @@ public static class SoundRepeat
         if (!string.Equals(delivery.Repeat, AlarmRepeat.Duration, StringComparison.Ordinal))
             return TimeSpan.Zero;
 
-        var seconds = delivery.RepeatSeconds ?? 0;
+        var ms = LimitMs(delivery);
 
-        if (seconds <= 0) return TimeSpan.Zero;
+        if (ms is not > 0) return TimeSpan.Zero;
 
-        var asked = TimeSpan.FromSeconds(seconds);
+        var asked = TimeSpan.FromMilliseconds(ms.Value);
         return asked > MaxDuration ? MaxDuration : asked;
+    }
+
+    /// <summary>
+    /// The length asked for, in milliseconds, or null when none was given.
+    ///
+    /// <see cref="AlarmDelivery.RepeatMs"/> wins, unless the whole-second field
+    /// beside it no longer matches it. That can only mean a build from before
+    /// fractional lengths changed the length: it writes the field it knows and
+    /// carries the other one through untouched, now stale. The field somebody
+    /// last set is the one to believe.
+    /// </summary>
+    public static double? LimitMs(AlarmDelivery delivery)
+    {
+        if (delivery.RepeatMs is { } ms && ms > 0
+            && (delivery.RepeatSeconds is null || delivery.RepeatSeconds == WholeSeconds(ms)))
+            return ms;
+
+        return delivery.RepeatSeconds is { } seconds ? seconds * 1000.0 : null;
+    }
+
+    /// <summary>
+    /// A length as the whole-second field older builds read: rounded, and never
+    /// below one, since those builds read zero as "no limit".
+    /// </summary>
+    public static int WholeSeconds(double ms) =>
+        Math.Max(1, (int)Math.Round(ms / 1000, MidpointRounding.AwayFromZero));
+
+    /// <summary>The units a length can be typed in, as stored in <see cref="AlarmDelivery.RepeatUnit"/>.</summary>
+    public const string Milliseconds = "ms";
+
+    /// <inheritdoc cref="Milliseconds"/>
+    public const string Seconds = "s";
+
+    /// <inheritdoc cref="Milliseconds"/>
+    public const string Minutes = "min";
+
+    /// <summary>Milliseconds in one of a unit.</summary>
+    public static decimal UnitMs(string unit) => unit switch
+    {
+        Milliseconds => 1m,
+        Minutes => 60_000m,
+        _ => 1_000m,
+    };
+
+    /// <summary>
+    /// The unit a length should read back in: the one it was typed in, or for a
+    /// length stored before units were kept, the guess that used to be made —
+    /// minutes when it is whole minutes, otherwise seconds.
+    /// </summary>
+    public static string UnitFor(AlarmDelivery delivery)
+    {
+        if (delivery.RepeatUnit is Milliseconds or Seconds or Minutes
+            && delivery.RepeatMs is not null
+            && LimitMs(delivery) == delivery.RepeatMs)
+            return delivery.RepeatUnit;
+
+        var ms = LimitMs(delivery) ?? 60_000;
+        return ms >= 60_000 && ms % 60_000 == 0 ? Minutes : Seconds;
     }
 
     /// <summary>
@@ -152,23 +210,28 @@ public static class SoundRepeat
     {
         AlarmRepeat.UntilDismissed => "Repeats until dismissed",
         AlarmRepeat.Times when Times(delivery) > 1 => $"Repeats {Times(delivery)} times",
-        AlarmRepeat.Duration when Limit(delivery) > TimeSpan.Zero => $"Repeats for {SpanText(Limit(delivery))}",
+        AlarmRepeat.Duration when Limit(delivery) > TimeSpan.Zero =>
+            $"Repeats for {SpanText((decimal)Limit(delivery).TotalMilliseconds, UnitFor(delivery))}",
         _ => "Plays once",
     };
 
     /// <summary>
-    /// A span in the units it was most likely typed in. Whole minutes read back
-    /// as minutes, so a limit entered as two minutes does not return as 120
-    /// seconds and look like something someone else set.
+    /// A length in the unit it was typed in, so a limit entered as two minutes
+    /// does not come back as 120 seconds and look like something someone else
+    /// set — and 1.53 seconds comes back as 1.53 seconds, not 1530 ms.
     /// </summary>
-    public static string SpanText(TimeSpan span)
+    public static string SpanText(decimal ms, string unit)
     {
-        var seconds = (int)span.TotalSeconds;
+        var amount = Math.Round(ms / UnitMs(unit), 3);
+        var number = amount.ToString("0.###");
 
-        if (seconds % 60 != 0 || seconds < 60)
-            return seconds == 1 ? "1 second" : $"{seconds} seconds";
+        var word = unit switch
+        {
+            Milliseconds => "millisecond",
+            Minutes => "minute",
+            _ => "second",
+        };
 
-        var minutes = seconds / 60;
-        return minutes == 1 ? "1 minute" : $"{minutes} minutes";
+        return amount == 1 ? $"1 {word}" : $"{number} {word}s";
     }
 }

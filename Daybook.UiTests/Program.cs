@@ -8131,7 +8131,7 @@ if (entry is not null)
         // A length is stored in seconds but read back in the unit it was typed
         // in, so two minutes does not return as 120 seconds.
         openAlarm.RepeatMode = AlarmViewModel.RepeatModes.First(m => m.Key == AlarmRepeat.Duration);
-        openAlarm.RepeatUnitIndex = 1;
+        openAlarm.RepeatUnitIndex = 2;
         openAlarm.RepeatFor = 2;
         Pump();
 
@@ -8150,9 +8150,95 @@ if (entry is not null)
             .First(c => c.Name == "RepeatUnit");
 
         Check("the unit box shows the unit, rather than sitting blank",
-            unitBox.SelectedIndex == 1
+            unitBox.SelectedIndex == 2
             && (unitBox.SelectedItem as ComboBoxItem)?.Content as string == "minutes",
             $"{unitBox.SelectedIndex} / {(unitBox.SelectedItem as ComboBoxItem)?.Content}");
+
+        // ---- Fractions, and milliseconds ----
+        //
+        // Typed into the box as text, the way a person enters "1.53": setting
+        // the view model would never exercise the box's own parsing, which is
+        // where a whole-number format would round it away.
+        {
+            AlarmDelivery StoredDelivery() =>
+                new AlarmStore(alarmVm.Paths.DataDirectory).Current.Alarms[0].Delivery;
+
+            var lengthBox = alarmWindow.GetVisualDescendants().OfType<NumericUpDown>()
+                .First(n => n.Name == "RepeatFor");
+
+            Check("the unit box offers ms, seconds and minutes, smallest first",
+                string.Join(",", unitBox.Items.OfType<ComboBoxItem>().Select(i => i.Content))
+                    == "ms,seconds,minutes",
+                string.Join(",", unitBox.Items.OfType<ComboBoxItem>().Select(i => i.Content)));
+
+            unitBox.SelectedIndex = 1;
+            lengthBox.Text = "1.53";
+            Pump();
+            // NumericUpDown parses its text when it is committed, as on Enter.
+            lengthBox.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+            Pump();
+
+            Check("precondition: the box took 1.53 as typed",
+                lengthBox.Value == 1.53m, $"{lengthBox.Value} / {lengthBox.Text}");
+            Check("1.53 seconds is stored to the millisecond",
+                StoredDelivery().RepeatMs == 1530 && StoredDelivery().RepeatUnit == "s",
+                $"{StoredDelivery().RepeatMs} {StoredDelivery().RepeatUnit}");
+            Check("with a whole second beside it for older copies, which read only that",
+                StoredDelivery().RepeatSeconds == 2, $"{StoredDelivery().RepeatSeconds}");
+            Check("and the cut-off is 1.53 seconds, not 1 or 2",
+                SoundRepeat.Limit(StoredDelivery()) == TimeSpan.FromMilliseconds(1530),
+                $"{SoundRepeat.Limit(StoredDelivery())}");
+            Check("it says so in the words it was typed in",
+                openAlarm.RepeatText == "Repeats for 1.53 seconds", openAlarm.RepeatText);
+            Check("and the box still shows the fraction",
+                lengthBox.Text == "1.53", lengthBox.Text);
+
+            // Reopened, it comes back as typed rather than as 1530 ms.
+            {
+                var again = new AlarmViewModel(openAlarm.Alarm, alarmVm.Alarms, alarmVm);
+                Check("reopening reads it back as 1.53 seconds",
+                    again.RepeatFor == 1.53m && again.RepeatUnitIndex == 1,
+                    $"{again.RepeatFor} / {again.RepeatUnitIndex}");
+                again.Dispose();
+            }
+
+            unitBox.SelectedIndex = 0;
+            lengthBox.Text = "250.5";
+            lengthBox.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+            Pump();
+
+            Check("milliseconds take fractions too",
+                StoredDelivery().RepeatMs == 250.5 && StoredDelivery().RepeatUnit == "ms",
+                $"{StoredDelivery().RepeatMs} {StoredDelivery().RepeatUnit}");
+            Check("and never write zero seconds, which older copies read as no limit",
+                StoredDelivery().RepeatSeconds == 1, $"{StoredDelivery().RepeatSeconds}");
+            Check("reading as milliseconds",
+                openAlarm.RepeatText == "Repeats for 250.5 milliseconds", openAlarm.RepeatText);
+
+            unitBox.SelectedIndex = 2;
+            lengthBox.Text = "1.5";
+            lengthBox.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+            Pump();
+            Check("and so do minutes",
+                StoredDelivery().RepeatMs == 90_000 && openAlarm.RepeatText == "Repeats for 1.5 minutes",
+                $"{StoredDelivery().RepeatMs} {openAlarm.RepeatText}");
+
+            // A value the box is handed rather than typed — what reopening an
+            // alarm does — has to be drawn with its fraction. A whole-number
+            // format shows 0.75 as "1", and the next edit then stores the 1.
+            openAlarm.RepeatFor = 0.75m;
+            Pump();
+            Check("a fraction the box is given is drawn as a fraction",
+                lengthBox.Text == "0.75", lengthBox.Text);
+
+            Capture(alarmWindow, "alarm-repeat-fraction");
+
+            // Back to two minutes for what follows.
+            lengthBox.Text = "2";
+            lengthBox.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+            Pump();
+            Check("and back to two minutes", StoredDelivery().RepeatMs == 120_000);
+        }
 
         Capture(alarmWindow, "alarm-repeat");
 

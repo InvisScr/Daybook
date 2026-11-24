@@ -195,13 +195,12 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
         _repeatMode = RepeatModes.FirstOrDefault(c => c.Key == alarm.Delivery.Repeat) ?? RepeatModes[0];
         _repeatTimes = alarm.Delivery.RepeatTimes ?? 3;
 
-        // Read back in the units it was most likely typed in: a limit set as two
-        // minutes should not return as 120 seconds and look like someone else's
-        // setting. Every value a person actually types round-trips.
-        var seconds = alarm.Delivery.RepeatSeconds ?? 60;
-        var inMinutes = seconds >= 60 && seconds % 60 == 0;
-        _repeatUnitIndex = inMinutes ? 1 : 0;
-        _repeatFor = inMinutes ? seconds / 60 : seconds;
+        // Read back in the unit it was typed in: a limit set as two minutes
+        // should not return as 120 seconds and look like someone else's setting,
+        // and 1.53 seconds should not return as 1530 ms.
+        var unit = SoundRepeat.UnitFor(alarm.Delivery);
+        _repeatUnitIndex = Array.IndexOf(RepeatUnits, unit);
+        _repeatFor = InUnit(SoundRepeat.LimitMs(alarm.Delivery) ?? 60_000, unit);
 
         // Seeded here as well as on edit. An alarm left half-set-up and come
         // back to later is exactly when the warning is most wanted, and setting
@@ -469,13 +468,25 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private decimal? _repeatFor;
 
     /// <summary>
-    /// The unit beside the length: 0 seconds, 1 minutes. An index because that
-    /// is what <c>ComboBox.SelectedIndex</c> is, and a bool bound to it silently
-    /// binds to nothing.
+    /// The unit beside the length, as an index into <see cref="RepeatUnits"/>:
+    /// 0 milliseconds, 1 seconds, 2 minutes. An index because that is what
+    /// <c>ComboBox.SelectedIndex</c> is.
     /// </summary>
     [ObservableProperty] private int _repeatUnitIndex;
 
-    private bool RepeatInMinutes => RepeatUnitIndex == 1;
+    /// <summary>The units in the order the box lists them, smallest first.</summary>
+    private static readonly string[] RepeatUnits =
+        { SoundRepeat.Milliseconds, SoundRepeat.Seconds, SoundRepeat.Minutes };
+
+    private string RepeatUnit => RepeatUnits[Math.Clamp(RepeatUnitIndex, 0, RepeatUnits.Length - 1)];
+
+    /// <summary>
+    /// A stored length in a unit, to the three decimal places the box shows.
+    /// Decimal rather than double, so 1530 ms in seconds is 1.53 and not
+    /// 1.5300000000000002.
+    /// </summary>
+    private static decimal InUnit(double ms, string unit) =>
+        Math.Round((decimal)ms / SoundRepeat.UnitMs(unit), 3);
 
     /// <summary>Which extra field the chosen mode needs, if any.</summary>
     public bool ShowsRepeatTimes => RepeatMode.Key == AlarmRepeat.Times;
@@ -513,13 +524,19 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
         if (RepeatTimes is { } times)
             Alarm.Delivery.RepeatTimes = (int)Math.Clamp(decimal.Truncate(times), 1, SoundRepeat.MaxTimes);
 
-        if (RepeatFor is { } length)
+        // Fractions kept, to a thousandth of a millisecond: "1.53" means 1.53 in
+        // whichever unit is chosen. Zero is treated like a blank box — not a
+        // length anybody means, and not one worth writing.
+        if (RepeatFor is { } length && length > 0)
         {
-            var each = RepeatInMinutes ? 60 : 1;
-            var seconds = (int)decimal.Truncate(length) * each;
+            var ms = Math.Round(length * SoundRepeat.UnitMs(RepeatUnit), 3);
+            ms = Math.Clamp(ms, 0.001m, (decimal)SoundRepeat.MaxDuration.TotalMilliseconds);
 
-            Alarm.Delivery.RepeatSeconds =
-                (int)Math.Clamp(seconds, 1, SoundRepeat.MaxDuration.TotalSeconds);
+            Alarm.Delivery.RepeatMs = (double)ms;
+            Alarm.Delivery.RepeatUnit = RepeatUnit;
+
+            // For older builds only, which read this and nothing else.
+            Alarm.Delivery.RepeatSeconds = SoundRepeat.WholeSeconds((double)ms);
         }
 
         CommitDelivery(_ => { });
@@ -536,11 +553,8 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
     {
         if (RepeatTimes is null) RepeatTimes = Alarm.Delivery.RepeatTimes ?? 3;
 
-        if (RepeatFor is null)
-        {
-            var seconds = Alarm.Delivery.RepeatSeconds ?? 60;
-            RepeatFor = RepeatInMinutes ? Math.Max(1, seconds / 60) : seconds;
-        }
+        if (RepeatFor is null or 0)
+            RepeatFor = InUnit(SoundRepeat.LimitMs(Alarm.Delivery) ?? 60_000, RepeatUnit);
     }
 
     // ---- The header ------------------------------------------------------
@@ -1025,10 +1039,18 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
     {
         Listen();
 
-        SoundProblem = SoundService.Play(Alarm.Delivery);
+        SoundProblem = SoundService.Play(Alarm.Delivery, problem => OnUiThread(() =>
+        {
+            SoundProblem = problem;
+            Silence();
+        }));
 
         // Nothing was heard, so nothing will report an ending either.
         if (SoundProblem is not null) Silence();
+
+        // The second the output takes to wake, said rather than left as a
+        // button that seemed to do nothing. Cleared by the first ring.
+        else if (SoundService.IsWarming) PreviewProgress = "Starting…";
     }
 
     [RelayCommand]

@@ -5944,6 +5944,80 @@ if (!OperatingSystem.IsWindows())
         SoundService.Play(gone) is not null, SoundService.Play(gone));
 }
 
+// ---- Alarms: a length in fractions, and in milliseconds ----
+{
+    var typed = new AlarmDelivery
+    {
+        Repeat = AlarmRepeat.Duration,
+        RepeatMs = 1530,
+        RepeatSeconds = 2,
+        RepeatUnit = SoundRepeat.Seconds,
+    };
+
+    Check("a fractional length is the cut-off, to the millisecond",
+        SoundRepeat.Limit(typed) == TimeSpan.FromMilliseconds(1530), $"{SoundRepeat.Limit(typed)}");
+    Check("and reads back as it was typed",
+        SoundRepeat.Describe(typed) == "Repeats for 1.53 seconds", SoundRepeat.Describe(typed));
+    Check("a quarter of a second plays for a quarter of a second, not zero",
+        SoundRepeat.Limit(new AlarmDelivery { Repeat = AlarmRepeat.Duration, RepeatMs = 250, RepeatSeconds = 1 })
+            == TimeSpan.FromMilliseconds(250));
+    Check("the whole-second field older copies read is rounded, and never zero",
+        SoundRepeat.WholeSeconds(1530) == 2 && SoundRepeat.WholeSeconds(1499) == 1
+        && SoundRepeat.WholeSeconds(0.5) == 1,
+        $"{SoundRepeat.WholeSeconds(1530)} {SoundRepeat.WholeSeconds(1499)} {SoundRepeat.WholeSeconds(0.5)}");
+
+    // A file from before milliseconds: only whole seconds, no unit. It plays
+    // exactly as long as it did, and reads in minutes where it divides.
+    var old = new AlarmDelivery { Repeat = AlarmRepeat.Duration, RepeatSeconds = 120 };
+    Check("an old whole-second length still means what it meant",
+        SoundRepeat.Limit(old) == TimeSpan.FromSeconds(120)
+        && SoundRepeat.Describe(old) == "Repeats for 2 minutes", SoundRepeat.Describe(old));
+    Check("and one that is not whole minutes reads in seconds",
+        SoundRepeat.Describe(new AlarmDelivery { Repeat = AlarmRepeat.Duration, RepeatSeconds = 90 })
+            == "Repeats for 90 seconds");
+
+    // An older copy changes the length. It writes the field it knows and
+    // carries the other through untouched — now stale. The one it changed wins.
+    var editedByOld = new AlarmDelivery
+    {
+        Repeat = AlarmRepeat.Duration,
+        RepeatMs = 1530,
+        RepeatSeconds = 45,
+        RepeatUnit = SoundRepeat.Seconds,
+    };
+    Check("when an older copy has changed the seconds, they win over the stale milliseconds",
+        SoundRepeat.Limit(editedByOld) == TimeSpan.FromSeconds(45), $"{SoundRepeat.Limit(editedByOld)}");
+    Check("and it reads as what it now is",
+        SoundRepeat.Describe(editedByOld) == "Repeats for 45 seconds", SoundRepeat.Describe(editedByOld));
+
+    Check("still capped at an hour",
+        SoundRepeat.Limit(new AlarmDelivery { Repeat = AlarmRepeat.Duration, RepeatMs = 9e9, RepeatSeconds = SoundRepeat.WholeSeconds(9e9) })
+            == SoundRepeat.MaxDuration);
+
+    // On disk, an older copy must still be able to read the file at all: it
+    // parses repeatSeconds as a whole number, and a fraction there would make it
+    // set aside every alarm as damaged.
+    var dir = Path.Combine(root, "alarms-fraction");
+    Directory.CreateDirectory(dir);
+    var fracStore = new AlarmStore(dir);
+    fracStore.Current.Alarms.Add(new Alarm { Label = "Short", Delivery = typed });
+    fracStore.Save();
+
+    var raw = File.ReadAllText(Path.Combine(dir, "alarms.json"));
+    Check("the file keeps a whole number where older copies read one",
+        raw.Contains("\"repeatSeconds\": 2,") && raw.Contains("\"repeatMs\": 1530"), raw);
+
+    using var doc = JsonDocument.Parse(raw);
+    var asOld = doc.RootElement.GetProperty("alarms")[0].GetProperty("delivery").GetProperty("repeatSeconds");
+    Check("and that number parses as an integer, as an older copy needs it to",
+        asOld.TryGetInt32(out var whole) && whole == 2, asOld.ToString());
+
+    var back = new AlarmStore(dir).Current.Alarms[0].Delivery;
+    Check("and it comes back as it went",
+        back.RepeatMs == 1530 && back.RepeatUnit == "s" && SoundRepeat.Describe(back) == "Repeats for 1.53 seconds",
+        SoundRepeat.Describe(back));
+}
+
 // ---- Alarms: how long the sound keeps going ----
 {
     // Repeating is decided purely, so every boundary can be asserted at the
@@ -6150,6 +6224,160 @@ if (!OperatingSystem.IsWindows())
             SoundService.PlayEnded -= NoteEnd;
             SoundService.Stop();
         }
+    }
+}
+
+// ---- Alarms: waking the audio output before the sound ----
+//
+// The output is suspended when idle, and resuming it eats the start of the
+// sound. A silent stream wakes it first. What can be checked without ears: the
+// order things happen in, how long they wait, and that nothing is left running.
+{
+    var warmDir = Path.Combine(root, "sound-warm");
+    Directory.CreateDirectory(warmDir);
+    var quiet = Path.Combine(warmDir, "quiet.wav");
+    WriteSilentWav(quiet, TimeSpan.FromMilliseconds(400));
+
+    if (!SoundService.AvailablePlayers.Any(p => p is "paplay" or "pw-play"))
+    {
+        Check("no sound-server player here, so the warm-up goes untested", true,
+            "install paplay or pw-play to cover it");
+    }
+    else
+    {
+        var startedAt = new List<DateTimeOffset>();
+        var ended = new ManualResetEventSlim(false);
+        void Started(int n) { lock (startedAt) startedAt.Add(DateTimeOffset.Now); }
+        void Ended() => ended.Set();
+
+        SoundService.PlayStarted += Started;
+        SoundService.PlayEnded += Ended;
+
+        try
+        {
+            SoundService.Stop();
+            Check("precondition: the output is not being held awake", !SoundService.IsKeptAwake);
+
+            // ---- Cold: wait for the output, then play ----
+            var asked = DateTimeOffset.Now;
+            Check("a cold sound starts without complaint",
+                SoundService.Play(new AlarmDelivery { SoundFile = quiet }) is null);
+            Check("and waits for the output to wake rather than playing at once",
+                SoundService.IsWarming && SoundService.IsKeptAwake && startedAt.Count == 0,
+                $"{SoundService.IsWarming} {SoundService.IsKeptAwake} {startedAt.Count}");
+            Check("while it waits, it counts as playing, so it can be stopped",
+                SoundService.IsPlaying);
+
+            Check("it plays once the output is awake", ended.Wait(TimeSpan.FromSeconds(10)));
+            var delay = startedAt.Count == 1 ? startedAt[0] - asked : TimeSpan.Zero;
+            Check("about a second after it was asked for",
+                delay >= TimeSpan.FromMilliseconds(900) && delay < TimeSpan.FromMilliseconds(2000),
+                $"{delay.TotalMilliseconds:0} ms");
+            Check("and the silent stream goes when the sound does", !SoundService.IsKeptAwake);
+
+            // ---- Primed: the scheduler woke it a second early ----
+            startedAt.Clear();
+            ended.Reset();
+            SoundService.Prime();
+            Thread.Sleep(SoundService.WarmUp + TimeSpan.FromMilliseconds(150));
+            Check("priming holds the output awake", SoundService.IsKeptAwake);
+
+            SoundService.Play(new AlarmDelivery { SoundFile = quiet });
+            Check("a primed sound starts at once, with no wait",
+                startedAt.Count == 1 && !SoundService.IsWarming, $"{startedAt.Count}");
+            ended.Wait(TimeSpan.FromSeconds(10));
+
+            // ---- A length shorter than the warm-up ----
+            //
+            // The limit counts from the real sound, not from the warm-up. Counted
+            // from Play, a quarter-second limit would expire during the wait and
+            // the sound would never start at all.
+            startedAt.Clear();
+            ended.Reset();
+            SoundService.Play(new AlarmDelivery
+            {
+                SoundFile = quiet,
+                Repeat = AlarmRepeat.Duration,
+                RepeatMs = 250,
+                RepeatSeconds = 1,
+            });
+            Check("a quarter-second limit still ends", ended.Wait(TimeSpan.FromSeconds(10)));
+            Check("having actually played, rather than expiring during the warm-up",
+                startedAt.Count == 1, $"{startedAt.Count}");
+
+            // ---- A timed repeat measures from the real sound ----
+            //
+            // The repeat decision measures elapsed time too, separately from the
+            // cut-off timer. Counting the warm-up there would make a 1.2 s run of
+            // a 0.4 s file stop after its first ring instead of its third.
+            startedAt.Clear();
+            ended.Reset();
+            SoundService.Play(new AlarmDelivery
+            {
+                SoundFile = quiet,
+                Repeat = AlarmRepeat.Duration,
+                RepeatMs = 1200,
+                RepeatSeconds = 1,
+            });
+            Check("a timed repeat ends", ended.Wait(TimeSpan.FromSeconds(10)));
+            Check("having rung more than once in its 1.2 s — the warm-up was not counted against it",
+                startedAt.Count >= 2, $"{startedAt.Count}");
+
+            // ---- Stopped during the warm-up ----
+            startedAt.Clear();
+            ended.Reset();
+            SoundService.Play(new AlarmDelivery { SoundFile = quiet });
+            Thread.Sleep(300);
+            SoundService.Stop();
+            Check("stopping during the warm-up is announced", ended.Wait(TimeSpan.FromSeconds(5)));
+            Thread.Sleep(SoundService.WarmUp);
+            Check("and the sound never starts", startedAt.Count == 0, $"{startedAt.Count}");
+            Check("nor is the output left held awake", !SoundService.IsKeptAwake && !SoundService.IsPlaying);
+
+            // ---- Primed for an alarm that never came ----
+            SoundService.Prime();
+            Check("primed", SoundService.IsKeptAwake);
+            Thread.Sleep(TimeSpan.FromSeconds(5.6));
+            Check("a warm-up with nothing after it lets the output go after a few seconds",
+                !SoundService.IsKeptAwake);
+        }
+        finally
+        {
+            SoundService.PlayStarted -= Started;
+            SoundService.PlayEnded -= Ended;
+            SoundService.Stop();
+        }
+    }
+
+    // ---- The scheduler wakes the output a second before a sound is due ----
+    {
+        var primeDir = Path.Combine(root, "alarm-prime");
+        Directory.CreateDirectory(primeDir);
+        var primes = 0;
+        var due = When(2026, 9, 6, 7, 0);
+
+        var primeStore = new AlarmStore(primeDir);
+        primeStore.Current.Alarms.Add(new Alarm { Label = "Loud", Schedule = new AlarmSchedule { At = due } });
+        primeStore.Current.Alarms.Add(new Alarm { Label = "Quiet", Schedule = new AlarmSchedule { At = due.AddMinutes(-30) },
+            Delivery = new AlarmDelivery { PlaySound = false } });
+        primeStore.Save();
+
+        using var svc = new AlarmService(new AlarmStore(primeDir), new CountingDelivery(new()),
+            () => TimeSpan.FromMinutes(10), () => primes++);
+
+        // In the order the clock would go. Ticked backwards, the silent alarm had
+        // already gone off and switched itself off, and this check passed with
+        // the filter it exists for removed.
+        svc.Tick(due.AddMinutes(-30).AddMilliseconds(-500));
+        Check("precondition: the silent alarm is half a second away and still on",
+            svc.Data.Alarms[1].IsEnabled && !svc.Data.Alarms[1].IsSpent);
+        Check("an alarm with no sound does not wake the output", primes == 0, $"{primes}");
+
+        svc.Tick(due.AddSeconds(-3));
+        Check("three seconds out, the output is left alone", primes == 0, $"{primes}");
+
+        svc.Tick(due.AddMilliseconds(-500));
+        Check("inside the last second, it is woken", primes == 1, $"{primes}");
     }
 }
 

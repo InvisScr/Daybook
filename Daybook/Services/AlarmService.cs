@@ -37,6 +37,7 @@ public sealed class AlarmService : IDisposable
     private readonly AlarmStore _store;
     private readonly IAlarmDelivery _delivery;
     private readonly Func<TimeSpan> _wakeGrace;
+    private readonly Action? _primeSound;
     private readonly DispatcherTimer _timer;
     private bool _disposed;
 
@@ -54,11 +55,18 @@ public sealed class AlarmService : IDisposable
     /// Read through a delegate rather than captured, so changing the setting
     /// takes effect on the next tick instead of at the next launch.
     /// </param>
-    public AlarmService(AlarmStore store, IAlarmDelivery delivery, Func<TimeSpan> wakeGrace)
+    /// <param name="primeSound">
+    /// Called <see cref="SoundService.WarmUp"/> before an alarm with a sound is
+    /// due, to wake the audio output so the start of the sound is not lost to
+    /// it resuming. Null in harnesses that never make a noise.
+    /// </param>
+    public AlarmService(AlarmStore store, IAlarmDelivery delivery, Func<TimeSpan> wakeGrace,
+        Action? primeSound = null)
     {
         _store = store;
         _delivery = delivery;
         _wakeGrace = wakeGrace;
+        _primeSound = primeSound;
 
         _timer = new DispatcherTimer();
         _timer.Tick += (_, _) => Tick(Clock());
@@ -227,6 +235,20 @@ public sealed class AlarmService : IDisposable
         if (_disposed) return;
 
         var wait = AlarmScheduler.UntilNext(_store.Current, now);
+
+        // An alarm that will make a sound gets a tick of its own a moment early,
+        // to wake the audio output, so that at the due time the sound starts on
+        // an output already running rather than one still resuming.
+        if (_primeSound is not null)
+        {
+            var toSound = AlarmScheduler.UntilNext(_store.Current, now, a => a.Delivery.PlaySound);
+            var early = toSound - SoundService.WarmUp;
+
+            if (toSound > TimeSpan.Zero && early <= TimeSpan.Zero)
+                _primeSound();
+            else if (early > TimeSpan.Zero && early < wait)
+                wait = early;
+        }
 
         // A DispatcherTimer treats a zero interval as "as soon as possible",
         // which for something already overdue would be a tight loop against the

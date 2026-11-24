@@ -449,7 +449,8 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
             _alarms = new AlarmService(
                 new AlarmStore(_paths.DataDirectory),
                 new ShellAlarmDelivery(this),
-                () => _settings.AlarmWakeGrace);
+                () => _settings.AlarmWakeGrace,
+                SoundService.Prime);
 
             return _alarms;
         }
@@ -565,7 +566,12 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     {
         var trouble = new List<string>();
 
-        if (alarm.Delivery.PlaySound && SoundService.Play(alarm.Delivery) is { } soundProblem)
+        // A sound that has to wait out a warm-up starts after this returns, so a
+        // failure to start it is reported here instead, on the banner it would
+        // have been on.
+        if (alarm.Delivery.PlaySound
+            && SoundService.Play(alarm.Delivery,
+                problem => Dispatcher.UIThread.Post(() => ReportSoundTrouble(alarm, problem))) is { } soundProblem)
             trouble.Add(soundProblem);
 
         var when = late && alarm.FiredAt is { } at
@@ -602,6 +608,24 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
             else
                 Ringing.Add(new RingingAlarmViewModel(alarm, text, DismissOne));
         }
+
+        RefreshRinging();
+    }
+
+    /// <summary>
+    /// A sound that failed only after its warm-up: said on the alarm's banner,
+    /// or on a banner of its own if it asked for none, for the reason any
+    /// failed channel is — an alarm whose only channel did not work must not
+    /// look like an alarm that never ran.
+    /// </summary>
+    private void ReportSoundTrouble(Alarm alarm, string problem)
+    {
+        if (!_ringing.Contains(alarm)) return;
+
+        if (Ringing.FirstOrDefault(r => ReferenceEquals(r.Alarm, alarm)) is { } banner)
+            banner.AddTrouble(problem);
+        else
+            Ringing.Add(new RingingAlarmViewModel(alarm, $"{alarm.Label}  ({problem})", DismissOne));
 
         RefreshRinging();
     }

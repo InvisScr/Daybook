@@ -123,7 +123,12 @@ from the card so you find out it is the wrong one now rather than at seven in
 the morning.
 
 **How long it keeps sounding** is up to each alarm: once, a set number of times,
-for a set length of time, or until you dismiss it. The preview follows the same
+for a set length of time, or until you dismiss it. A length can be given in
+milliseconds, seconds or minutes, with fractions — 1.53 seconds, 250 ms, 1.5
+minutes — and reads back in the unit you typed it in. So that a short sound is
+not lost to the audio output waking up, Daybook wakes it with a second of
+silence just before an alarm is due; a preview starts a second after you press
+it for the same reason. The preview follows the same
 setting and counts the rings as it goes, so an alarm meant to be hard to sleep
 through can be tried out before you rely on it.
 

@@ -711,6 +711,51 @@ progress shown while one plays is a count of rings and not a countdown of
 seconds: "Ring 2 of 5" is something this application knows exactly, and "8
 seconds left" is not.
 
+**A length may be fractional and in milliseconds**, and it is stored as
+`repeatMs` — not by making `repeatSeconds` fractional, which would have been the
+obvious change and a destructive one. Older builds parse `repeatSeconds` as an
+integer, a `1.53` there fails the whole file, and a file that fails is set aside
+as `.bad`: every alarm gone from that copy, over the length of one sound. So
+`repeatSeconds` is still written, rounded and never below one (older builds read
+zero as "no limit"), and only `repeatMs` is read. If the two disagree, an older
+build has changed the length — it writes the field it knows and carries the
+other through stale — and the seconds win.
+
+The unit it was typed in is kept beside it as `repeatUnit`, for display only, so
+1.53 seconds does not reopen as 1530 ms. It cannot disagree with the length,
+because it is not part of it: a wrong unit only shows the same length in other
+units. The number box formats with up to three decimals; a whole-number format
+looked fine while typing and then drew a stored 0.75 as "1", which the next edit
+would have saved.
+
+**The output is woken before the sound.** The sound server suspends an output
+after a few idle seconds (WirePlumber's default is five), and resuming it takes
+a few hundred milliseconds that come off the front of whatever woke it — the
+first note of an alarm, or all of a quarter-second one. So a silent WAV is
+looped through `paplay`/`pw-play` first, and kept going until the run is over,
+which also stops the output dozing off between rings.
+
+- **The scheduler starts it a second early.** For an alarm with a sound, the
+  service ticks once at `due − WarmUp` and primes the output, so at the due time
+  the sound starts at once and on time. Only a preview, or an alarm caught up on
+  waking, waits the second in `Play` itself; the preview says "Starting…" for it.
+  A prime with nothing after it lets go after five seconds.
+- **Only through the sound server.** Never `aplay`: a silent stream sent
+  straight to a raw ALSA device would *hold* it, and the alarm could not open it.
+  Without a server player there is no warm-up, and sound plays as it always did.
+- **Lengths count from the real sound.** Both the cut-off timer and the elapsed
+  time the repeat decision reads start when the first ring does, not when the
+  warm-up did — counting the wait would take a second off every timed limit.
+  The two are separate, and a test exists for each because removing either
+  alone went unnoticed by the other.
+- **A sound that starts late can fail late.** After a warm-up, `Play` has
+  already returned, so a player that will not start is reported through a
+  callback onto the alarm's banner (or the preview's line), rather than lost.
+
+This fixes the output resuming, not the player's own launch, which is far
+shorter. No test can hear whether a start was clipped: the harness checks the
+order and timing of what is started and stopped, not the sound.
+
 Two consequences of hanging it off the process:
 
 - **A run carries a token, bumped before anything is killed.** Killing a player

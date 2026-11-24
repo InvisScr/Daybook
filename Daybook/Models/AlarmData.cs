@@ -377,7 +377,33 @@ public sealed class AlarmDelivery
     /// saying <c>120</c> needs no help to be read. The screen shows it back in
     /// minutes when it divides evenly, which covers every value anyone types.
     /// </summary>
+    /// <remarks>
+    /// Still written, rounded to a whole second, but no longer the one that
+    /// counts — see <see cref="RepeatMs"/>. Kept for older builds, which read
+    /// this field as an integer: writing 1.53 here would make them fail to read
+    /// the whole file and set every alarm aside as damaged.
+    /// </remarks>
     [JsonPropertyName("repeatSeconds")] public int? RepeatSeconds { get; set; }
+
+    /// <summary>
+    /// How long to keep playing, in milliseconds, fractions allowed — what
+    /// <see cref="RepeatSeconds"/> could not hold once a length could be typed
+    /// as 1.53 seconds or 250 ms. The authority when present and in agreement
+    /// with <see cref="RepeatSeconds"/>; see
+    /// <see cref="Daybook.Services.SoundRepeat.LimitMs"/> for what happens when
+    /// an older build has changed one and not the other.
+    /// </summary>
+    [JsonPropertyName("repeatMs")] public double? RepeatMs { get; set; }
+
+    /// <summary>
+    /// The unit the length was typed in — <c>ms</c>, <c>s</c> or <c>min</c> —
+    /// so it reads back the way it was entered.
+    ///
+    /// Display only. The length itself is <see cref="RepeatMs"/> alone, so the
+    /// two cannot disagree about how long the sound plays: the worst a wrong or
+    /// unknown unit can do is show the same length in other units.
+    /// </summary>
+    [JsonPropertyName("repeatUnit")] public string? RepeatUnit { get; set; }
 
     /// <inheritdoc cref="AlarmSchedule.Extra"/>
     /// <remarks>
