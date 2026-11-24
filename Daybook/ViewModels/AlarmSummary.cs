@@ -35,13 +35,32 @@ public static class AlarmSummary
     /// </summary>
     public const string DayPassed = "That day has passed — pick a new date.";
 
+    /// <summary>
+    /// The same refusal for a repeat: its end date leaves it nothing more to go
+    /// off for. Names both ways out, since taking the end date off is as good
+    /// an answer as moving it.
+    /// </summary>
+    public const string EndPassed = "Its end date has passed — pick a later one, or turn the end date off.";
+
+    /// <summary>
+    /// Why this alarm cannot be switched on as it stands, or null when it can.
+    /// The one question both switches ask, so the row and the open alarm cannot
+    /// come to refuse different things.
+    /// </summary>
+    public static string? WhyCannotArm(AlarmSchedule schedule, DateTimeOffset now)
+    {
+        if (AlarmOccurrence.DayHasPassed(schedule, now)) return DayPassed;
+        if (AlarmOccurrence.HasEnded(schedule, now)) return EndPassed;
+        return null;
+    }
+
     /// <summary>The time, which is the one thing you look at an alarm to read.</summary>
     public static string TimeText(Alarm alarm)
     {
         // Taken straight off the rule for a repeat, so the row still reads 07:00
         // at 07:00:30 — while the occurrence has already rolled on to tomorrow,
         // the time of day has not, and the time of day is what this shows.
-        if (alarm.Schedule.Repeats && alarm.Schedule.TimeOfDay is { } daily)
+        if (alarm.Schedule.HasTimeOfDay && alarm.Schedule.TimeOfDay is { } daily)
             return (DateTime.Today + daily).ToString("h:mm tt");
 
         return Upcoming(alarm) is { } at ? at.ToLocalTime().ToString("h:mm tt") : "—";
@@ -81,6 +100,50 @@ public static class AlarmSummary
     /// </summary>
     public static string RecurrenceText(AlarmSchedule schedule)
     {
+        var rule = RuleText(schedule);
+
+        // The end goes on the rule rather than in a line of its own, because it
+        // is part of the rule — "Weekdays until 18 Dec" is one thing, and the
+        // row has one line to say it in. Not for a rule that cannot fire: "No
+        // days chosen until 18 Dec" is not a sentence.
+        return schedule.Until is { } until && schedule.Repeats && schedule.IsSupported
+            ? $"{rule} until {DateText(until)}"
+            : rule;
+    }
+
+    /// <summary>A date the short way, with the year only when it is not this one.</summary>
+    public static string DateText(DateOnly date) =>
+        date.ToString(date.Year == DateTime.Today.Year ? "d MMM" : "d MMM yyyy");
+
+    /// <summary>"1st", "22nd", "last": the English ordinal the monthly rules are spoken in.</summary>
+    public static string Ordinal(int n)
+    {
+        if (n == AlarmSchedule.Last) return "last";
+
+        var suffix = (n % 100) is 11 or 12 or 13 ? "th" : (n % 10) switch
+        {
+            1 => "st",
+            2 => "nd",
+            3 => "rd",
+            _ => "th",
+        };
+
+        return $"{n}{suffix}";
+    }
+
+    /// <summary>"first" through "fourth", or "last" — the words for which weekday in a month.</summary>
+    public static string WeekText(int week) => week switch
+    {
+        1 => "first",
+        2 => "second",
+        3 => "third",
+        4 => "fourth",
+        AlarmSchedule.Last => "last",
+        _ => "?",
+    };
+
+    private static string RuleText(AlarmSchedule schedule)
+    {
         switch (schedule.Kind)
         {
             case AlarmSchedule.DailyKind:
@@ -92,16 +155,25 @@ public static class AlarmSummary
 
                 var set = days.Distinct().OrderBy(d => d).ToList();
 
-                if (set.Count == 7) return "Every day";
-                if (set.SequenceEqual(new[] { 1, 2, 3, 4, 5 })) return "Weekdays";
-                if (set.SequenceEqual(new[] { 0, 6 })) return "Weekends";
-
                 // Monday first, because a week of alarms starts on a Monday even
                 // where DayOfWeek starts on a Sunday.
-                return string.Join(", ", set
-                    .OrderBy(d => (d + 6) % 7)
-                    .Select(d => System.Globalization.CultureInfo.CurrentCulture
-                        .DateTimeFormat.AbbreviatedDayNames[d]));
+                var named = set.Count == 7 ? "Every day"
+                    : set.SequenceEqual(new[] { 1, 2, 3, 4, 5 }) ? "Weekdays"
+                    : set.SequenceEqual(new[] { 0, 6 }) ? "Weekends"
+                    : string.Join(", ", set
+                        .OrderBy(d => (d + 6) % 7)
+                        .Select(d => System.Globalization.CultureInfo.CurrentCulture
+                            .DateTimeFormat.AbbreviatedDayNames[d]));
+
+                if (schedule.WeekGap <= 1) return named;
+
+                // The gap leads, since it is what makes this alarm unlike the
+                // weekly ones beside it: "Every 3 weeks on Thu". The names of
+                // whole sets drop their capital to sit mid-sentence.
+                var gap = schedule.WeekGap == 2 ? "Every 2 weeks" : $"Every {schedule.WeekGap} weeks";
+                return set.Count == 7
+                    ? $"{gap}, every day"
+                    : $"{gap} on {(named is "Weekdays" or "Weekends" ? named.ToLowerInvariant() : named)}";
             }
 
             case AlarmSchedule.IntervalKind:
@@ -113,6 +185,28 @@ public static class AlarmSummary
 
                 var hours = minutes / 60;
                 return hours == 1 ? "Every hour" : $"Every {hours} hours";
+            }
+
+            case AlarmSchedule.MonthlyKind:
+                return schedule.DayOfMonth switch
+                {
+                    AlarmSchedule.Last => "Last day of the month",
+                    >= 1 and <= 31 and var day => $"Monthly on the {Ordinal(day)}",
+                    _ => "No day chosen",
+                };
+
+            case AlarmSchedule.MonthlyWeekdayKind:
+            {
+                if (schedule.Week is not ((>= 1 and <= 4) or AlarmSchedule.Last) || schedule.Weekday is not (>= 0 and <= 6))
+                    return "No day chosen";
+
+                var name = System.Globalization.CultureInfo.CurrentCulture
+                    .DateTimeFormat.DayNames[schedule.Weekday.Value];
+
+                // Capitalised by hand: the first word of a row, and "last Friday
+                // of the month" reads as the tail of a sentence that lost its head.
+                var week = WeekText(schedule.Week.Value);
+                return $"{char.ToUpper(week[0])}{week[1..]} {name} of the month";
             }
 
             default:
@@ -226,7 +320,12 @@ public static class AlarmSummary
     /// <summary>How far off it is, for one that has not gone off yet.</summary>
     private static string Describe(Alarm alarm)
     {
-        if (Upcoming(alarm) is not { } next) return "Never";
+        // A repeat with an end date that has run out is finished, not broken.
+        // "Never" would read as a fault; "Ended" says it did what it was told.
+        // No date: this always follows the rule, which already names it —
+        // "Weekdays until 18 Dec · Ended 18 Dec" says one thing twice.
+        if (Upcoming(alarm) is not { } next)
+            return alarm.Schedule.Repeats && alarm.Schedule.Until is not null ? "Ended" : "Never";
 
         var left = next - DateTimeOffset.Now;
 

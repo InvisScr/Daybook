@@ -37,6 +37,17 @@ public static class AlarmOccurrence
     {
         if (!schedule.IsSupported) return null;
 
+        // The end date is applied here, once, rather than inside each kind. Every
+        // other question — what was last due, how many went unheard, how long to
+        // sleep — is answered by way of this method or the one below, so a rule
+        // that has ended cannot be ended in one place and still running in
+        // another.
+        var next = NextIgnoringEnd(schedule, after);
+        return next is { } at && IsPastEnd(schedule, at) ? null : next;
+    }
+
+    private static DateTimeOffset? NextIgnoringEnd(AlarmSchedule schedule, DateTimeOffset after)
+    {
         switch (schedule.Kind)
         {
             case AlarmSchedule.OnceKind:
@@ -55,7 +66,7 @@ public static class AlarmOccurrence
                 var from = Later(after, schedule.Anchor?.AddTicks(-1));
                 var local = from.ToLocalTime();
 
-                for (var day = 0; day <= 8; day++)
+                for (var day = 0; day <= LongestWalk(schedule); day++)
                 {
                     var date = local.Date.AddDays(day);
 
@@ -83,6 +94,29 @@ public static class AlarmOccurrence
                 return anchor + every * gaps;
             }
 
+            case AlarmSchedule.MonthlyKind:
+            case AlarmSchedule.MonthlyWeekdayKind:
+            {
+                // A month at a time, the way the weekly case goes a day at a
+                // time, and for the same reason: every month has exactly one
+                // occurrence (a short month falls back to its last day rather
+                // than going without), so this month's or next month's is always
+                // the answer, and the third is only there so an off-by-one at a
+                // month's edge comes back as null rather than as a wrong date.
+                var from = Later(after, schedule.Anchor?.AddTicks(-1));
+                var first = new DateTime(from.ToLocalTime().Year, from.ToLocalTime().Month, 1);
+
+                for (var month = 0; month <= 2; month++)
+                {
+                    var candidate = AtWallClock(DayIn(schedule, first.AddMonths(month)),
+                        schedule.TimeOfDay!.Value);
+
+                    if (candidate > from) return candidate;
+                }
+
+                return null;
+            }
+
             default:
                 return null;
         }
@@ -100,6 +134,13 @@ public static class AlarmOccurrence
     {
         if (!schedule.IsSupported) return null;
 
+        // Past the end, the most recent occurrence is the last one there was —
+        // not none. An alarm that ended on the 30th and is asked about on the
+        // 2nd still has the 30th's occurrence, and the scheduler needs it: that
+        // is how a final ring that went unheard comes to be reported as missed,
+        // rather than vanishing because the rule stopped before anybody looked.
+        if (EndOf(schedule) is { } end && moment >= end) moment = end.AddTicks(-1);
+
         switch (schedule.Kind)
         {
             case AlarmSchedule.OnceKind:
@@ -110,7 +151,7 @@ public static class AlarmOccurrence
             {
                 var local = moment.ToLocalTime();
 
-                for (var day = 0; day <= 8; day++)
+                for (var day = 0; day <= LongestWalk(schedule); day++)
                 {
                     var date = local.Date.AddDays(-day);
 
@@ -140,6 +181,27 @@ public static class AlarmOccurrence
                 // Nothing has come due until a whole gap has passed. The anchor
                 // is the starting line and not the first bell — see Next.
                 return gaps < 1 ? null : anchor + every * gaps;
+            }
+
+            case AlarmSchedule.MonthlyKind:
+            case AlarmSchedule.MonthlyWeekdayKind:
+            {
+                var first = new DateTime(moment.ToLocalTime().Year, moment.ToLocalTime().Month, 1);
+
+                for (var month = 0; month <= 2; month++)
+                {
+                    var candidate = AtWallClock(DayIn(schedule, first.AddMonths(-month)),
+                        schedule.TimeOfDay!.Value);
+
+                    if (candidate > moment) continue;
+
+                    // Before the rule began — see the daily case.
+                    if (schedule.Anchor is { } start && candidate < start) return null;
+
+                    return candidate;
+                }
+
+                return null;
             }
 
             default:
@@ -252,14 +314,105 @@ public static class AlarmOccurrence
         && schedule.At is { } at
         && at <= now;
 
+    /// <summary>
+    /// True for a repeat whose end date leaves it nothing more to go off for —
+    /// an alarm that cannot be armed as it stands, and needs a later end date
+    /// or none.
+    /// </summary>
+    /// <remarks>
+    /// The repeating counterpart of <see cref="DayHasPassed"/>, refused by the
+    /// same switches for the same reason: switching it on would arm an alarm
+    /// with no occurrence left, which looks set and never goes off.
+    ///
+    /// "Nothing left", not "the date is behind us". An end date of today with
+    /// this evening's ring still to come has not ended — and one set before the
+    /// rule's first occurrence has ended before it began, though the date
+    /// itself may be next week.
+    /// </remarks>
+    public static bool HasEnded(AlarmSchedule schedule, DateTimeOffset now) =>
+        schedule.Repeats
+        && schedule.Until is not null
+        && schedule.IsSupported
+        && Next(schedule, now) is null;
+
+    /// <summary>
+    /// The first instant after the end date, or null for a rule with none —
+    /// local midnight at the start of the following day.
+    /// </summary>
+    private static DateTimeOffset? EndOf(AlarmSchedule schedule) =>
+        schedule.Repeats && schedule.Until is { } until
+            ? AtWallClock(until.AddDays(1).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero)
+            : null;
+
+    /// <summary>Whether an occurrence falls after the rule's last day.</summary>
+    private static bool IsPastEnd(AlarmSchedule schedule, DateTimeOffset occurrence) =>
+        EndOf(schedule) is { } end && occurrence >= end;
+
+    /// <summary>
+    /// The local date a monthly rule lands on in the month that
+    /// <paramref name="firstOfMonth"/> begins.
+    ///
+    /// Always a date: a day the month is too short for becomes its last day,
+    /// and every month has a first-through-fourth and a last of every weekday.
+    /// That is what lets the walks above stop after a couple of months.
+    /// </summary>
+    private static DateTime DayIn(AlarmSchedule schedule, DateTime firstOfMonth)
+    {
+        var length = DateTime.DaysInMonth(firstOfMonth.Year, firstOfMonth.Month);
+
+        if (schedule.Kind == AlarmSchedule.MonthlyKind)
+        {
+            var day = schedule.DayOfMonth!.Value;
+            return firstOfMonth.AddDays((day == AlarmSchedule.Last ? length : Math.Min(day, length)) - 1);
+        }
+
+        var weekday = schedule.Weekday!.Value;
+
+        if (schedule.Week == AlarmSchedule.Last)
+        {
+            // Back from the last day to the nearest such weekday.
+            var lastDay = firstOfMonth.AddDays(length - 1);
+            return lastDay.AddDays(-(((int)lastDay.DayOfWeek - weekday + 7) % 7));
+        }
+
+        // Forward from the first to the first such weekday, then whole weeks on.
+        var firstSuch = firstOfMonth.AddDays((weekday - (int)firstOfMonth.DayOfWeek + 7) % 7);
+        return firstSuch.AddDays(7 * (schedule.Week!.Value - 1));
+    }
+
     /// <summary>The later of two moments, ignoring an absent one.</summary>
     private static DateTimeOffset Later(DateTimeOffset moment, DateTimeOffset? floor) =>
         floor is { } f && f > moment ? f : moment;
 
     /// <summary>Whether this schedule fires at all on the given local date.</summary>
-    private static bool FallsOn(AlarmSchedule schedule, DateTime date) =>
-        schedule.Kind != AlarmSchedule.WeeklyKind
-        || schedule.Days!.Contains((int)date.DayOfWeek);
+    private static bool FallsOn(AlarmSchedule schedule, DateTime date)
+    {
+        if (schedule.Kind != AlarmSchedule.WeeklyKind) return true;
+        if (!schedule.Days!.Contains((int)date.DayOfWeek)) return false;
+        if (schedule.WeekGap <= 1) return true;
+
+        // Every Nth week, counted in whole Monday-to-Sunday weeks from the week
+        // the cycle starts in — so a Monday-and-Thursday alarm every other week
+        // rings on both days of an "on" week, rather than each day keeping a
+        // fortnight of its own. Nothing before the start day itself.
+        var start = schedule.WeeksFrom!.Value.ToDateTime(TimeOnly.MinValue);
+        if (date.Date < start) return false;
+
+        var weeks = (MondayOf(date) - MondayOf(start)).Days / 7;
+        return weeks % schedule.WeekGap == 0;
+    }
+
+    /// <summary>The Monday that begins the week a date falls in.</summary>
+    private static DateTime MondayOf(DateTime date) =>
+        date.Date.AddDays(-(((int)date.DayOfWeek + 6) % 7));
+
+    /// <summary>
+    /// How many days a day-at-a-time walk may need to find an occurrence: a week
+    /// and a day for an ordinary daily or weekly rule, and a whole cycle more
+    /// for one that skips weeks.
+    /// </summary>
+    private static int LongestWalk(AlarmSchedule schedule) =>
+        schedule.Kind == AlarmSchedule.WeeklyKind ? 7 * schedule.WeekGap + 8 : 8;
 
     /// <summary>
     /// A local date and a wall-clock time, made into an instant with the offset

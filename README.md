@@ -76,9 +76,32 @@ readable outside the encryption so the list can name a locked tracker.
 ## Alarms
 
 Set a time, say how often, pick what it should do, and that is the alarm. It can
-go off **once**, **every day**, **on certain days**, or **at intervals** — and
-a repeating alarm stores the rule rather than a date, so an alarm set for 07:00
+go off:
+
+- **once**
+- **every day**
+- **on certain days**, every week or every few weeks (every 3 weeks on Thursdays)
+- **monthly**, on a date (the 14th) or on a weekday (the last Friday)
+- **at intervals**
+
+A repeating alarm stores the rule rather than a date, so an alarm set for 07:00
 is still 07:00 after the clocks change.
+
+An alarm that skips weeks asks which day it **starts** on, because "every 3
+weeks on Thursdays" doesn't say which Thursdays until you pick the first one. It
+fills in the next chosen day for you and shows the next date it will go off, so
+you can check it landed on the right weeks. Changing the alarm's time doesn't
+move the start.
+
+A monthly alarm set for the 29th, 30th or 31st goes off on the **last day** of a
+month too short to have it, rather than skipping that month — the screen says so
+beside the picker. "Last day" and "last Friday" are choices of their own.
+
+Any repeat can be given an **end date** with *Until a date*. The end date is
+inclusive: the alarm still goes off on that day. Once its last occurrence has
+gone off it **switches itself off**, the same as a one-off does, and its switch
+refuses to come back on — **“Its end date has passed”** — until the end date is
+moved later or turned off. Moving it later arms the alarm again by itself.
 
 For a one-off the **date is optional**: leave *On a particular day* switched off
 and the alarm goes off the next time the clock reads that time — today if it is
@@ -251,10 +274,13 @@ has to keep saying SoWrite to find them.
 - Alarms need `notify-send` for notifications and one of `paplay`, `pw-play`,
   `aplay` or `ffplay` for sound. Missing ones are reported in the banner rather
   than failing quietly, but no automated test can confirm a sound was audible.
-- Alarms repeat **daily, on chosen days, or on an interval** — but not monthly,
-  not "the last Friday of the month", and not with an end date. The file format
-  carries a schedule kind so those can arrive without breaking it, and a build
-  that meets a kind it cannot read refuses to fire it rather than guessing.
+- An alarm's **end date**, and an **every-few-weeks** gap, are ignored by copies
+  of Daybook from before they existed. Those copies read the alarm as an
+  ordinary repeat — ringing past the end, or every week instead of every few —
+  though they keep both settings intact when they save. Monthly alarms are safe
+  the other way round: an older copy refuses to fire a kind it cannot read
+  rather than guessing. Yearly alarms and "the fifth Friday" are not
+  supported.
 
 Every design decision, and the reasoning and bugs behind it, is written up in
 [docs/DESIGN.md](docs/DESIGN.md).

@@ -4106,20 +4106,22 @@ if (!OperatingSystem.IsWindows())
     Directory.CreateDirectory(fwdDir);
     var fwdFile = Path.Combine(fwdDir, "alarms.json");
 
-    // What a later version writing a monthly repeat would leave behind, plus a
+    // What a later version writing a yearly repeat would leave behind, plus a
     // whole field this build has never heard of.
     //
-    // This fixture used to say "weekly", which was a kind no build understood.
-    // It has to keep naming one that is genuinely beyond this build, or it stops
-    // testing anything — the day weekly was implemented, the assertion below
-    // started passing for the wrong reason.
+    // This fixture has had to move twice. It said "weekly" until weekly was
+    // implemented, then "monthly" until monthly was — and each time, the
+    // assertions below started passing for the wrong reason the day the kind
+    // became real. It has to keep naming one genuinely beyond this build. The
+    // field that must survive is "month", which nothing here reads: "dayOfMonth"
+    // used to be that field, and is an ordinary property now.
     File.WriteAllText(fwdFile, """
     {
       "alarms": [
         {
-          "id": "monthly1",
+          "id": "yearly1",
           "label": "Gym",
-          "schedule": { "kind": "monthly", "time": "08:00:00", "dayOfMonth": 14 },
+          "schedule": { "kind": "yearly", "time": "08:00:00", "month": 3, "dayOfMonth": 14 },
           "delivery": { "sound": true, "notify": true, "banner": true },
           "snooze": { "minutes": 9 }
         }
@@ -4128,24 +4130,25 @@ if (!OperatingSystem.IsWindows())
     """);
 
     var alarmStore = new AlarmStore(fwdDir);
-    Check("a monthly alarm loads without complaint", alarmStore.Current.Alarms.Count == 1
+    Check("a yearly alarm loads without complaint", alarmStore.Current.Alarms.Count == 1
         && alarmStore.LoadError is null);
 
-    var monthly = alarmStore.Current.Alarms[0];
-    Check("this build knows it cannot handle it", !monthly.Schedule.IsSupported);
+    var yearly = alarmStore.Current.Alarms[0];
+    Check("this build knows it cannot handle it", !yearly.Schedule.IsSupported
+        && !yearly.Schedule.IsKnownKind);
     Check("its kind is left alone rather than reset to once",
-        monthly.Schedule.Kind == "monthly", monthly.Schedule.Kind);
+        yearly.Schedule.Kind == "yearly", yearly.Schedule.Kind);
 
     // The point of the whole exercise: editing something unrelated and saving
-    // must not strip the parts this build could not parse. Losing "dayOfMonth"
-    // here would leave a repeating alarm that no version can make sense of,
-    // sitting in the list looking fine and never going off again.
-    monthly.Label = "Gym (renamed here)";
+    // must not strip the parts this build could not parse. Losing "month" here
+    // would leave a repeating alarm that no version can make sense of, sitting
+    // in the list looking fine and never going off again.
+    yearly.Label = "Gym (renamed here)";
     Check("it saves", alarmStore.Save());
 
     var raw = File.ReadAllText(fwdFile);
-    Check("the day it repeats on survived a save by a build that cannot read it",
-        raw.Contains("\"dayOfMonth\""), raw);
+    Check("the month it repeats in survived a save by a build that cannot read it",
+        raw.Contains("\"month\": 3"), raw);
     Check("and so did a field this build has never heard of", raw.Contains("\"snooze\""));
     Check("while the edit that was made did land", raw.Contains("Gym (renamed here)"));
 }
@@ -4596,6 +4599,516 @@ if (!OperatingSystem.IsWindows())
         Check("and the gap between them is not twenty-four hours, which is the point",
             after - before != TimeSpan.FromHours(24),
             $"{(after - before).TotalHours} h across {TimeZoneInfo.Local.Id}");
+    }
+}
+
+// ---- Alarms: every few weeks ----
+{
+    static DateTimeOffset Local(int y, int m, int d, int h, int min)
+    {
+        var local = new DateTime(y, m, d, h, min, 0, DateTimeKind.Unspecified);
+        return new DateTimeOffset(local, TimeZoneInfo.Local.GetUtcOffset(local));
+    }
+
+    // Thursday 26 November 2026 starts it; set on the Tuesday before.
+    AlarmSchedule EveryThird(DateOnly from) => new()
+    {
+        Kind = AlarmSchedule.WeeklyKind,
+        TimeOfDay = new TimeSpan(7, 0, 0),
+        Days = new List<int> { (int)DayOfWeek.Thursday },
+        EveryWeeks = 3,
+        WeeksFrom = from,
+        Anchor = Local(2026, 11, 24, 9, 0),
+    };
+
+    var bins = EveryThird(new DateOnly(2026, 11, 26));
+    Check("every three weeks is a schedule this build understands", bins.IsSupported && bins.Repeats);
+    Check("the first is the Thursday it starts on",
+        AlarmOccurrence.Next(bins, Local(2026, 11, 24, 10, 0)) == Local(2026, 11, 26, 7, 0),
+        $"{AlarmOccurrence.Next(bins, Local(2026, 11, 24, 10, 0))}");
+    Check("then three weeks on, skipping the two Thursdays between",
+        AlarmOccurrence.Next(bins, Local(2026, 11, 26, 7, 0)) == Local(2026, 12, 17, 7, 0),
+        $"{AlarmOccurrence.Next(bins, Local(2026, 11, 26, 7, 0))}");
+    Check("and across the new year",
+        AlarmOccurrence.Next(bins, Local(2026, 12, 17, 7, 0)) == Local(2027, 1, 7, 7, 0),
+        $"{AlarmOccurrence.Next(bins, Local(2026, 12, 17, 7, 0))}");
+    Check("looking back from an off week finds the last on week",
+        AlarmOccurrence.LatestOnOrBefore(bins, Local(2026, 12, 10, 12, 0)) == Local(2026, 11, 26, 7, 0),
+        $"{AlarmOccurrence.LatestOnOrBefore(bins, Local(2026, 12, 10, 12, 0))}");
+    Check("and counting over six weeks finds two, not six",
+        AlarmOccurrence.CountBetween(bins, Local(2026, 11, 24, 9, 0), Local(2027, 1, 6, 0, 0)) == 2,
+        $"{AlarmOccurrence.CountBetween(bins, Local(2026, 11, 24, 9, 0), Local(2027, 1, 6, 0, 0))}");
+
+    {
+        var at = Local(2026, 11, 24, 9, 0);
+        var problems = new List<string>();
+
+        for (var i = 0; i < 30; i++)
+        {
+            if (AlarmOccurrence.Next(bins, at) is not { } next) { problems.Add("ran out"); break; }
+
+            var day = next.ToLocalTime().Date;
+            if (day.DayOfWeek != DayOfWeek.Thursday || (day - new DateTime(2026, 11, 26)).Days != 21 * i
+                || next.ToLocalTime().TimeOfDay != new TimeSpan(7, 0, 0))
+                problems.Add($"{i}: {next.ToLocalTime():ddd yyyy-MM-dd HH:mm}");
+
+            at = next;
+        }
+
+        Check("30 in a row: each a Thursday at 07:00, exactly three weeks apart",
+            problems.Count == 0, string.Join("; ", problems));
+    }
+
+    // The start fixes the phase even when it is in the past. Two alarms set on
+    // the same day, one counting from 15 October and one from 22 October, are on
+    // different weeks — the start is not just "from now".
+    Check("a cycle that began in October lands where it would have",
+        AlarmOccurrence.Next(EveryThird(new DateOnly(2026, 10, 15)), Local(2026, 11, 24, 10, 0))
+            == Local(2026, 11, 26, 7, 0),
+        $"{AlarmOccurrence.Next(EveryThird(new DateOnly(2026, 10, 15)), Local(2026, 11, 24, 10, 0))}");
+    Check("and one a week later in October lands a week later now",
+        AlarmOccurrence.Next(EveryThird(new DateOnly(2026, 10, 22)), Local(2026, 11, 24, 10, 0))
+            == Local(2026, 12, 3, 7, 0),
+        $"{AlarmOccurrence.Next(EveryThird(new DateOnly(2026, 10, 22)), Local(2026, 11, 24, 10, 0))}");
+
+    // Several days share one cycle: an "on" week rings on all of them. Started
+    // on a Thursday, so that week's Monday is before the start and does not.
+    var monThu = new AlarmSchedule
+    {
+        Kind = AlarmSchedule.WeeklyKind,
+        TimeOfDay = new TimeSpan(7, 0, 0),
+        Days = new List<int> { (int)DayOfWeek.Monday, (int)DayOfWeek.Thursday },
+        EveryWeeks = 2,
+        WeeksFrom = new DateOnly(2026, 11, 26),
+        Anchor = Local(2026, 11, 20, 0, 0),
+    };
+    {
+        var seen = new List<string>();
+        var at = Local(2026, 11, 20, 0, 0);
+
+        for (var i = 0; i < 4; i++)
+        {
+            if (AlarmOccurrence.Next(monThu, at) is not { } next) break;
+            seen.Add(next.ToLocalTime().ToString("MM-dd"));
+            at = next;
+        }
+
+        Check("every other week on Monday and Thursday rings both days of an on week, from the start",
+            string.Join(",", seen) == "11-26,12-07,12-10,12-21", string.Join(",", seen));
+    }
+
+    Check("skipping weeks without a start is not a schedule",
+        !new AlarmSchedule { Kind = AlarmSchedule.WeeklyKind, TimeOfDay = TimeSpan.Zero,
+            Days = new List<int> { 4 }, EveryWeeks = 3 }.IsSupported);
+    Check("nor is more than a year between",
+        !new AlarmSchedule { Kind = AlarmSchedule.WeeklyKind, TimeOfDay = TimeSpan.Zero,
+            Days = new List<int> { 4 }, EveryWeeks = 53, WeeksFrom = new DateOnly(2026, 11, 26) }.IsSupported);
+    Check("while every one week needs no start, as before",
+        new AlarmSchedule { Kind = AlarmSchedule.WeeklyKind, TimeOfDay = TimeSpan.Zero,
+            Days = new List<int> { 4 }, EveryWeeks = 1 }.IsSupported);
+
+    // The longest gap still finds its next one: the walk has to cover a year.
+    var yearly52 = EveryThird(new DateOnly(2026, 11, 26));
+    yearly52.EveryWeeks = 52;
+    Check("fifty-two weeks apart still finds the next",
+        AlarmOccurrence.Next(yearly52, Local(2026, 11, 26, 7, 0)) == Local(2027, 11, 25, 7, 0),
+        $"{AlarmOccurrence.Next(yearly52, Local(2026, 11, 26, 7, 0))}");
+    Check("and looks back that far",
+        AlarmOccurrence.LatestOnOrBefore(yearly52, Local(2027, 11, 24, 7, 0)) == Local(2026, 11, 26, 7, 0),
+        $"{AlarmOccurrence.LatestOnOrBefore(yearly52, Local(2027, 11, 24, 7, 0))}");
+
+    Check("it reads as the gap and the day",
+        AlarmSummary.RecurrenceText(bins) == "Every 3 weeks on Thu", AlarmSummary.RecurrenceText(bins));
+    var fortnightWeekdays = new AlarmSchedule
+    {
+        Kind = AlarmSchedule.WeeklyKind, TimeOfDay = TimeSpan.Zero,
+        Days = new List<int> { 1, 2, 3, 4, 5 }, EveryWeeks = 2, WeeksFrom = new DateOnly(2026, 11, 23),
+    };
+    Check("and a named set keeps its name, lower-cased mid-sentence",
+        AlarmSummary.RecurrenceText(fortnightWeekdays) == "Every 2 weeks on weekdays",
+        AlarmSummary.RecurrenceText(fortnightWeekdays));
+
+    var dir = Path.Combine(root, "alarms-weeks");
+    Directory.CreateDirectory(dir);
+    var weekStore = new AlarmStore(dir);
+    weekStore.Current.Alarms.Add(new Alarm { Label = "Bins", Schedule = bins });
+    weekStore.Current.Alarms.Add(new Alarm { Label = "Plain", Schedule = new AlarmSchedule
+        { Kind = AlarmSchedule.WeeklyKind, TimeOfDay = TimeSpan.Zero, Days = new List<int> { 1 } } });
+    weekStore.Save();
+
+    var raw = File.ReadAllText(Path.Combine(dir, "alarms.json"));
+    var back = new AlarmStore(dir).Current.Alarms;
+    Check("the gap and its start come back as they went",
+        back[0].Schedule is { EveryWeeks: 3 } && back[0].Schedule.WeeksFrom == new DateOnly(2026, 11, 26),
+        raw);
+    // Null rather than 1: the store writes every field, and an ordinary weekly
+    // alarm should carry exactly what one written before this existed would
+    // read as — no gap at all.
+    Check("and an ordinary weekly alarm stores no gap and no start",
+        raw.Split("\"Plain\"")[1] is var plain && plain.Contains("\"everyWeeks\": null")
+            && plain.Contains("\"weeksFrom\": null"),
+        raw);
+}
+
+// ---- Alarms: monthly rules, and rules that end ----
+{
+    static DateTimeOffset Local(int y, int m, int d, int h, int min, int sec = 0)
+    {
+        var local = new DateTime(y, m, d, h, min, sec, DateTimeKind.Unspecified);
+        return new DateTimeOffset(local, TimeZoneInfo.Local.GetUtcOffset(local));
+    }
+
+    // ---- On a date ----
+    var fourteenth = new AlarmSchedule
+    {
+        Kind = AlarmSchedule.MonthlyKind,
+        TimeOfDay = new TimeSpan(8, 0, 0),
+        DayOfMonth = 14,
+        Anchor = Local(2026, 9, 1, 0, 0),
+    };
+
+    Check("a monthly alarm is a schedule this build understands",
+        fourteenth.IsKnownKind && fourteenth.IsSupported && fourteenth.Repeats && fourteenth.HasTimeOfDay);
+    Check("the next one is the 14th of this month",
+        AlarmOccurrence.Next(fourteenth, Local(2026, 9, 9, 10, 0)) == Local(2026, 9, 14, 8, 0),
+        $"{AlarmOccurrence.Next(fourteenth, Local(2026, 9, 9, 10, 0))}");
+    Check("and from the moment it fires, the 14th of next month",
+        AlarmOccurrence.Next(fourteenth, Local(2026, 9, 14, 8, 0)) == Local(2026, 10, 14, 8, 0),
+        $"{AlarmOccurrence.Next(fourteenth, Local(2026, 9, 14, 8, 0))}");
+    Check("looking back from the start of October finds September's",
+        AlarmOccurrence.LatestOnOrBefore(fourteenth, Local(2026, 10, 1, 9, 0)) == Local(2026, 9, 14, 8, 0));
+    Check("and nothing before the rule began",
+        AlarmOccurrence.LatestOnOrBefore(fourteenth, Local(2026, 9, 13, 9, 0)) is null);
+
+    // The 31st falls in only seven months. Each of the other five must still
+    // have one, on its last day — a run of 24 that skipped any month would show
+    // up as two occurrences a month apart in the wrong months.
+    var thirtyFirst = new AlarmSchedule
+    {
+        Kind = AlarmSchedule.MonthlyKind,
+        TimeOfDay = new TimeSpan(9, 0, 0),
+        DayOfMonth = 31,
+        Anchor = Local(2026, 9, 1, 0, 0),
+    };
+
+    Check("the 31st in a thirty-day month is the 30th",
+        AlarmOccurrence.Next(thirtyFirst, Local(2026, 9, 1, 0, 0)) == Local(2026, 9, 30, 9, 0),
+        $"{AlarmOccurrence.Next(thirtyFirst, Local(2026, 9, 1, 0, 0))}");
+    Check("and in February, the 28th",
+        AlarmOccurrence.Next(thirtyFirst, Local(2027, 2, 1, 0, 0)) == Local(2027, 2, 28, 9, 0),
+        $"{AlarmOccurrence.Next(thirtyFirst, Local(2027, 2, 1, 0, 0))}");
+    Check("or the 29th in a leap year",
+        AlarmOccurrence.Next(thirtyFirst, Local(2028, 2, 1, 0, 0)) == Local(2028, 2, 29, 9, 0),
+        $"{AlarmOccurrence.Next(thirtyFirst, Local(2028, 2, 1, 0, 0))}");
+    Check("while a 31-day month gets the 31st itself",
+        AlarmOccurrence.Next(thirtyFirst, Local(2026, 10, 1, 0, 0)) == Local(2026, 10, 31, 9, 0));
+
+    {
+        var walkAt = Local(2026, 9, 1, 0, 0);
+        var problems = new List<string>();
+
+        for (var i = 0; i < 24; i++)
+        {
+            if (AlarmOccurrence.Next(thirtyFirst, walkAt) is not { } at) { problems.Add($"none after {walkAt}"); break; }
+
+            var local = at.ToLocalTime();
+            var expected = new DateTime(2026, 9, 1).AddMonths(i);
+            var lastDay = DateTime.DaysInMonth(expected.Year, expected.Month);
+
+            if (local.Year != expected.Year || local.Month != expected.Month || local.Day != lastDay
+                || local.TimeOfDay != new TimeSpan(9, 0, 0))
+                problems.Add($"{i}: {local:yyyy-MM-dd HH:mm}");
+
+            walkAt = at;
+        }
+
+        Check("24 months of the 31st, one in every month, each on its last day",
+            problems.Count == 0, string.Join("; ", problems));
+    }
+
+    var lastDayOf = new AlarmSchedule
+    {
+        Kind = AlarmSchedule.MonthlyKind,
+        TimeOfDay = new TimeSpan(18, 0, 0),
+        DayOfMonth = AlarmSchedule.Last,
+    };
+    Check("the last day of November 2026 is the 30th",
+        AlarmOccurrence.Next(lastDayOf, Local(2026, 11, 24, 12, 0)) == Local(2026, 11, 30, 18, 0));
+
+    Check("a day of 0 is not a schedule",
+        !new AlarmSchedule { Kind = AlarmSchedule.MonthlyKind, TimeOfDay = TimeSpan.Zero, DayOfMonth = 0 }.IsSupported);
+    Check("nor is a 32nd",
+        !new AlarmSchedule { Kind = AlarmSchedule.MonthlyKind, TimeOfDay = TimeSpan.Zero, DayOfMonth = 32 }.IsSupported);
+    Check("nor a monthly alarm with no day at all",
+        !new AlarmSchedule { Kind = AlarmSchedule.MonthlyKind, TimeOfDay = TimeSpan.Zero }.IsSupported);
+
+    // ---- On a weekday ----
+    AlarmSchedule Nth(int week, DayOfWeek day) => new()
+    {
+        Kind = AlarmSchedule.MonthlyWeekdayKind,
+        TimeOfDay = new TimeSpan(17, 0, 0),
+        Week = week,
+        Weekday = (int)day,
+    };
+
+    var lastFriday = Nth(AlarmSchedule.Last, DayOfWeek.Friday);
+    Check("the last Friday of September 2026 is the 25th",
+        AlarmOccurrence.Next(lastFriday, Local(2026, 9, 1, 0, 0)) == Local(2026, 9, 25, 17, 0),
+        $"{AlarmOccurrence.Next(lastFriday, Local(2026, 9, 1, 0, 0))}");
+    Check("and of October, the 30th",
+        AlarmOccurrence.Next(lastFriday, Local(2026, 9, 25, 17, 0)) == Local(2026, 10, 30, 17, 0),
+        $"{AlarmOccurrence.Next(lastFriday, Local(2026, 9, 25, 17, 0))}");
+    Check("looking back from 1 November finds 30 October",
+        AlarmOccurrence.LatestOnOrBefore(lastFriday, Local(2026, 11, 1, 0, 0)) == Local(2026, 10, 30, 17, 0));
+
+    // The edges an off-by-a-week gets wrong: a month that starts on the day
+    // asked for, and one that ends on it.
+    Check("the first Tuesday of September 2026 is the 1st itself",
+        AlarmOccurrence.Next(Nth(1, DayOfWeek.Tuesday), Local(2026, 8, 31, 0, 0)) == Local(2026, 9, 1, 17, 0),
+        $"{AlarmOccurrence.Next(Nth(1, DayOfWeek.Tuesday), Local(2026, 8, 31, 0, 0))}");
+    Check("the last Monday of November 2026 is the 30th itself",
+        AlarmOccurrence.Next(Nth(AlarmSchedule.Last, DayOfWeek.Monday), Local(2026, 11, 1, 0, 0)) == Local(2026, 11, 30, 17, 0),
+        $"{AlarmOccurrence.Next(Nth(AlarmSchedule.Last, DayOfWeek.Monday), Local(2026, 11, 1, 0, 0))}");
+    Check("the last Sunday of November 2026 is the 29th, the day before",
+        AlarmOccurrence.Next(Nth(AlarmSchedule.Last, DayOfWeek.Sunday), Local(2026, 11, 1, 0, 0)) == Local(2026, 11, 29, 17, 0));
+    Check("the first Monday of September 2026 is the 7th",
+        AlarmOccurrence.Next(Nth(1, DayOfWeek.Monday), Local(2026, 9, 1, 0, 0)) == Local(2026, 9, 7, 17, 0));
+    Check("the fourth Tuesday of November 2026 is the 24th",
+        AlarmOccurrence.Next(Nth(4, DayOfWeek.Tuesday), Local(2026, 11, 1, 0, 0)) == Local(2026, 11, 24, 17, 0));
+
+    {
+        var walkAt = Local(2026, 1, 1, 0, 0);
+        var problems = new List<string>();
+
+        for (var i = 0; i < 24; i++)
+        {
+            if (AlarmOccurrence.Next(lastFriday, walkAt) is not { } at) { problems.Add("ran out"); break; }
+
+            var local = at.ToLocalTime();
+            var expected = new DateTime(2026, 1, 1).AddMonths(i);
+
+            if (local.DayOfWeek != DayOfWeek.Friday || local.Month != expected.Month
+                || local.Day + 7 <= DateTime.DaysInMonth(local.Year, local.Month))
+                problems.Add($"{i}: {local:ddd yyyy-MM-dd}");
+
+            walkAt = at;
+        }
+
+        Check("24 months of the last Friday: a Friday, in every month, in its final week",
+            problems.Count == 0, string.Join("; ", problems));
+    }
+
+    Check("a fifth week is not offered, so it is not a schedule",
+        !new AlarmSchedule { Kind = AlarmSchedule.MonthlyWeekdayKind, TimeOfDay = TimeSpan.Zero,
+            Week = 5, Weekday = 1 }.IsSupported);
+    Check("nor is an eighth day of the week",
+        !new AlarmSchedule { Kind = AlarmSchedule.MonthlyWeekdayKind, TimeOfDay = TimeSpan.Zero,
+            Week = 1, Weekday = 7 }.IsSupported);
+
+    // ---- Ending ----
+    var untilFriday = new AlarmSchedule
+    {
+        Kind = AlarmSchedule.DailyKind,
+        TimeOfDay = new TimeSpan(7, 0, 0),
+        Anchor = Local(2026, 9, 9, 0, 0),
+        Until = new DateOnly(2026, 9, 11),
+    };
+
+    Check("on its last day it still goes off — the end date is inclusive",
+        AlarmOccurrence.Next(untilFriday, Local(2026, 9, 11, 6, 0)) == Local(2026, 9, 11, 7, 0));
+    Check("and after that there is no next one",
+        AlarmOccurrence.Next(untilFriday, Local(2026, 9, 11, 7, 0)) is null,
+        $"{AlarmOccurrence.Next(untilFriday, Local(2026, 9, 11, 7, 0))}");
+    Check("long after, the latest one is still the last that was due, not none and not today's",
+        AlarmOccurrence.LatestOnOrBefore(untilFriday, Local(2026, 9, 20, 9, 0)) == Local(2026, 9, 11, 7, 0),
+        $"{AlarmOccurrence.LatestOnOrBefore(untilFriday, Local(2026, 9, 20, 9, 0))}");
+    Check("and counting stops at the end: three mornings, not three weeks",
+        AlarmOccurrence.CountBetween(untilFriday, Local(2026, 9, 9, 0, 0), Local(2026, 9, 30, 0, 0)) == 3,
+        $"{AlarmOccurrence.CountBetween(untilFriday, Local(2026, 9, 9, 0, 0), Local(2026, 9, 30, 0, 0))}");
+    Check("it has not ended a minute before its last ring",
+        !AlarmOccurrence.HasEnded(untilFriday, Local(2026, 9, 11, 6, 59)));
+    Check("and has once that ring is due",
+        AlarmOccurrence.HasEnded(untilFriday, Local(2026, 9, 11, 7, 0)));
+
+    // An interval can run right up to midnight, and no further: inclusive of the
+    // whole last day, exclusive of the next one's first instant.
+    var sixHourly = new AlarmSchedule
+    {
+        Kind = AlarmSchedule.IntervalKind,
+        EveryMinutes = 360,
+        Anchor = Local(2026, 9, 11, 0, 0),
+        Until = new DateOnly(2026, 9, 11),
+    };
+    Check("an interval goes off through its last day",
+        AlarmOccurrence.Next(sixHourly, Local(2026, 9, 11, 12, 0)) == Local(2026, 9, 11, 18, 0));
+    Check("but not at the midnight that ends it",
+        AlarmOccurrence.Next(sixHourly, Local(2026, 9, 11, 18, 0)) is null,
+        $"{AlarmOccurrence.Next(sixHourly, Local(2026, 9, 11, 18, 0))}");
+
+    // Ended before it began: an end date that is still to come, but before the
+    // rule's first occurrence. The date being in the future must not read as
+    // "not ended".
+    var tooSoon = new AlarmSchedule
+    {
+        Kind = AlarmSchedule.MonthlyKind,
+        TimeOfDay = new TimeSpan(8, 0, 0),
+        DayOfMonth = 28,
+        Anchor = Local(2026, 9, 3, 9, 0),
+        Until = new DateOnly(2026, 9, 20),
+    };
+    Check("an end before the first occurrence has ended already, though its date is ahead",
+        AlarmOccurrence.HasEnded(tooSoon, Local(2026, 9, 3, 9, 0)));
+
+    // Nothing to end on a one-off — it ends by going off. A stray value on one
+    // must not stop it.
+    var strayEnd = new AlarmSchedule
+    {
+        At = Local(2026, 9, 15, 7, 0),
+        Until = new DateOnly(2026, 9, 10),
+    };
+    Check("an end date means nothing to a one-off",
+        AlarmOccurrence.Next(strayEnd, Local(2026, 9, 9, 0, 0)) == Local(2026, 9, 15, 7, 0)
+        && !AlarmOccurrence.HasEnded(strayEnd, Local(2026, 9, 9, 0, 0)));
+
+    // ---- In words ----
+    Check("the 14th reads as one",
+        AlarmSummary.RecurrenceText(fourteenth) == "Monthly on the 14th", AlarmSummary.RecurrenceText(fourteenth));
+    Check("the last day reads as one",
+        AlarmSummary.RecurrenceText(lastDayOf) == "Last day of the month", AlarmSummary.RecurrenceText(lastDayOf));
+    Check("the last Friday reads as one",
+        AlarmSummary.RecurrenceText(lastFriday) == "Last Friday of the month", AlarmSummary.RecurrenceText(lastFriday));
+    Check("ordinals get their teens right",
+        string.Join(",", new[] { 1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 31 }.Select(AlarmSummary.Ordinal))
+            == "1st,2nd,3rd,4th,11th,12th,13th,21st,22nd,23rd,31st",
+        string.Join(",", new[] { 1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 31 }.Select(AlarmSummary.Ordinal)));
+
+    var endsThisYear = new DateOnly(DateTime.Today.Year, 12, 18);
+    var withEnd = new AlarmSchedule
+    {
+        Kind = AlarmSchedule.WeeklyKind,
+        TimeOfDay = new TimeSpan(8, 0, 0),
+        Days = new List<int> { 1, 2, 3, 4, 5 },
+        Until = endsThisYear,
+    };
+    Check("an end date is part of the rule's words",
+        AlarmSummary.RecurrenceText(withEnd) == "Weekdays until 18 Dec", AlarmSummary.RecurrenceText(withEnd));
+    withEnd.Until = endsThisYear.AddYears(1);
+    Check("with the year when it is not this one",
+        AlarmSummary.RecurrenceText(withEnd) == $"Weekdays until 18 Dec {endsThisYear.Year + 1}",
+        AlarmSummary.RecurrenceText(withEnd));
+
+    // An ended alarm is finished, not broken: "Ended", never "Never".
+    var ended = new Alarm
+    {
+        Schedule = new AlarmSchedule
+        {
+            Kind = AlarmSchedule.DailyKind,
+            TimeOfDay = new TimeSpan(7, 0, 0),
+            Anchor = DateTimeOffset.Now.AddDays(-10),
+            Until = DateOnly.FromDateTime(DateTime.Today.AddDays(-2)),
+        },
+    };
+    Check("an ended alarm says so",
+        AlarmSummary.StateText(ended) == "Ended", AlarmSummary.StateText(ended));
+    Check("and its switch would refuse, naming the end date",
+        AlarmSummary.WhyCannotArm(ended.Schedule, DateTimeOffset.Now) == AlarmSummary.EndPassed);
+    Check("a running repeat's switch would not",
+        AlarmSummary.WhyCannotArm(fourteenth, Local(2026, 9, 9, 0, 0)) is null);
+
+    // ---- On disk ----
+    var dir = Path.Combine(root, "alarms-monthly");
+    Directory.CreateDirectory(dir);
+    {
+        var monthStore = new AlarmStore(dir);
+        monthStore.Current.Alarms.Add(new Alarm { Label = "Rent", Schedule = thirtyFirst });
+        monthStore.Current.Alarms.Add(new Alarm { Label = "Drinks", Schedule = lastFriday });
+        monthStore.Current.Alarms.Add(new Alarm { Label = "Course", Schedule = untilFriday });
+        Check("monthly alarms save", monthStore.Save());
+
+        var raw = File.ReadAllText(Path.Combine(dir, "alarms.json"));
+        Check("the end date is written as a plain date",
+            raw.Contains("\"until\": \"2026-09-11\""), raw);
+        Check("the last week is written as -1",
+            raw.Contains("\"week\": -1"), raw);
+
+        var back = new AlarmStore(dir).Current.Alarms;
+        Check("and come back as they went",
+            back.Count == 3
+            && back[0].Schedule is { Kind: AlarmSchedule.MonthlyKind, DayOfMonth: 31 }
+            && back[1].Schedule is { Kind: AlarmSchedule.MonthlyWeekdayKind, Week: AlarmSchedule.Last, Weekday: 5 }
+            && back[2].Schedule.Until == new DateOnly(2026, 9, 11),
+            string.Join(" | ", back.Select(a => $"{a.Schedule.Kind} {a.Schedule.DayOfMonth} {a.Schedule.Week} {a.Schedule.Weekday} {a.Schedule.Until}")));
+        Check("with nothing left over as unknown",
+            back.All(a => a.Schedule.Extra is null or { Count: 0 }));
+    }
+
+    // ---- The service: the last ring switches it off ----
+    {
+        var svcDir = Path.Combine(root, "alarms-ending-service");
+        Directory.CreateDirectory(svcDir);
+
+        var delivered = new List<(string Label, bool Late)>();
+        var endStore = new AlarmStore(svcDir);
+        endStore.Current.Alarms.Add(new Alarm { Label = "Course", Schedule = new AlarmSchedule
+        {
+            Kind = AlarmSchedule.DailyKind,
+            TimeOfDay = new TimeSpan(7, 0, 0),
+            Anchor = Local(2026, 9, 9, 0, 0),
+            Until = new DateOnly(2026, 9, 11),
+        }});
+        endStore.Save();
+
+        using (var svc = new AlarmService(new AlarmStore(svcDir), new CountingDelivery(delivered), () => TimeSpan.FromMinutes(10)))
+        {
+            svc.Tick(Local(2026, 9, 10, 6, 59));
+            svc.Tick(Local(2026, 9, 10, 7, 0));
+            Check("a ring before the last leaves it switched on",
+                delivered.Count == 1 && svc.Data.Alarms[0].IsEnabled, $"{delivered.Count}");
+
+            svc.Tick(Local(2026, 9, 11, 6, 59));
+            svc.Tick(Local(2026, 9, 11, 7, 0));
+            Check("the last ring still rings",
+                delivered.Count == 2, $"{delivered.Count}");
+            Check("and switches it off, the way a one-off goes off",
+                !svc.Data.Alarms[0].IsEnabled);
+
+            svc.Tick(Local(2026, 9, 12, 7, 0));
+            Check("nothing the morning after", delivered.Count == 2, $"{delivered.Count}");
+        }
+
+        // Away across the end: the unheard final mornings are reported, counted
+        // only up to the end, and the alarm still switches off. This is the case
+        // that needs the latest occurrence to stop at the end rather than run on
+        // to today.
+        var awayDir = Path.Combine(root, "alarms-ending-away");
+        Directory.CreateDirectory(awayDir);
+        var awayStore = new AlarmStore(awayDir);
+        awayStore.Current.Alarms.Add(new Alarm { Label = "Course", Schedule = new AlarmSchedule
+        {
+            Kind = AlarmSchedule.DailyKind,
+            TimeOfDay = new TimeSpan(7, 0, 0),
+            Anchor = Local(2026, 9, 9, 0, 0),
+            Until = new DateOnly(2026, 9, 11),
+        }});
+        awayStore.Current.LastSeen = Local(2026, 9, 9, 8, 0);
+        awayStore.Save();
+
+        delivered.Clear();
+        using (var svc = new AlarmService(new AlarmStore(awayDir), new CountingDelivery(delivered), () => TimeSpan.FromMinutes(10)))
+        {
+            svc.Tick(Local(2026, 9, 20, 9, 0));
+            var a = svc.Data.Alarms[0];
+
+            Check("coming back after the end makes no noise", delivered.Count == 0, $"{delivered.Count}");
+            Check("reports the last morning it was due",
+                a.MissedAt == Local(2026, 9, 11, 7, 0), $"{a.MissedAt}");
+            Check("counts the two it went through, not the eleven since",
+                a.MissedCount == 2, $"{a.MissedCount}");
+            Check("and is switched off", !a.IsEnabled);
+            Check("reading Ended beside the missed report",
+                AlarmSummary.RecurrenceText(a.Schedule).StartsWith("Every day until"),
+                AlarmSummary.RecurrenceText(a.Schedule));
+        }
     }
 }
 

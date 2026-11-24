@@ -49,5 +49,6 @@ public partial class AlarmView : UserControl
     {
         Vm?.CommitRepeatBoxes();
         Vm?.CommitIntervalBox();
+        Vm?.CommitWeeksBox();
     }
 }

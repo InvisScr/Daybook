@@ -193,7 +193,34 @@
                                                LostFocus="OnRepeatBoxLostFocus" />
                                 <TextBlock Text="minutes apart" VerticalAlignment="Center"
                                            IsVisible="{Binding ShowsInterval}" />
+
+                                <!-- Monthly, read as a sentence: "on the [14th]",
+                                     "on the [last] [Friday]". TwoWay spelt out: a
+                                     picker bound one way sat blank once while the
+                                     view model was right the whole time. -->
+                                <TextBlock Text="on the" VerticalAlignment="Center"
+                                           IsVisible="{Binding ShowsMonthDay}" />
+                                <ComboBox ItemsSource="{Binding MonthDays}"
+                                          SelectedItem="{Binding MonthDay, Mode=TwoWay}"
+                                          Name="MonthDay" MinWidth="120"
+                                          MaxDropDownHeight="320"
+                                          IsVisible="{Binding ShowsMonthDay}" />
+
+                                <TextBlock Text="on the" VerticalAlignment="Center"
+                                           IsVisible="{Binding ShowsMonthWeekday}" />
+                                <ComboBox ItemsSource="{Binding Weeks}"
+                                          SelectedItem="{Binding Week, Mode=TwoWay}"
+                                          Name="MonthWeek" MinWidth="120"
+                                          IsVisible="{Binding ShowsMonthWeekday}" />
+                                <ComboBox ItemsSource="{Binding MonthWeekdays}"
+                                          SelectedItem="{Binding MonthWeekday, Mode=TwoWay}"
+                                          Name="MonthWeekday" MinWidth="150"
+                                          IsVisible="{Binding ShowsMonthWeekday}" />
                             </StackPanel>
+
+                            <TextBlock Text="{Binding MonthDayNote}" Name="MonthDayNote"
+                                       Classes="muted" TextWrapping="Wrap"
+                                       IsVisible="{Binding MonthDayNote, Converter={x:Static ObjectConverters.IsNotNull}}" />
 
                             <!-- The days are toggles rather than a list to pick from:
                                  choosing Monday and Thursday is two clicks here and a
@@ -213,6 +240,55 @@
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
+
+                            <!-- How many weeks apart, then — only once weeks are being
+                                 skipped — which week the cycle starts in, and the next
+                                 date it lands on so the choice can be checked by eye. -->
+                            <StackPanel Orientation="Horizontal" Spacing="10"
+                                        IsVisible="{Binding ShowsWeekdays}">
+                                <TextBlock Text="Every" VerticalAlignment="Center" />
+                                <NumericUpDown Value="{Binding EveryWeeks, Mode=TwoWay}"
+                                               Name="EveryWeeks"
+                                               Minimum="1" Maximum="52" Increment="1"
+                                               FormatString="0" Width="110"
+                                               LostFocus="OnRepeatBoxLostFocus" />
+                                <TextBlock Text="{Binding WeeksWord}" VerticalAlignment="Center" />
+                                <TextBlock Text="starting" VerticalAlignment="Center"
+                                           IsVisible="{Binding ShowsWeeksFrom}" />
+                                <DatePicker SelectedDate="{Binding WeeksFrom}"
+                                            Name="WeeksFromPick"
+                                            IsVisible="{Binding ShowsWeeksFrom}" />
+                            </StackPanel>
+                            <TextBlock Text="{Binding NextText}" Name="WeeksNext" Classes="muted"
+                                       IsVisible="{Binding NextText, Converter={x:Static ObjectConverters.IsNotNull}}" />
+
+
+                            <!-- When it stops. The same blue switch and vanishing
+                                 picker as a one-off's "On a particular day", so the
+                                 two read as the same kind of control: a date that is
+                                 either asked for or not there at all. -->
+                            <StackPanel Orientation="Horizontal" Spacing="12" Margin="0,4,0,0"
+                                        IsVisible="{Binding ShowsEndDate}">
+                                <ToggleSwitch Name="EndsOnDate" IsChecked="{Binding EndsOnDate}"
+                                              OnContent="" OffContent=""
+                                              VerticalAlignment="Center"
+                                              ToolTip.Tip="Stop this alarm after a date">
+                                    <ToggleSwitch.Resources>
+                                        <SolidColorBrush x:Key="ToggleSwitchFillOn" Color="#2F6FD0" />
+                                        <SolidColorBrush x:Key="ToggleSwitchFillOnPointerOver" Color="#6EA8FE" />
+                                        <SolidColorBrush x:Key="ToggleSwitchFillOnPressed" Color="#6EA8FE" />
+                                        <SolidColorBrush x:Key="ToggleSwitchStrokeOn" Color="#2F6FD0" />
+                                        <SolidColorBrush x:Key="ToggleSwitchStrokeOnPointerOver" Color="#6EA8FE" />
+                                        <SolidColorBrush x:Key="ToggleSwitchStrokeOnPressed" Color="#6EA8FE" />
+                                    </ToggleSwitch.Resources>
+                                </ToggleSwitch>
+
+                                <TextBlock Text="Until a date" VerticalAlignment="Center" />
+
+                                <DatePicker SelectedDate="{Binding EndDate}"
+                                            Name="EndDatePick"
+                                            IsVisible="{Binding EndsOnDate}" />
+                            </StackPanel>
 
                             <TextBlock Text="{Binding ScheduleWarning}" Name="ScheduleWarning"
                                        Foreground="{DynamicResource AppDanger}" TextWrapping="Wrap"

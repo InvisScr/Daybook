@@ -385,6 +385,88 @@ Only an unrecognised *kind* earns that strip; a known kind with a gap in it name
 the gap. This was found by running the application, not by the harness, which had
 only ever asserted that such a schedule would not fire.
 
+### Every few weeks
+
+"Every 3 weeks on Thursdays" is a **weekly** alarm with `everyWeeks: 3` and a
+start, `weeksFrom` — not a kind of its own, because it is the same days picker
+asking the same question, with a gap. An ordinary weekly alarm stores both as
+null, exactly as one written before this existed.
+
+**The start is the user's, not the anchor.** The rule does not say which
+Thursdays until somebody says which one is first, and the bin collection is this
+week or it is not. `Anchor` could not carry that: it is reset to now on every
+edit, so changing the alarm's time would silently move the whole cycle onto the
+current week. The screen fills the start in once — the first chosen day on or
+after today, so a Friday set-up for Thursdays starts next Thursday rather than
+with an off week nobody chose — and then leaves it alone. It shows the next date
+spelt out beside it, because "In 9 days" does not tell you whether that is the
+right week.
+
+Weeks are counted in **whole Monday-to-Sunday weeks** from the week the start
+falls in, and nothing goes off before the start day itself. So every other week
+on Monday and Thursday rings on *both* days of an on week, rather than each day
+keeping a fortnight of its own, and a cycle started on a Thursday does not ring
+on that week's Monday. A start in the past is fine and keeps its phase: two
+alarms set today counting from 15 and 22 October are a week apart.
+
+The day-at-a-time walk in `AlarmOccurrence` grows with the gap — a whole cycle
+plus a week — so 52 weeks apart (the most allowed) still finds its next and its
+last occurrence. A gap above one week without a start is not a schedule
+(`IsSupported` is false), rather than a guess at which weeks were meant.
+
+### Monthly, and rules that end
+
+Two monthly kinds rather than one with two shapes: `monthly` (`dayOfMonth`, 1–31
+or `-1` for the last day) and `monthly-weekday` (`week`, 1–4 or `-1` for the
+last, and `weekday`). One kind with two optional sets of fields is a file that
+can hold both, and then something has to decide which one it meant; two kinds
+cannot disagree with themselves. They are also two different sentences — "the
+14th" and "the second Tuesday" land on the same day only by accident — which is
+why the picker offers them as two entries rather than one with a second question.
+
+**A day the month does not have falls back to the month's last day.** The 31st in
+April goes off on the 30th; in February, the 28th or 29th. Skipping is what a
+calendar does, and it is the wrong answer for an alarm: "the 31st" for the rent
+would fall silent five months a year with nothing to say so, and an alarm that
+quietly does not go off is the failure this whole mode exists to prevent. The
+screen says so beside the picker, but only when a day that can fall short is
+chosen. "Last day" is a choice of its own (`-1`) rather than "the 31st", so the
+file says what was meant.
+
+**No fifth week.** Only some months have a fifth Friday, so offering it means
+either a silently skipped month or a guess, and the case anybody means by it is
+"the last", which every month has.
+
+Each month has exactly one occurrence, which is what lets `AlarmOccurrence` walk
+a month at a time and stop after three, the way the weekly case walks a day at a
+time and stops after eight. Tests walk 24 consecutive months of "the 31st" and
+of "the last Friday", and pin the edges an off-by-a-week gets wrong: a month
+that *starts* on the weekday asked for (first Tuesday of September 2026 is the
+1st) and one that *ends* on it (last Monday of November 2026 is the 30th).
+
+**An end date (`until`) is a local date, inclusive, on any repeating kind.** A
+date, because that is the question people ask — "until the 30th" — and an
+instant would need a time of day nobody chose. Inclusive, because "until the
+30th" that stopped on the 29th would be a day short of what it says. It is
+applied in exactly two places, both in `AlarmOccurrence`: `Next` returns nothing
+past it, and `LatestOnOrBefore` treats any moment past it as the end. Every
+other question — what is due, how many went unheard, how long to sleep — goes
+through those two, so a rule cannot be ended in one place and still running in
+another.
+
+The `LatestOnOrBefore` half is the subtle one. Past the end, the most recent
+occurrence is **the last one there was, not none**. Coming back on the 20th to a
+daily alarm that ended on the 11th has to report the 10th and 11th as missed and
+switch the alarm off; answering "none" would have the final unheard mornings
+vanish because the rule stopped before anybody looked, and answering "this
+morning" would report mornings after the end.
+
+**"Ended" is not "the date is behind us".** `HasEnded` asks whether there is a
+next occurrence at all. An end date of today with this evening's ring still to
+come has not ended; one set before the rule's first occurrence — a monthly alarm
+on the 28th, set on the 3rd to end on the 20th — has ended already, although its
+date is a fortnight off. The screen warns about both as the thing to change.
+
 ### Why the alarms file is the one thing not encrypted
 
 `alarms.json` sits beside the vaults, in the clear. That is a deliberate trade
@@ -449,8 +531,11 @@ all there is to read: a 7:00 one-off that had rung was indistinguishable from a
 daily 7:00 waiting for tomorrow. The switch is the one part of a row that can
 tell those apart, so the ringing turns it off.
 
-Only a one-off. A repeat that turned itself off on ringing would be an alarm
-cancelling itself.
+Only a one-off — or a repeat whose **end date** has just run out, which is in
+exactly the same position: it has had its last moment. Asked from the occurrence
+just handled rather than from now, so an alarm caught up after a week away does
+not depend on how long the week was. Any other repeat that turned itself off on
+ringing would be an alarm cancelling itself.
 
 That leaves two things to get right on the way back, both of them consequences
 rather than extras:
@@ -464,16 +549,23 @@ rather than extras:
 - **Editing a spent alarm's time switches it back on too.** Reusing yesterday's
   alarm by giving it a new time is the obvious thing to do with it, and the
   result has to be armed — an alarm that looks set, is set, and never goes off is
-  the worst of the three states it could be in. Only for a *spent* one: an alarm
-  switched off by hand was switched off deliberately, and adjusting its time is
-  not a request to have it back.
+  the worst of the three states it could be in. Only for one that **switched
+  itself off**: an alarm switched off by hand was switched off deliberately, and
+  adjusting its time is not a request to have it back. This used to read the
+  outcome alone, which was wrong for repeats — a daily alarm has an outcome as
+  soon as it has rung once, so one switched off by hand came back on the moment
+  its time was touched. It now means a spent one-off, or a repeat that had
+  ended, and only when the edit leaves it something to go off for.
 
 ### A day that has gone cannot be armed
 
 The switch on a dated one-off whose day is behind us **winds back and says
 “That day has passed — pick a new date.”** — on the row and on the open alarm
 alike, from one string, because two screens refusing for the same reason should
-not word it two ways.
+not word it two ways. A repeat whose end date has run out is refused the same
+way, with **“Its end date has passed — pick a later one, or turn the end date
+off.”** Both switches ask `AlarmSummary.WhyCannotArm`, so the two screens cannot
+come to refuse different things.
 
 Allowing it was the obvious thing and it was wrong in a way that took running the
 code to see. I described the consequence as "it rings immediately"; it does not.
@@ -697,12 +789,25 @@ sixty seconds.
 ### Forward compatibility
 
 Both `Alarm` and `AlarmSchedule` carry `[JsonExtensionData]`. A build that meets
-a `"weekly"` alarm refuses to fire it — refusing to guess is the only safe
+a kind it does not know refuses to fire it — refusing to guess is the only safe
 reading of a schedule it cannot work out — but it must also hand back every
 field it did not understand when it saves. Stripping them would leave a
 repeating alarm sitting in the list looking perfectly fine and never going off
-again. There is a test that writes a weekly alarm by hand, edits something
-unrelated, saves, and asserts the days it repeats on are still in the file.
+again. There is a test that writes a `"yearly"` alarm by hand, edits something
+unrelated, saves, and asserts its `"month"` is still in the file.
+
+That fixture has had to move twice — from `"weekly"`, then from `"monthly"` —
+because each time the kind it named was implemented, the test went on passing
+for the wrong reason. **Re-check it whenever a kind is added.**
+
+**The end date and the every-few-weeks gap are the two fields an older build
+will not honour.** They survive its saves, but a build from before them sees an
+ordinary daily or weekly alarm, which it can read perfectly well, and keeps
+ringing past the end, or every week. That is the lesser failure
+— too often, never silent — and the alternative, a new kind for every repeat
+that happens to have an end or a gap, would have made those settings change what
+the alarm *is*. Monthly alarms have no such gap: older builds do not know the kind, and
+refuse it.
 
 ## Picking up where you left off
 
@@ -1113,10 +1218,10 @@ Daybook/
   noise reached the room is hand-checked. The repeat test plays a generated
   half-second of silence through a real player and counts the rings, so it says
   nothing about audibility, only about the chaining.
-- **Alarms repeat daily, weekly or by interval, and no further.** Monthly, "the
-  last Friday", and end dates are not implemented; the schedule kind exists so
-  they can be added without a format break, and a build meeting a kind it cannot
-  read refuses to fire it rather than guessing.
+- **An alarm's end date is ignored by builds from before end dates existed** —
+  they keep ringing past it (see *Forward compatibility*); likewise an
+  every-few-weeks alarm rings every week there. No yearly alarms and no "fifth
+  Friday".
 - **No snooze.** Its absence is what keeps `notify-send` sufficient — a button on
   the notification itself would mean a DBus client.
 - Plain text only: no bold/italic or fonts.

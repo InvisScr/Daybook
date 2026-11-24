@@ -42,6 +42,17 @@ public sealed record AlarmRepeatChoice(string Key, string Text)
 }
 
 /// <summary>
+/// One entry in a numbered picker — a day of the month, which week, which
+/// weekday. The same arrangement as <see cref="AlarmRepeatChoice"/>: the stored
+/// number and the words travel together. A record, so the choice built from the
+/// file and the one in the list are equal and the ComboBox finds it.
+/// </summary>
+public sealed record AlarmNumberChoice(int Value, string Text)
+{
+    public override string ToString() => Text;
+}
+
+/// <summary>
 /// One day of the week, on or off, for a weekly alarm.
 ///
 /// Its own observable object rather than a bare bool, because the seven of them
@@ -126,6 +137,30 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
         // this only decides what the disabled control shows.
         _repeatKind = RepeatKinds.FirstOrDefault(k => k.Key == alarm.Schedule.Kind) ?? RepeatKinds[0];
         _everyMinutes = alarm.Schedule.EveryMinutes ?? 180;
+        _everyWeeks = alarm.Schedule.WeekGap;
+        _weeksFrom = alarm.Schedule.WeeksFrom is { } from
+            ? new DateTimeOffset(from.ToDateTime(TimeOnly.MinValue))
+            : null;
+
+        // The monthly pickers start from the day the alarm already points at, or
+        // today's — so choosing "every month" on the 24th offers the 24th, and
+        // "on a weekday" offers the fourth Tuesday it is, rather than the 1st
+        // and the first Monday that nobody asked for.
+        var around = alarm.Schedule.At?.ToLocalTime().Date ?? DateTime.Today;
+        _monthDay = MonthDays.FirstOrDefault(c => c.Value == alarm.Schedule.DayOfMonth)
+            ?? MonthDays[around.Day - 1];
+        _week = Weeks.FirstOrDefault(c => c.Value == alarm.Schedule.Week)
+            ?? Weeks[Math.Min(3, (around.Day - 1) / 7)];
+        _monthWeekday = MonthWeekdays.FirstOrDefault(c => c.Value == alarm.Schedule.Weekday)
+            ?? MonthWeekdays.First(c => c.Value == (int)around.DayOfWeek);
+
+        // Kept while the toggle is off, like the one-off's date, so turning it
+        // back on returns the day you had. A month out by default: close enough
+        // to be a plausible end, far enough not to end tomorrow by accident.
+        _endsOnDate = alarm.Schedule.Until is not null;
+        _endDate = alarm.Schedule.Until is { } until
+            ? new DateTimeOffset(until.ToDateTime(TimeOnly.MinValue))
+            : new DateTimeOffset(DateTime.Today.AddMonths(1));
 
         var chosen = alarm.Schedule.Days ?? new List<int>();
         var names = System.Globalization.CultureInfo.CurrentCulture
@@ -150,7 +185,7 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
         // the toggle existed had one, and reading those as "any day" would move
         // them the first time anybody opened one.
         _usesDate = alarm.Schedule.OnDate ?? true;
-        _time = alarm.Schedule.Kind is AlarmSchedule.DailyKind or AlarmSchedule.WeeklyKind
+        _time = alarm.Schedule.HasTimeOfDay
             ? alarm.Schedule.TimeOfDay ?? at.TimeOfDay
             : at.TimeOfDay;
 
@@ -172,10 +207,7 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
         // back to later is exactly when the warning is most wanted, and setting
         // it only from Reschedule meant it appeared while you were choosing and
         // vanished the moment you reopened the screen.
-        _scheduleWarning = alarm.Schedule.IsKnownKind && !alarm.Schedule.IsSupported
-            && alarm.Schedule.Kind == AlarmSchedule.WeeklyKind
-            ? "Pick at least one day, or this alarm will never go off."
-            : null;
+        _scheduleWarning = WarningFor(alarm.Schedule);
 
         // Seeded, or the first tick after the screen opens reports a change it
         // did not make.
@@ -192,6 +224,11 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
         new AlarmRepeatChoice(AlarmSchedule.OnceKind, "Once"),
         new AlarmRepeatChoice(AlarmSchedule.DailyKind, "Every day"),
         new AlarmRepeatChoice(AlarmSchedule.WeeklyKind, "Certain days"),
+        // Two entries rather than one with a second question under it, because
+        // they are two kinds in the file and two different sentences: "the
+        // 14th" and "the second Tuesday" fall on the same day only by accident.
+        new AlarmRepeatChoice(AlarmSchedule.MonthlyKind, "Monthly, on a date"),
+        new AlarmRepeatChoice(AlarmSchedule.MonthlyWeekdayKind, "Monthly, on a weekday"),
         // "At intervals", not "Every so often" — which reads as an alarm that
         // picks its own moment somewhere inside the gap, rather than one that
         // goes off on the dot every time.
@@ -215,19 +252,183 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
 
     public bool ShowsWeekdays => RepeatKind.Key == AlarmSchedule.WeeklyKind;
 
+    // ---- Every few weeks -------------------------------------------------
+
+    /// <summary>
+    /// How many weeks apart, for "certain days". Nullable decimal for the same
+    /// reason as every other number box here: emptying it is the first step of
+    /// typing a new one, and anything narrower throws on the null.
+    /// </summary>
+    [ObservableProperty] private decimal? _everyWeeks;
+
+    /// <summary>The day the cycle starts — see <see cref="AlarmSchedule.WeeksFrom"/>.</summary>
+    [ObservableProperty] private DateTimeOffset? _weeksFrom;
+
+    /// <summary>"week" or "weeks" after the box, so 1 does not read as "1 weeks".</summary>
+    public string WeeksWord => EveryWeeks == 1 ? "week" : "weeks";
+
+    /// <summary>
+    /// The start only matters once weeks are being skipped. Every week has no
+    /// "which weeks", and a date picker beside it would be a question about
+    /// nothing.
+    /// </summary>
+    public bool ShowsWeeksFrom => ShowsWeekdays && EveryWeeks > 1;
+
+    /// <summary>
+    /// The next date, spelt out, for an alarm that skips weeks. The countdown in
+    /// the header says how far; this says which day, which is what you check to
+    /// see the cycle landed on the right weeks — "In 9 days" does not tell you
+    /// whether that is the bin week.
+    /// </summary>
+    public string? NextText =>
+        ShowsWeeksFrom && AlarmOccurrence.Next(Alarm.Schedule, DateTimeOffset.Now) is { } next
+            ? $"Next on {next.ToLocalTime():dddd d MMMM}"
+            : null;
+
+    /// <summary>Set while a default start is being filled in, so filling it in is not an edit of its own.</summary>
+    private bool _defaulting;
+
+    partial void OnEveryWeeksChanged(decimal? value)
+    {
+        OnPropertyChanged(nameof(WeeksWord));
+        OnPropertyChanged(nameof(ShowsWeeksFrom));
+        Reschedule();
+    }
+
+    partial void OnWeeksFromChanged(DateTimeOffset? value)
+    {
+        if (_defaulting) return;
+        Reschedule();
+    }
+
+    /// <summary>Puts an emptied weeks box back to what is stored.</summary>
+    public void CommitWeeksBox()
+    {
+        if (EveryWeeks is null) EveryWeeks = Alarm.Schedule.WeekGap;
+    }
+
+    /// <summary>
+    /// The first chosen day on or after today — where a new cycle should start
+    /// unless told otherwise. "Every 3 weeks on Thursdays", set on a Tuesday,
+    /// means this Thursday first; set on a Friday, next Thursday, rather than a
+    /// cycle that starts with an off week nobody chose.
+    /// </summary>
+    private DateTime FirstChosenDay()
+    {
+        var today = DateTime.Today;
+
+        for (var day = 0; day < 7; day++)
+            if (Weekdays.Any(w => w.IsChosen && w.Day == (int)today.AddDays(day).DayOfWeek))
+                return today.AddDays(day);
+
+        return today;
+    }
+
     public bool ShowsInterval => RepeatKind.Key == AlarmSchedule.IntervalKind;
+
+    public bool ShowsMonthDay => RepeatKind.Key == AlarmSchedule.MonthlyKind;
+
+    public bool ShowsMonthWeekday => RepeatKind.Key == AlarmSchedule.MonthlyWeekdayKind;
+
+    /// <summary>An end belongs to anything that repeats. A one-off ends by going off.</summary>
+    public bool ShowsEndDate => RepeatKind.Key != AlarmSchedule.OnceKind;
+
+    // ---- Monthly ---------------------------------------------------------
+
+    /// <summary>The 1st to the 31st, then the last day — which is its own choice, not the 31st.</summary>
+    public static IReadOnlyList<AlarmNumberChoice> MonthDays { get; } = Enumerable.Range(1, 31)
+        .Select(d => new AlarmNumberChoice(d, AlarmSummary.Ordinal(d)))
+        .Append(new AlarmNumberChoice(AlarmSchedule.Last, "last day"))
+        .ToList();
+
+    /// <summary>Which one in the month. No fifth — see <see cref="AlarmSchedule.Week"/>.</summary>
+    public static IReadOnlyList<AlarmNumberChoice> Weeks { get; } = new[] { 1, 2, 3, 4, AlarmSchedule.Last }
+        .Select(w => new AlarmNumberChoice(w, AlarmSummary.WeekText(w)))
+        .ToList();
+
+    /// <summary>The days of the week by full name, Monday first like the weekly toggles.</summary>
+    public static IReadOnlyList<AlarmNumberChoice> MonthWeekdays { get; } = new[] { 1, 2, 3, 4, 5, 6, 0 }
+        .Select(d => new AlarmNumberChoice(d,
+            System.Globalization.CultureInfo.CurrentCulture.DateTimeFormat.DayNames[d]))
+        .ToList();
+
+    [ObservableProperty] private AlarmNumberChoice _monthDay;
+    [ObservableProperty] private AlarmNumberChoice _week;
+    [ObservableProperty] private AlarmNumberChoice _monthWeekday;
+
+    /// <summary>
+    /// What happens in a month too short for the chosen day — said beside the
+    /// picker, only when it can happen. An alarm that moves itself to the 30th
+    /// without having said it would is a surprise even when it is the right
+    /// call; one that said so is just doing what it was told.
+    /// </summary>
+    public string? MonthDayNote => ShowsMonthDay && MonthDay.Value is >= 29 and <= 31
+        ? $"In months without a {MonthDay.Text}, it goes off on the last day instead."
+        : null;
+
+    partial void OnMonthDayChanged(AlarmNumberChoice value)
+    {
+        OnPropertyChanged(nameof(MonthDayNote));
+        Reschedule();
+    }
+
+    partial void OnWeekChanged(AlarmNumberChoice value) => Reschedule();
+
+    partial void OnMonthWeekdayChanged(AlarmNumberChoice value) => Reschedule();
+
+    // ---- When it stops ---------------------------------------------------
+
+    /// <summary>
+    /// Whether this repeat stops after a date. The same toggle-and-picker the
+    /// one-off's "on a particular day" uses, for the same reasons: a DatePicker
+    /// cannot be emptied, and the picker is gone rather than greyed while off.
+    /// </summary>
+    [ObservableProperty] private bool _endsOnDate;
+
+    /// <summary>The last day it may go off on, inclusive.</summary>
+    [ObservableProperty] private DateTimeOffset? _endDate;
+
+    partial void OnEndsOnDateChanged(bool value) => Reschedule();
+
+    partial void OnEndDateChanged(DateTimeOffset? value) => Reschedule();
 
     partial void OnRepeatKindChanged(AlarmRepeatChoice value)
     {
         OnPropertyChanged(nameof(ShowsDate));
         OnPropertyChanged(nameof(ShowsTimeOfDay));
         OnPropertyChanged(nameof(ShowsWeekdays));
+        OnPropertyChanged(nameof(ShowsWeeksFrom));
         OnPropertyChanged(nameof(ShowsInterval));
+        OnPropertyChanged(nameof(ShowsMonthDay));
+        OnPropertyChanged(nameof(ShowsMonthWeekday));
+        OnPropertyChanged(nameof(ShowsEndDate));
+        OnPropertyChanged(nameof(MonthDayNote));
 
         Reschedule();
     }
 
     partial void OnEveryMinutesChanged(decimal? value) => Reschedule();
+
+    /// <summary>
+    /// What is stopping this schedule going off, said as the thing to change —
+    /// or null when nothing is.
+    ///
+    /// Read when the screen opens as well as after every edit: an alarm left
+    /// half set up and come back to later is exactly when the warning is wanted.
+    /// </summary>
+    private static string? WarningFor(AlarmSchedule schedule)
+    {
+        if (schedule.IsKnownKind && !schedule.IsSupported && schedule.Kind == AlarmSchedule.WeeklyKind)
+            return "Pick at least one day, or this alarm will never go off.";
+
+        // Covers both ways of getting here: an end date already behind us, and
+        // one that comes before the rule's first occurrence — a monthly alarm on
+        // the 28th, set on the 3rd to end on the 20th.
+        if (AlarmOccurrence.HasEnded(schedule, DateTimeOffset.Now))
+            return "Nothing falls on or before the end date, so this alarm will not go off again.";
+
+        return null;
+    }
 
     /// <summary>A local date and time made into an instant with the offset in force then.</summary>
     private static DateTimeOffset WallClock(DateTime local) =>
@@ -408,6 +609,7 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(RepeatText));
         OnPropertyChanged(nameof(IsMissed));
         OnPropertyChanged(nameof(IsUnsupported));
+        OnPropertyChanged(nameof(NextText));
 
         // The strip names the kind, so it has to be refreshed with it. Left out
         // once, and the strip went on naming the kind the alarm used to be.
@@ -476,10 +678,12 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
         // saying which thing to change is the whole of the fix — the alternative
         // was letting it through and having the next tick file it as missed,
         // silently, and switch it off again.
-        if (value && AlarmOccurrence.DayHasPassed(Alarm.Schedule, DateTimeOffset.Now))
+        // The same goes for a repeat whose end date has run out, and the end
+        // date is right here too.
+        if (value && AlarmSummary.WhyCannotArm(Alarm.Schedule, DateTimeOffset.Now) is { } refusal)
         {
             Alarm.IsEnabled = false;
-            StatusMessage = AlarmSummary.DayPassed;
+            StatusMessage = refusal;
 
             // Always posted, never inline: Avalonia will not let a bound control
             // be written back during its own update, so setting this here is
@@ -577,6 +781,27 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
 
         var kind = RepeatKind.Key;
 
+        // As with a cleared time: no end date picked is a half-finished edit,
+        // and the end the alarm had stays until there is a new one.
+        if (kind != AlarmSchedule.OnceKind && EndsOnDate && EndDate is null) return;
+
+        // An emptied weeks box is a number being retyped, not a change of gap.
+        if (kind == AlarmSchedule.WeeklyKind && EveryWeeks is null) return;
+
+        var weekGap = kind == AlarmSchedule.WeeklyKind
+            ? (int)Math.Clamp(decimal.Truncate(EveryWeeks ?? 1), 1, AlarmSchedule.MostWeeks)
+            : 1;
+
+        // Skipping weeks needs a week to count from. Filled in once, the first
+        // time it is wanted, and then left to the user — recomputing it on every
+        // edit would move the cycle whenever the time was touched.
+        if (weekGap > 1 && WeeksFrom is null)
+        {
+            _defaulting = true;
+            WeeksFrom = new DateTimeOffset(FirstChosenDay());
+            _defaulting = false;
+        }
+
         // Worked out before anything is written, so a half-finished edit — a
         // cleared date, an emptied interval box — cannot leave the schedule
         // half-rewritten and describing nothing.
@@ -602,6 +827,13 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
         }
 
         var schedule = Alarm.Schedule;
+
+        // Whether the alarm switched itself off, read before the rewrite below
+        // changes the answer: a one-off that has gone off, or a repeat that had
+        // run out of occurrences before its end date. See where it is used.
+        var finished = Alarm.IsSpent && !Alarm.IsEnabled
+            && (!schedule.Repeats || AlarmOccurrence.HasEnded(schedule, DateTimeOffset.Now));
+
         schedule.Kind = kind;
 
         // Every field assigned, including the ones this kind does not use, so
@@ -624,12 +856,25 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
         // that was never chosen. Only a one-off has the question.
         schedule.OnDate = kind == AlarmSchedule.OnceKind ? UsesDate : null;
 
-        schedule.TimeOfDay = kind is AlarmSchedule.DailyKind or AlarmSchedule.WeeklyKind
-            ? time
-            : null;
+        schedule.TimeOfDay = schedule.HasTimeOfDay ? time : null;
 
         schedule.Days = kind == AlarmSchedule.WeeklyKind
             ? Weekdays.Where(d => d.IsChosen).Select(d => d.Day).ToList()
+            : null;
+
+        // Absent rather than 1 for an ordinary weekly alarm, so a file that never
+        // skipped weeks reads exactly as one written before this existed.
+        schedule.EveryWeeks = weekGap > 1 ? weekGap : null;
+        schedule.WeeksFrom = weekGap > 1 && WeeksFrom is { } from
+            ? DateOnly.FromDateTime(from.Date)
+            : null;
+
+        schedule.DayOfMonth = kind == AlarmSchedule.MonthlyKind ? MonthDay.Value : null;
+        schedule.Week = kind == AlarmSchedule.MonthlyWeekdayKind ? Week.Value : null;
+        schedule.Weekday = kind == AlarmSchedule.MonthlyWeekdayKind ? MonthWeekday.Value : null;
+
+        schedule.Until = schedule.Repeats && EndsOnDate && EndDate is { } end
+            ? DateOnly.FromDateTime(end.Date)
             : null;
 
         // The moment the rule starts. Without it a daily 07:00 alarm set at
@@ -644,22 +889,30 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
         // default, which drops seconds so the alarm fires on the minute it says.
         schedule.Anchor = schedule.Repeats ? WholeSecond(DateTimeOffset.Now) : null;
 
-        // Said plainly rather than left as an alarm that looks set and is not.
-        // The only way to reach this is a weekly alarm with no days ticked,
-        // which is a half-finished edit and not an error worth a dialog.
-        ScheduleWarning = schedule.IsSupported
-            ? null
-            : "Pick at least one day, or this alarm will never go off.";
+        // Said plainly rather than left as an alarm that looks set and is not:
+        // a weekly alarm with no days ticked, or an end date that leaves it
+        // nothing to go off for. Both are half-finished edits, not errors worth
+        // a dialog.
+        ScheduleWarning = WarningFor(schedule);
 
         // A spent one-off switched itself off as it rang. Giving it a new time
         // is asking for it again, so the switch comes back with the schedule —
         // otherwise the obvious way to reuse yesterday's alarm would leave an
         // alarm that looks set, is set, and never goes off.
         //
-        // Read before Rearm clears the outcome, and deliberately only for a
-        // spent one: an alarm somebody switched off by hand has not rung, so it
-        // stays off whatever is done to its time.
-        var rewaking = Alarm.IsSpent;
+        // The same for a repeat that switched itself off at its end date:
+        // moving the end date on is asking for more of it.
+        //
+        // Read before the rewrite (above) and deliberately only for an alarm
+        // that switched *itself* off: one somebody switched off by hand stays
+        // off whatever is done to its time. That includes a repeat that had
+        // rung — such an alarm has an outcome too, and reading the outcome
+        // alone used to switch a daily alarm back on when its time was edited.
+        // Nothing left on it to arm unless the new schedule has a future, so an
+        // edit that still leaves it ended does not switch on an alarm the
+        // switch itself would refuse.
+        var rewaking = finished && !AlarmOccurrence.HasEnded(schedule, DateTimeOffset.Now)
+            && !AlarmOccurrence.DayHasPassed(schedule, DateTimeOffset.Now);
 
         Alarm.Rearm();
 

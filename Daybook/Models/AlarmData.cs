@@ -38,7 +38,7 @@ namespace Daybook.Models;
 /// </summary>
 public sealed class AlarmSchedule
 {
-    /// <summary>The kind of schedule: one of the four constants below.</summary>
+    /// <summary>The kind of schedule: one of the six constants below.</summary>
     [JsonPropertyName("kind")] public string Kind { get; set; } = OnceKind;
 
     /// <summary>A single instant, in <see cref="At"/>.</summary>
@@ -52,6 +52,29 @@ public sealed class AlarmSchedule
 
     /// <summary>Every <see cref="EveryMinutes"/> minutes from <see cref="Anchor"/>.</summary>
     public const string IntervalKind = "interval";
+
+    /// <summary>At <see cref="TimeOfDay"/> on day <see cref="DayOfMonth"/> of every month.</summary>
+    public const string MonthlyKind = "monthly";
+
+    /// <summary>
+    /// At <see cref="TimeOfDay"/> on the <see cref="Week"/>th <see cref="Weekday"/>
+    /// of every month — "the last Friday", "the first Monday".
+    ///
+    /// <para>
+    /// Its own kind rather than a second shape of <c>monthly</c>, for the reason
+    /// the schedule has kinds at all: one kind with two optional sets of fields
+    /// is a file that can hold both, and then something has to decide which one
+    /// it meant. Two kinds cannot disagree with themselves.
+    /// </para>
+    /// </summary>
+    public const string MonthlyWeekdayKind = "monthly-weekday";
+
+    /// <summary>
+    /// What <see cref="DayOfMonth"/> and <see cref="Week"/> hold to mean "the
+    /// last one". A number rather than a flag beside the number, so there is no
+    /// way to say "the 14th, and also the last".
+    /// </summary>
+    public const int Last = -1;
 
     /// <summary>
     /// For <c>once</c>: the instant it fires. An offset rather than a bare
@@ -96,8 +119,95 @@ public sealed class AlarmSchedule
     /// </summary>
     [JsonPropertyName("days")] public List<int>? Days { get; set; }
 
+    /// <summary>
+    /// For <c>weekly</c>: go off every this many weeks — 2 for fortnightly, 3
+    /// for "every three weeks on Thursdays". Absent means every week, so every
+    /// weekly alarm written before this existed reads exactly as it did.
+    /// </summary>
+    /// <remarks>
+    /// A field on <c>weekly</c> rather than a kind of its own, for the reason
+    /// <see cref="Until"/> is: "every three weeks" is still a weekly alarm, and
+    /// the picker for its days is the same picker. The cost is the same too —
+    /// a build from before this sees an ordinary weekly alarm and goes off every
+    /// week. Too often, never silent.
+    /// </remarks>
+    [JsonPropertyName("everyWeeks")] public int? EveryWeeks { get; set; }
+
+    /// <summary>The most weeks apart an alarm can be: a year.</summary>
+    public const int MostWeeks = 52;
+
+    /// <summary>
+    /// For <c>weekly</c> every <see cref="EveryWeeks"/> weeks: the day the cycle
+    /// starts. Its week is an "on" week, and so is every Nth after it; nothing
+    /// goes off before it.
+    ///
+    /// <para>
+    /// Chosen by the user rather than taken from <see cref="Anchor"/>, because
+    /// "every three weeks on Thursdays" does not say <em>which</em> Thursdays
+    /// until somebody says which one is first — the bin collection is this week
+    /// or it is not. The anchor could not carry that: it is reset to now on
+    /// every edit, so changing the time would quietly move the whole cycle onto
+    /// the current week.
+    /// </para>
+    /// </summary>
+    [JsonPropertyName("weeksFrom")] public DateOnly? WeeksFrom { get; set; }
+
+    /// <summary>How many weeks apart a weekly alarm is, reading absent as every week.</summary>
+    [JsonIgnore] public int WeekGap => EveryWeeks ?? 1;
+
     /// <summary>For <c>interval</c>: the gap, in minutes.</summary>
     [JsonPropertyName("everyMinutes")] public int? EveryMinutes { get; set; }
+
+    /// <summary>
+    /// For <c>monthly</c>: the day of the month, 1 to 31, or <see cref="Last"/>.
+    ///
+    /// <para>
+    /// A day the month does not have — the 31st in April, the 30th in February
+    /// — goes off on the month's last day instead of being skipped. Skipping is
+    /// what a calendar does, and it is the wrong answer for an alarm: somebody
+    /// who set "the 31st" for the rent would have it fall silent five months a
+    /// year with nothing to say so, and an alarm that quietly does not go off is
+    /// the one failure this feature exists to prevent. The screen says so beside
+    /// the picker whenever a day that can fall short is chosen.
+    /// </para>
+    /// </summary>
+    [JsonPropertyName("dayOfMonth")] public int? DayOfMonth { get; set; }
+
+    /// <summary>
+    /// For <c>monthly-weekday</c>: which one in the month — 1 to 4, or
+    /// <see cref="Last"/>.
+    ///
+    /// No fifth: only some months have a fifth Friday, so it is either a
+    /// silently skipped month or a guess, and the case anybody actually means by
+    /// it is "the last", which every month has.
+    /// </summary>
+    [JsonPropertyName("week")] public int? Week { get; set; }
+
+    /// <summary>For <c>monthly-weekday</c>: which day, numbered as <see cref="DayOfWeek"/>.</summary>
+    [JsonPropertyName("weekday")] public int? Weekday { get; set; }
+
+    /// <summary>
+    /// For the repeating kinds: the last day it may go off on, inclusive, as a
+    /// local date. Null for a repeat that goes on for good.
+    ///
+    /// <para>
+    /// A date rather than an instant, because that is the question people ask
+    /// — "until the end of the course", "until the 30th" — and because an
+    /// instant would need a time of day nobody chose. Inclusive, because "until
+    /// the 30th" that stopped on the 29th would be a day short of what it says.
+    /// </para>
+    ///
+    /// <para>
+    /// The one field here that an older build will <em>not</em> honour. It is
+    /// carried through a save untouched (<see cref="Extra"/>), but a build from
+    /// before end dates sees a daily alarm, which it can read perfectly well,
+    /// and so goes on ringing past the end. That is the lesser failure — late
+    /// to stop, never silent — and the alternative of inventing a new kind for
+    /// every repeat that happens to have an end would have made the end date a
+    /// thing that changes what the alarm <em>is</em>.
+    /// </para>
+    /// </summary>
+    [JsonPropertyName("until")] public DateOnly? Until { get; set; }
 
     /// <summary>
     /// When the rule starts. Required by <c>interval</c>, which has to count
@@ -147,16 +257,32 @@ public sealed class AlarmSchedule
     /// middle of setting up is simply false.
     /// </summary>
     [JsonIgnore]
-    public bool IsKnownKind => Kind is OnceKind or DailyKind or WeeklyKind or IntervalKind;
+    public bool IsKnownKind => Kind is OnceKind or DailyKind or WeeklyKind or IntervalKind
+        or MonthlyKind or MonthlyWeekdayKind;
 
     /// <summary>True when this build knows how to decide whether the alarm is due.</summary>
+    /// <remarks>
+    /// The monthly kinds are range-checked as well as present. A hand-edited
+    /// "dayOfMonth": 0 or a week of 9 is not a monthly alarm with an odd day, it
+    /// is one nobody can say the day of — and the answer to that is the same as
+    /// for a weekly alarm with no days: it does not go off, and the screen says
+    /// which part is missing.
+    /// </remarks>
     [JsonIgnore]
     public bool IsSupported => Kind switch
     {
         OnceKind => At is not null,
         DailyKind => TimeOfDay is not null,
-        WeeklyKind => TimeOfDay is not null && Days is { Count: > 0 },
+        // A gap of more than a week needs the week it counts from; without it
+        // there is no saying which Thursdays are meant, and guessing would ring
+        // on the wrong ones.
+        WeeklyKind => TimeOfDay is not null && Days is { Count: > 0 }
+            && (EveryWeeks is null or 1 || (EveryWeeks is > 1 and <= MostWeeks && WeeksFrom is not null)),
         IntervalKind => EveryMinutes > 0 && Anchor is not null,
+        MonthlyKind => TimeOfDay is not null && DayOfMonth is (>= 1 and <= 31) or Last,
+        MonthlyWeekdayKind => TimeOfDay is not null
+            && Week is (>= 1 and <= 4) or Last
+            && Weekday is >= 0 and <= 6,
         _ => false,
     };
 
@@ -168,7 +294,16 @@ public sealed class AlarmSchedule
     /// occurrence it just handled, and its next one is always still to come.
     /// </summary>
     [JsonIgnore]
-    public bool Repeats => Kind is DailyKind or WeeklyKind or IntervalKind;
+    public bool Repeats => Kind is DailyKind or WeeklyKind or IntervalKind
+        or MonthlyKind or MonthlyWeekdayKind;
+
+    /// <summary>
+    /// True for the kinds that go off at a time of day, read from
+    /// <see cref="TimeOfDay"/>. Everything but a one-off, which carries its time
+    /// inside <see cref="At"/>, and an interval, which has none.
+    /// </summary>
+    [JsonIgnore]
+    public bool HasTimeOfDay => Kind is DailyKind or WeeklyKind or MonthlyKind or MonthlyWeekdayKind;
 }
 
 /// <summary>

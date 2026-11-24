@@ -163,7 +163,13 @@ public sealed class AlarmService : IDisposable
             //
             // Switching it back on re-arms it, which is where it rolls forward
             // to the next such time rather than ringing on the spot.
-            if (!alarm.Schedule.Repeats) alarm.IsEnabled = false;
+            //
+            // A repeat that has just had its last occurrence before its end date
+            // is in exactly the same position, and goes off the same way. Asked
+            // from the occurrence and not from now, so an alarm caught up after
+            // a week away does not depend on how long the week was.
+            if (!alarm.Schedule.Repeats || AlarmOccurrence.Next(alarm.Schedule, due) is null)
+                alarm.IsEnabled = false;
 
             touched = true;
         }

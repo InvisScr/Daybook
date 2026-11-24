@@ -95,10 +95,13 @@ public partial class AlarmCardViewModel : ObservableObject
         // missed — silently, being long past the wake grace — and switched it off
         // again: a switch that appeared to do nothing, and left a missed report
         // about a day already dealt with.
-        if (value && AlarmOccurrence.DayHasPassed(Alarm.Schedule, DateTimeOffset.Now))
+        //
+        // A repeat whose end date has run out is refused the same way, for the
+        // same reason: there is nothing left for it to go off for.
+        if (value && AlarmSummary.WhyCannotArm(Alarm.Schedule, DateTimeOffset.Now) is { } refusal)
         {
             Alarm.IsEnabled = false;
-            Refusal = AlarmSummary.DayPassed;
+            Refusal = refusal;
 
             Refresh();
             _changed(this);

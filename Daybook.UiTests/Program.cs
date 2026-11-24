@@ -7686,14 +7686,16 @@ if (entry is not null)
         // Nudged through a delivery change rather than a schedule one: editing
         // the schedule rewrites the kind from the picker, which would undo the
         // very thing being tested.
-        openAlarm.Alarm.Schedule.Kind = "monthly";
+        // "yearly", not "monthly": monthly is a kind this build reads now, and a
+        // fixture naming it would test nothing. Re-check this whenever a kind lands.
+        openAlarm.Alarm.Schedule.Kind = "yearly";
         openAlarm.Notify = !openAlarm.Notify;
         Pump();
 
         Check("a kind from the future is still called out",
             openAlarm.IsUnsupported);
         Check("and the strip names the kind it is now, not the one it was",
-            openAlarm.UnsupportedText.Contains("monthly"), openAlarm.UnsupportedText);
+            openAlarm.UnsupportedText.Contains("yearly"), openAlarm.UnsupportedText);
 
         openAlarm.Notify = !openAlarm.Notify;
         openAlarm.RepeatKind = AlarmViewModel.RepeatKinds.First(k => k.Key == AlarmSchedule.WeeklyKind);
@@ -7743,6 +7745,81 @@ if (entry is not null)
         Check("and exactly the five that are stored are lit",
             toggles.Count(t => t.IsChecked == true) == 5,
             $"{toggles.Count(t => t.IsChecked == true)}");
+
+        // ---- Every few weeks, on the same days ----
+        //
+        // Through the number box and the date picker themselves: both are
+        // nullable controls, which is where this mode's bindings have broken.
+        {
+            var weeksBox = alarmWindow.GetVisualDescendants().OfType<NumericUpDown>()
+                .First(n => n.Name == "EveryWeeks");
+            var weeksPick = alarmWindow.GetVisualDescendants().OfType<DatePicker>()
+                .First(d => d.Name == "WeeksFromPick");
+            var weeksNext = alarmWindow.GetVisualDescendants().OfType<TextBlock>()
+                .First(t => t.Name == "WeeksNext");
+
+            Check("certain days offers how many weeks apart, starting at every week",
+                weeksBox.IsEffectivelyVisible && weeksBox.Value == 1 && !weeksPick.IsEffectivelyVisible
+                && Stored(dataDir).Schedule.EveryWeeks is null,
+                $"{weeksBox.Value} {weeksPick.IsEffectivelyVisible}");
+
+            weeksBox.Value = 3;
+            Pump();
+
+            Check("three weeks reaches the file", Stored(dataDir).Schedule.EveryWeeks == 3);
+            Check("with a start, filled in as the first chosen day from today",
+                Stored(dataDir).Schedule.WeeksFrom is { } from
+                && from >= DateOnly.FromDateTime(DateTime.Today)
+                && from < DateOnly.FromDateTime(DateTime.Today.AddDays(7))
+                && Stored(dataDir).Schedule.Days!.Contains((int)from.DayOfWeek),
+                $"{Stored(dataDir).Schedule.WeeksFrom}");
+            Check("and the start and the next date are on screen",
+                weeksPick.IsEffectivelyVisible && weeksNext.IsEffectivelyVisible
+                && weeksNext.Text!.StartsWith("Next on "), $"{weeksNext.Text}");
+            Check("the row says the gap",
+                AlarmSummary.DayText(openAlarm.Alarm).StartsWith("Every 3 weeks on "),
+                AlarmSummary.DayText(openAlarm.Alarm));
+
+            // Choosing the start on the control: a Monday three weeks ahead,
+            // which is then the next date it goes off.
+            var start = DateTime.Today.AddDays(21 + ((8 - (int)DateTime.Today.DayOfWeek) % 7));
+            weeksPick.SelectedDate = new DateTimeOffset(start);
+            Pump();
+
+            Check("a start picked on the control reaches the file",
+                Stored(dataDir).Schedule.WeeksFrom == DateOnly.FromDateTime(start)
+                && !DataValidationErrors.GetHasErrors(weeksPick),
+                $"{Stored(dataDir).Schedule.WeeksFrom}");
+            Check("and the next date follows it",
+                weeksNext.Text == $"Next on {start:dddd d MMMM}", weeksNext.Text);
+
+            Capture(alarmWindow, "alarm-every-few-weeks");
+
+            // The start is the user's, not recomputed: changing the time must
+            // not move the cycle onto whatever week it happens to be.
+            openAlarm.Time = new TimeSpan(9, 15, 0);
+            Pump();
+            Check("changing the time leaves the start where it was put",
+                Stored(dataDir).Schedule.WeeksFrom == DateOnly.FromDateTime(start),
+                $"{Stored(dataDir).Schedule.WeeksFrom}");
+
+            // The emptied-box trap.
+            weeksBox.Value = null;
+            Pump();
+            Check("emptying the weeks box writes nothing",
+                Stored(dataDir).Schedule.EveryWeeks == 3 && !DataValidationErrors.GetHasErrors(weeksBox));
+            openAlarm.CommitWeeksBox();
+            Pump();
+            Check("and leaving it settles back", weeksBox.Value == 3, $"{weeksBox.Value}");
+
+            weeksBox.Value = 1;
+            Pump();
+            Check("back to every week clears the gap and the start from the file",
+                Stored(dataDir).Schedule is { EveryWeeks: null, WeeksFrom: null }
+                && !weeksPick.IsEffectivelyVisible && !weeksNext.IsEffectivelyVisible);
+            Check("and the row reads as it did",
+                AlarmSummary.DayText(openAlarm.Alarm) == "Weekdays", AlarmSummary.DayText(openAlarm.Alarm));
+        }
 
         // ---- At intervals ----
         openAlarm.RepeatKind = AlarmViewModel.RepeatKinds.First(k => k.Key == AlarmSchedule.IntervalKind);
@@ -7797,6 +7874,217 @@ if (entry is not null)
             openAlarm.EveryMinutes == 180, $"{openAlarm.EveryMinutes}");
 
         Capture(alarmWindow, "alarm-recurrence");
+
+        // ---- Monthly, on a date ----
+        //
+        // Driven through the controls rather than the view model: a picker bound
+        // one way has sat blank here before while every view-model check passed.
+        {
+            ComboBox Combo(string name) => alarmWindow.GetVisualDescendants().OfType<ComboBox>()
+                .First(c => c.Name == name);
+
+            var kindBox = Combo("RepeatKind");
+            kindBox.SelectedItem = AlarmViewModel.RepeatKinds.First(k => k.Key == AlarmSchedule.MonthlyKind);
+            Pump();
+
+            Check("choosing monthly on a date reaches the file",
+                Stored(dataDir).Schedule.Kind == AlarmSchedule.MonthlyKind
+                && Stored(dataDir).Schedule.IsSupported, Stored(dataDir).Schedule.Kind);
+            Check("and it starts on today's date, not the 1st",
+                Stored(dataDir).Schedule.DayOfMonth == DateTime.Today.Day
+                || Stored(dataDir).Schedule.DayOfMonth == openAlarm.MonthDay.Value,
+                $"{Stored(dataDir).Schedule.DayOfMonth}");
+            Check("it keeps the time of day, as the other repeats do",
+                Stored(dataDir).Schedule.TimeOfDay is not null && openAlarm.ShowsTimeOfDay);
+            Check("it drops the interval it used to be",
+                Stored(dataDir).Schedule.EveryMinutes is null);
+
+            var dayBox = Combo("MonthDay");
+            Check("the day picker is on screen and shows the stored day",
+                dayBox.IsEffectivelyVisible
+                && (dayBox.SelectedItem as AlarmNumberChoice)?.Value == Stored(dataDir).Schedule.DayOfMonth,
+                $"{dayBox.IsEffectivelyVisible} / {dayBox.SelectedItem}");
+            Check("while the weekday pickers are not",
+                !Combo("MonthWeek").IsEffectivelyVisible && !Combo("MonthWeekday").IsEffectivelyVisible);
+
+            dayBox.SelectedItem = AlarmViewModel.MonthDays.First(d => d.Value == 31);
+            Pump();
+
+            var note = alarmWindow.GetVisualDescendants().OfType<TextBlock>()
+                .First(t => t.Name == "MonthDayNote");
+
+            Check("picking the 31st reaches the file", Stored(dataDir).Schedule.DayOfMonth == 31);
+            Check("and says what happens in a shorter month",
+                note.IsEffectivelyVisible && note.Text!.Contains("31st") && note.Text.Contains("last day"),
+                $"{note.IsEffectivelyVisible} {note.Text}");
+            Check("the row reads it as a rule",
+                AlarmSummary.DayText(openAlarm.Alarm) == "Monthly on the 31st",
+                AlarmSummary.DayText(openAlarm.Alarm));
+
+            Capture(alarmWindow, "alarm-monthly-date");
+
+            dayBox.SelectedItem = AlarmViewModel.MonthDays.First(d => d.Value == 14);
+            Pump();
+            Check("a day every month has needs no note", !note.IsEffectivelyVisible);
+
+            dayBox.SelectedItem = AlarmViewModel.MonthDays.First(d => d.Value == AlarmSchedule.Last);
+            Pump();
+            Check("the last day is its own choice, stored as -1",
+                Stored(dataDir).Schedule.DayOfMonth == AlarmSchedule.Last
+                && AlarmSummary.DayText(openAlarm.Alarm) == "Last day of the month",
+                AlarmSummary.DayText(openAlarm.Alarm));
+            Check("and needs no note either — it is always there", !note.IsEffectivelyVisible);
+
+            // ---- A repeat switched off by hand stays off when edited ----
+            //
+            // Only an alarm that switched *itself* off comes back with an edit.
+            // A repeat that has rung carries an outcome like a spent one-off
+            // does, and reading the outcome alone switched a daily alarm somebody
+            // had turned off back on the moment they touched its time.
+            openAlarm.Alarm.Outcome = AlarmOutcome.Rang;
+            openAlarm.IsEnabled = false;
+            Pump();
+            Check("precondition: a repeat that has rung, switched off by hand",
+                !Stored(dataDir).IsEnabled && openAlarm.Alarm.IsSpent);
+
+            dayBox.SelectedItem = AlarmViewModel.MonthDays.First(d => d.Value == 14);
+            Pump();
+            Check("editing it leaves it off",
+                !openAlarm.IsEnabled && !Stored(dataDir).IsEnabled);
+
+            openAlarm.IsEnabled = true;
+            Pump();
+            Check("and the switch still turns it back on",
+                openAlarm.IsEnabled && Stored(dataDir).IsEnabled);
+
+            // ---- Monthly, on a weekday ----
+            kindBox.SelectedItem = AlarmViewModel.RepeatKinds.First(k => k.Key == AlarmSchedule.MonthlyWeekdayKind);
+            Pump();
+
+            Check("choosing monthly on a weekday reaches the file",
+                Stored(dataDir).Schedule.Kind == AlarmSchedule.MonthlyWeekdayKind
+                && Stored(dataDir).Schedule.IsSupported, Stored(dataDir).Schedule.Kind);
+            Check("and does not carry the date it used to be on",
+                Stored(dataDir).Schedule.DayOfMonth is null, $"{Stored(dataDir).Schedule.DayOfMonth}");
+            Check("the day picker gives way to the weekday pair",
+                !dayBox.IsEffectivelyVisible && Combo("MonthWeek").IsEffectivelyVisible
+                && Combo("MonthWeekday").IsEffectivelyVisible);
+
+            Combo("MonthWeek").SelectedItem = AlarmViewModel.Weeks.First(w => w.Value == AlarmSchedule.Last);
+            Combo("MonthWeekday").SelectedItem = AlarmViewModel.MonthWeekdays.First(w => w.Value == (int)DayOfWeek.Friday);
+            Pump();
+
+            Check("the last Friday reaches the file",
+                Stored(dataDir).Schedule is { Week: AlarmSchedule.Last, Weekday: 5 },
+                $"{Stored(dataDir).Schedule.Week} {Stored(dataDir).Schedule.Weekday}");
+            Check("and the row says it the way people do",
+                AlarmSummary.DayText(openAlarm.Alarm) == "Last Friday of the month",
+                AlarmSummary.DayText(openAlarm.Alarm));
+            Check("the boxes show it too",
+                (Combo("MonthWeek").SelectedItem as AlarmNumberChoice)?.Text == "last"
+                && (Combo("MonthWeekday").SelectedItem as AlarmNumberChoice)?.Value == 5,
+                $"{Combo("MonthWeek").SelectedItem} {Combo("MonthWeekday").SelectedItem}");
+
+            // Reopened, the screen must come back showing what is stored rather
+            // than today's defaults.
+            {
+                var reopenedMonthly = new AlarmViewModel(openAlarm.Alarm, alarmVm.Alarms, alarmVm);
+                Check("reopening shows the stored week and weekday, not today's",
+                    reopenedMonthly.Week.Value == AlarmSchedule.Last && reopenedMonthly.MonthWeekday.Value == 5
+                    && reopenedMonthly.RepeatKind.Key == AlarmSchedule.MonthlyWeekdayKind,
+                    $"{reopenedMonthly.Week} {reopenedMonthly.MonthWeekday} {reopenedMonthly.RepeatKind}");
+                reopenedMonthly.Dispose();
+            }
+
+            Capture(alarmWindow, "alarm-monthly-weekday");
+
+            // ---- Until a date ----
+            var endSwitch = alarmWindow.GetVisualDescendants().OfType<ToggleSwitch>()
+                .First(t => t.Name == "EndsOnDate");
+            var endPick = alarmWindow.GetVisualDescendants().OfType<DatePicker>()
+                .First(d => d.Name == "EndDatePick");
+
+            Check("a repeat offers an end date", endSwitch.IsEffectivelyVisible);
+            Check("starting with none, and no picker on screen",
+                endSwitch.IsChecked == false && !endPick.IsEffectivelyVisible
+                && Stored(dataDir).Schedule.Until is null);
+
+            endSwitch.IsChecked = true;
+            Pump();
+
+            Check("switching it on writes an end date and shows the picker",
+                Stored(dataDir).Schedule.Until is not null && endPick.IsEffectivelyVisible,
+                $"{Stored(dataDir).Schedule.Until}");
+
+            // Through the picker itself, which is where the nullable-binding trap
+            // lives: setting the view model never touches the binding.
+            var later = DateTime.Today.AddMonths(3);
+            endPick.SelectedDate = new DateTimeOffset(later);
+            Pump();
+
+            Check("a date picked on the control reaches the file",
+                Stored(dataDir).Schedule.Until == DateOnly.FromDateTime(later),
+                $"{Stored(dataDir).Schedule.Until}");
+            Check("without complaint from the binding",
+                !DataValidationErrors.GetHasErrors(endPick));
+            Check("and the row names it",
+                AlarmSummary.DayText(openAlarm.Alarm).StartsWith("Last Friday of the month until "),
+                AlarmSummary.DayText(openAlarm.Alarm));
+            Check("an end with time left says nothing is wrong", openAlarm.ScheduleWarning is null,
+                openAlarm.ScheduleWarning);
+
+            Capture(alarmWindow, "alarm-until");
+
+            // An end already behind us: said on the screen, as the thing to change.
+            endPick.SelectedDate = new DateTimeOffset(DateTime.Today.AddDays(-2));
+            Pump();
+
+            Check("an end date in the past is warned about",
+                openAlarm.ScheduleWarning is not null
+                && AlarmOccurrence.HasEnded(Stored(dataDir).Schedule, DateTimeOffset.Now),
+                openAlarm.ScheduleWarning);
+            Check("and the alarm reads as ended",
+                AlarmSummary.SummaryText(openAlarm.Alarm).EndsWith("Ended"),
+                AlarmSummary.SummaryText(openAlarm.Alarm));
+
+            // As though its last ring had switched it off.
+            openAlarm.Alarm.Outcome = AlarmOutcome.Rang;
+            openAlarm.Alarm.IsEnabled = false;
+            openAlarm.IsEnabled = false;
+            Pump();
+
+            var ownSwitch = alarmWindow.GetVisualDescendants().OfType<ToggleSwitch>()
+                .First(t => t.Name == "AlarmEnabled");
+
+            ownSwitch.IsChecked = true;
+            Pump();
+
+            Check("an ended alarm's switch refuses, on the control",
+                ownSwitch.IsChecked == false && !openAlarm.IsEnabled && !Stored(dataDir).IsEnabled,
+                $"{ownSwitch.IsChecked}");
+            Check("naming the end date as the reason",
+                openAlarm.StatusMessage == AlarmSummary.EndPassed, openAlarm.StatusMessage);
+
+            // Moving the end on is the way out, and it arms the alarm by itself
+            // — the same as picking a new day for a spent one-off.
+            endPick.SelectedDate = new DateTimeOffset(later);
+            Pump();
+            Check("moving the end date on arms it again without the switch",
+                openAlarm.IsEnabled && Stored(dataDir).IsEnabled && ownSwitch.IsChecked == true,
+                $"{openAlarm.IsEnabled} {ownSwitch.IsChecked}");
+
+            endSwitch.IsChecked = false;
+            Pump();
+            Check("switching the end off takes it out of the file",
+                Stored(dataDir).Schedule.Until is null && !endPick.IsEffectivelyVisible);
+
+            // A one-off has no end to offer.
+            kindBox.SelectedItem = AlarmViewModel.RepeatKinds.First(k => k.Key == AlarmSchedule.OnceKind);
+            Pump();
+            Check("a one-off offers no end date", !endSwitch.IsEffectivelyVisible && !openAlarm.ShowsEndDate);
+            Check("and the monthly fields leave the file with it",
+                Stored(dataDir).Schedule is { DayOfMonth: null, Week: null, Weekday: null, Until: null });
+        }
 
         // Back to a one-off for the tests below, which are about deletion.
         openAlarm.RepeatKind = AlarmViewModel.RepeatKinds.First(k => k.Key == AlarmSchedule.OnceKind);
