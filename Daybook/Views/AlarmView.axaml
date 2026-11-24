@@ -153,7 +153,14 @@
                      the same as the rows on the alarm list. -->
                 <Border Classes="card" Padding="24" Name="AlarmForm">
                     <StackPanel Spacing="20">
-                        <StackPanel Orientation="Horizontal" Spacing="12">
+                        <!-- The whole row goes when there is no time of day, not just
+                             what is in it. Left in with its contents hidden, it was an
+                             empty row the form still put its 20 px of spacing after —
+                             a gap at the top of every interval alarm. The date shows
+                             only for a one-off, which always has a time, so this one
+                             condition covers both. -->
+                        <StackPanel Orientation="Horizontal" Spacing="12" Name="TimeRow"
+                                    IsVisible="{Binding ShowsTimeOfDay}">
                             <StackPanel Spacing="6">
                                 <!-- Hidden for an interval, which has no time of day —
                                      "every three hours" starts when you set it, and a
@@ -206,7 +213,7 @@
                         </StackPanel>
 
                         <StackPanel Spacing="6">
-                            <TextBlock Classes="muted" Text="How often" />
+                            <TextBlock Classes="muted" Text="How often" Name="HowOftenLabel" />
                             <StackPanel Orientation="Horizontal" Spacing="10">
                                 <ComboBox ItemsSource="{Binding RepeatKinds}"
                                           SelectedItem="{Binding RepeatKind}"

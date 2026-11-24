@@ -7829,6 +7829,18 @@ if (entry is not null)
         Check("an interval hides the time of day, which it has no use for",
             !openAlarm.ShowsTimeOfDay && openAlarm.ShowsInterval);
 
+        // And leaves no gap where it was: "How often" sits at the top of the
+        // card, inside its 24 px padding, rather than 20 px further down under
+        // an empty row.
+        {
+            Pump();
+            var form = alarmWindow.GetVisualDescendants().OfType<Border>().First(b => b.Name == "AlarmForm");
+            var label = alarmWindow.GetVisualDescendants().OfType<TextBlock>().First(t => t.Name == "HowOftenLabel");
+            var top = label.TranslatePoint(new Point(0, 0), form)?.Y ?? -1;
+            Check("with no gap above How often",
+                top >= 23 && top <= 25, $"{top:0} px from the top of the card");
+        }
+
         // Reported from the real app: choosing this mode rang the alarm on the
         // spot, and so did every change to the number. Driven through the shell
         // rather than the scheduler, because what the user saw was the banner.
