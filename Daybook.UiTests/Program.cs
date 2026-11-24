@@ -7873,6 +7873,76 @@ if (entry is not null)
         Check("until the field is left, when it settles back",
             openAlarm.EveryMinutes == 180, $"{openAlarm.EveryMinutes}");
 
+        // ---- Starting at a chosen time ----
+        //
+        // Through the switch and the picker themselves. Midnight is the start
+        // because it has always passed today, so the next ring is a sum that
+        // does not depend on when the harness runs.
+        {
+            var startOn = alarmWindow.GetVisualDescendants().OfType<ToggleSwitch>().First(t => t.Name == "StartsAtOn");
+            var startPick = alarmWindow.GetVisualDescendants().OfType<TimePicker>().First(t => t.Name == "StartTimePick");
+            var nextLine = alarmWindow.GetVisualDescendants().OfType<TextBlock>().First(t => t.Name == "WeeksNext");
+
+            Check("an interval offers a start time, off to begin with",
+                startOn.IsEffectivelyVisible && startOn.IsChecked == false && !startPick.IsEffectivelyVisible
+                && Stored(dataDir).Schedule.StartsAt is null);
+
+            startOn.IsChecked = true;
+            startPick.SelectedTime = TimeSpan.Zero;
+            Pump();
+
+            DateTimeOffset NextOnRhythm(int gapMinutes)
+            {
+                var midnight = new DateTimeOffset(DateTime.Today, TimeZoneInfo.Local.GetUtcOffset(DateTime.Today));
+                var gap = TimeSpan.FromMinutes(gapMinutes);
+                return midnight + gap * (Math.Floor((DateTimeOffset.Now - midnight) / gap) + 1);
+            }
+
+            Check("a start picked on the control reaches the file",
+                Stored(dataDir).Schedule.StartsAt?.ToLocalTime().TimeOfDay == TimeSpan.Zero
+                && !DataValidationErrors.GetHasErrors(startPick),
+                $"{Stored(dataDir).Schedule.StartsAt}");
+            Check("and the next ring falls on its rhythm — the next multiple of three hours from midnight",
+                AlarmOccurrence.Next(Stored(dataDir).Schedule, DateTimeOffset.Now) == NextOnRhythm(180),
+                $"{AlarmOccurrence.Next(Stored(dataDir).Schedule, DateTimeOffset.Now)} vs {NextOnRhythm(180)}");
+            Check("which the screen spells out",
+                nextLine.IsEffectivelyVisible
+                && nextLine.Text == (NextOnRhythm(180).Date == DateTime.Today
+                    ? $"Next at {NextOnRhythm(180):h:mm tt}"
+                    : $"Next at {NextOnRhythm(180):h:mm tt} on {NextOnRhythm(180):dddd d MMMM}"),
+                nextLine.Text);
+            Check("and the row says where it starts",
+                AlarmSummary.DayText(openAlarm.Alarm) == "Every 3 hours from 12:00 AM",
+                AlarmSummary.DayText(openAlarm.Alarm));
+
+            // A new gap keeps the start: the rhythm is recomputed from it. The
+            // gap is chosen so the right answer differs from the wrong one — the
+            // old rhythm's last mark plus the new gap. With 3 h to 2 h those
+            // agree every six hours, and a test run then proved nothing.
+            var oldMark = NextOnRhythm(180) - TimeSpan.FromMinutes(180);
+            var newGap = new[] { 100, 140, 7 }.First(g => oldMark + TimeSpan.FromMinutes(g) != NextOnRhythm(g));
+            Check("precondition: the new rhythm and the old one plus a gap disagree",
+                oldMark + TimeSpan.FromMinutes(newGap) != NextOnRhythm(newGap), $"{newGap}");
+
+            openAlarm.EveryMinutes = newGap;
+            Pump();
+            Check("changing the gap keeps the start and moves to the new rhythm",
+                AlarmOccurrence.Next(Stored(dataDir).Schedule, DateTimeOffset.Now) == NextOnRhythm(newGap),
+                $"{AlarmOccurrence.Next(Stored(dataDir).Schedule, DateTimeOffset.Now)} vs {NextOnRhythm(newGap)}");
+
+            Capture(alarmWindow, "alarm-interval-start");
+
+            openAlarm.EveryMinutes = 180;
+            startOn.IsChecked = false;
+            Pump();
+            Check("switching the start off takes it out of the file and hides the picker",
+                Stored(dataDir).Schedule.StartsAt is null && !startPick.IsEffectivelyVisible
+                && !nextLine.IsEffectivelyVisible);
+            Check("and the interval counts from now again",
+                AlarmSummary.DayText(openAlarm.Alarm) == "Every 3 hours",
+                AlarmSummary.DayText(openAlarm.Alarm));
+        }
+
         Capture(alarmWindow, "alarm-recurrence");
 
         // ---- Monthly, on a date ----

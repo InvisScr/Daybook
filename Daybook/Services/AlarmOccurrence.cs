@@ -315,6 +315,25 @@ public static class AlarmOccurrence
         && at <= now;
 
     /// <summary>
+    /// Where an interval's anchor goes so that it rings on the rhythm of
+    /// <paramref name="start"/>: the last point of start, start + gap, start +
+    /// 2 × gap… at or before <paramref name="now"/> — or, with the start still
+    /// ahead, the point one or more gaps before it.
+    ///
+    /// The anchor is the starting line, and the first ring is one gap after it,
+    /// so this puts the next ring on the next point of the rhythm: a start of
+    /// 8:00 every three hours, set at 7:00, rings at 8:00; set at 10:30, rings at
+    /// 11:00, with nothing before 10:30 owed as missed.
+    /// </summary>
+    public static DateTimeOffset IntervalAnchor(DateTimeOffset start, TimeSpan every, DateTimeOffset now)
+    {
+        if (every <= TimeSpan.Zero) return now;
+
+        var gaps = Math.Floor((now - start) / every);
+        return start + every * gaps;
+    }
+
+    /// <summary>
     /// True for a repeat whose end date leaves it nothing more to go off for —
     /// an alarm that cannot be armed as it stands, and needs a later end date
     /// or none.

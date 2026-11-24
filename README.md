@@ -82,7 +82,9 @@ go off:
 - **every day**
 - **on certain days**, every week or every few weeks (every 3 weeks on Thursdays)
 - **monthly**, on a date (the 14th) or on a weekday (the last Friday)
-- **at intervals**
+- **at intervals**, counting from when you set it, or from a **starting time**
+  you choose — every 3 hours starting at 8:00 AM rings at 8, 11, 2, 5…; set at
+  10:30, it keeps that rhythm and rings next at 11:00
 
 A repeating alarm stores the rule rather than a date, so an alarm set for 07:00
 is still 07:00 after the clocks change.

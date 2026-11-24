@@ -286,6 +286,31 @@
                                             Name="WeeksFromPick"
                                             IsVisible="{Binding ShowsWeeksFrom}" />
                             </StackPanel>
+                            <!-- An interval's start: the first ring, and the rhythm the
+                                 rest follow. The same blue switch and vanishing picker
+                                 as the other optional dates and times. -->
+                            <StackPanel Orientation="Horizontal" Spacing="12"
+                                        IsVisible="{Binding ShowsStartsAt}">
+                                <ToggleSwitch Name="StartsAtOn" IsChecked="{Binding StartsAtOn}"
+                                              OnContent="" OffContent=""
+                                              VerticalAlignment="Center"
+                                              ToolTip.Tip="Ring on the rhythm of a chosen time">
+                                    <ToggleSwitch.Resources>
+                                        <SolidColorBrush x:Key="ToggleSwitchFillOn" Color="#2F6FD0" />
+                                        <SolidColorBrush x:Key="ToggleSwitchFillOnPointerOver" Color="#6EA8FE" />
+                                        <SolidColorBrush x:Key="ToggleSwitchFillOnPressed" Color="#6EA8FE" />
+                                        <SolidColorBrush x:Key="ToggleSwitchStrokeOn" Color="#2F6FD0" />
+                                        <SolidColorBrush x:Key="ToggleSwitchStrokeOnPointerOver" Color="#6EA8FE" />
+                                        <SolidColorBrush x:Key="ToggleSwitchStrokeOnPressed" Color="#6EA8FE" />
+                                    </ToggleSwitch.Resources>
+                                </ToggleSwitch>
+                                <TextBlock Text="Starting at" VerticalAlignment="Center" />
+                                <TimePicker SelectedTime="{Binding StartTime}"
+                                            Name="StartTimePick"
+                                            ClockIdentifier="12HourClock"
+                                            IsVisible="{Binding StartsAtOn}" />
+                            </StackPanel>
+
                             <TextBlock Text="{Binding NextText}" Name="WeeksNext" Classes="muted"
                                        IsVisible="{Binding NextText, Converter={x:Static ObjectConverters.IsNotNull}}" />
 

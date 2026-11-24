@@ -385,6 +385,28 @@ Only an unrecognised *kind* earns that strip; a known kind with a gap in it name
 the gap. This was found by running the application, not by the harness, which had
 only ever asserted that such a schedule would not fire.
 
+### An interval's starting time
+
+"Every 3 hours starting at 8:00 AM" is the first ring and the rhythm after it:
+8, 11, 2, 5. Set before 8:00, the first ring is 8:00; set at 10:30, the next is
+11:00 — the rhythm holds rather than restarting from the moment of setting, and
+the 8:00 that went by before the alarm was set is not reported missed.
+
+It is stored as `startsAt`, but **that field is only shown back; the rings come
+from `Anchor`**, placed on the rhythm by `AlarmOccurrence.IntervalAnchor` — the
+last point of start, start + gap… at or before the moment of setting. The anchor
+was already the starting line, one gap before the first ring, with nothing
+before it owed as missed, so this needed no new rule. It also means a build
+from before starting times — which reads only the anchor — rings at the same
+times, unlike the end date and the week gap. A test drops `startsAt` and
+checks the same twenty rings come out.
+
+The start is today's date at the chosen time, so a gap that does not divide the
+day keeps its rhythm from that day. Changing the gap recomputes the anchor from
+the start. The rhythm is elapsed time, like every interval: across a clock
+change, "every 3 hours from 8:00" goes on being three hours apart, and so shifts
+by an hour on the wall clock. That is right for something like medication.
+
 ### Snooze
 
 A snooze is **one extra ring on top of the rule**, kept in `snoozedUntil`, and

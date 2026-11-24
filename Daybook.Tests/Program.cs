@@ -4602,6 +4602,79 @@ if (!OperatingSystem.IsWindows())
     }
 }
 
+// ---- Alarms: an interval that starts at a chosen time ----
+{
+    static DateTimeOffset Local(int y, int m, int d, int h, int min)
+    {
+        var local = new DateTime(y, m, d, h, min, 0, DateTimeKind.Unspecified);
+        return new DateTimeOffset(local, TimeZoneInfo.Local.GetUtcOffset(local));
+    }
+
+    var eight = Local(2026, 9, 9, 8, 0);
+    var three = TimeSpan.FromHours(3);
+
+    AlarmSchedule From(DateTimeOffset start, DateTimeOffset setAt) => new()
+    {
+        Kind = AlarmSchedule.IntervalKind,
+        EveryMinutes = 180,
+        StartsAt = start,
+        Anchor = AlarmOccurrence.IntervalAnchor(start, three, setAt),
+    };
+
+    // Set before the start: the start itself is the first ring.
+    var early = From(eight, Local(2026, 9, 9, 7, 0));
+    Check("set at 7:00 to start at 8:00, it first rings at 8:00",
+        AlarmOccurrence.Next(early, Local(2026, 9, 9, 7, 0)) == eight,
+        $"{AlarmOccurrence.Next(early, Local(2026, 9, 9, 7, 0))}");
+    Check("then every three hours after",
+        AlarmOccurrence.Next(early, eight) == Local(2026, 9, 9, 11, 0));
+    Check("and nothing is due before the start",
+        AlarmOccurrence.LatestOnOrBefore(early, Local(2026, 9, 9, 7, 59)) is null);
+
+    // Set after: the rhythm holds, and nothing before the setting is owed.
+    var late = From(eight, Local(2026, 9, 9, 10, 30));
+    Check("set at 10:30 to start at 8:00, it rings next at 11:00, on the rhythm",
+        AlarmOccurrence.Next(late, Local(2026, 9, 9, 10, 30)) == Local(2026, 9, 9, 11, 0),
+        $"{AlarmOccurrence.Next(late, Local(2026, 9, 9, 10, 30))}");
+    Check("and the 8:00 it missed by being set late is not reported",
+        AlarmOccurrence.LatestOnOrBefore(late, Local(2026, 9, 9, 10, 30)) is null);
+
+    // A gap that does not divide the day keeps its rhythm from the start.
+    var five = TimeSpan.FromHours(5);
+    var anchor = AlarmOccurrence.IntervalAnchor(eight, five, Local(2026, 9, 10, 9, 0));
+    var fiveHourly = new AlarmSchedule { Kind = AlarmSchedule.IntervalKind, EveryMinutes = 300, Anchor = anchor };
+    // 8, 13, 18, 23, then 4 and 9 the next morning — set at 9:00, the next is 14:00.
+    Check("five-hourly from yesterday's 8:00, set at 9:00 today, rings next at 14:00",
+        AlarmOccurrence.Next(fiveHourly, Local(2026, 9, 10, 9, 0)) == Local(2026, 9, 10, 14, 0),
+        $"{AlarmOccurrence.Next(fiveHourly, Local(2026, 9, 10, 9, 0))}");
+
+    // Exactly on the start: counted as passed, like a one-off set for now.
+    Check("set at exactly the start, the first ring is one gap on",
+        AlarmOccurrence.Next(From(eight, eight), eight) == Local(2026, 9, 9, 11, 0));
+
+    // The rings come from the anchor alone, which is what keeps an older build
+    // — one that has never heard of startsAt — ringing at the same times.
+    var withoutStart = From(eight, Local(2026, 9, 9, 10, 30));
+    withoutStart.StartsAt = null;
+    {
+        var a = Local(2026, 9, 9, 10, 30);
+        var b = a;
+        var same = true;
+        for (var i = 0; i < 20; i++)
+        {
+            var na = AlarmOccurrence.Next(late, a);
+            var nb = AlarmOccurrence.Next(withoutStart, b);
+            if (na != nb) { same = false; break; }
+            a = na!.Value; b = nb!.Value;
+        }
+        Check("without the start field, the same twenty rings — so older builds ring in rhythm too", same);
+    }
+
+    Check("the rule says where it starts",
+        AlarmSummary.RecurrenceText(late) == $"Every 3 hours from {eight.ToLocalTime():h:mm tt}",
+        AlarmSummary.RecurrenceText(late));
+}
+
 // ---- Alarms: every few weeks ----
 {
     static DateTimeOffset Local(int y, int m, int d, int h, int min)

@@ -181,10 +181,17 @@ public static class AlarmSummary
                 var minutes = schedule.EveryMinutes ?? 0;
 
                 if (minutes <= 0) return "No interval set";
-                if (minutes % 60 != 0) return minutes == 1 ? "Every minute" : $"Every {minutes} min";
 
                 var hours = minutes / 60;
-                return hours == 1 ? "Every hour" : $"Every {hours} hours";
+                var gap = minutes % 60 != 0
+                    ? minutes == 1 ? "Every minute" : $"Every {minutes} min"
+                    : hours == 1 ? "Every hour" : $"Every {hours} hours";
+
+                // The start, when one was chosen, is part of the rule — "Every 3
+                // hours from 8:00 AM" is a different alarm from "Every 3 hours".
+                return schedule.StartsAt is { } from
+                    ? $"{gap} from {from.ToLocalTime():h:mm tt}"
+                    : gap;
             }
 
             case AlarmSchedule.MonthlyKind:

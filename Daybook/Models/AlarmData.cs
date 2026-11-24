@@ -155,6 +155,23 @@ public sealed class AlarmSchedule
     /// <summary>How many weeks apart a weekly alarm is, reading absent as every week.</summary>
     [JsonIgnore] public int WeekGap => EveryWeeks ?? 1;
 
+    /// <summary>
+    /// For <c>interval</c>: the time the user asked it to start at — the first
+    /// ring, and the rhythm the rest follow. Null for an interval that counts
+    /// from when it was set.
+    ///
+    /// <para>
+    /// <strong>Display only; the rings come from <see cref="Anchor"/>.</strong>
+    /// When this is set, the anchor is placed on its rhythm — the last point of
+    /// "8:00, 11:00, 14:00…" at or before the moment of setting — so the next
+    /// ring lands on it. That keeps the rule in one field, keeps the anchor's
+    /// promise that nothing before it is reported missed, and means a build
+    /// from before this rings at the same times, since it reads only the anchor.
+    /// See <see cref="Daybook.Services.AlarmOccurrence.IntervalAnchor"/>.
+    /// </para>
+    /// </summary>
+    [JsonPropertyName("startsAt")] public DateTimeOffset? StartsAt { get; set; }
+
     /// <summary>For <c>interval</c>: the gap, in minutes.</summary>
     [JsonPropertyName("everyMinutes")] public int? EveryMinutes { get; set; }
 

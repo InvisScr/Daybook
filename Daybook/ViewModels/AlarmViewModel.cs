@@ -138,6 +138,13 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
         _repeatKind = RepeatKinds.FirstOrDefault(k => k.Key == alarm.Schedule.Kind) ?? RepeatKinds[0];
         _everyMinutes = alarm.Schedule.EveryMinutes ?? 180;
         _everyWeeks = alarm.Schedule.WeekGap;
+        _startsAtOn = alarm.Schedule.StartsAt is not null;
+
+        // Kept while switched off, so switching back on returns the time you
+        // had. Otherwise the next whole hour: a start is nearly always "on the
+        // hour", and offering the current minute would be offering 10:37.
+        _startTime = alarm.Schedule.StartsAt?.ToLocalTime().TimeOfDay
+            ?? TimeSpan.FromHours(Math.Min(23, DateTime.Now.Hour + 1));
         _weeksFrom = alarm.Schedule.WeeksFrom is { } from
             ? new DateTimeOffset(from.ToDateTime(TimeOnly.MinValue))
             : null;
@@ -285,10 +292,44 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
     /// see the cycle landed on the right weeks — "In 9 days" does not tell you
     /// whether that is the bin week.
     /// </summary>
-    public string? NextText =>
-        ShowsWeeksFrom && AlarmOccurrence.Next(Alarm.Schedule, DateTimeOffset.Now) is { } next
-            ? $"Next on {next.ToLocalTime():dddd d MMMM}"
-            : null;
+    public string? NextText
+    {
+        get
+        {
+            if (AlarmOccurrence.Next(Alarm.Schedule, DateTimeOffset.Now) is not { } next) return null;
+
+            if (ShowsWeeksFrom) return $"Next on {next.ToLocalTime():dddd d MMMM}";
+
+            // For an interval with a start, the time to check is the next ring:
+            // "every three hours from 8:00", set at 10:30, should say 11:00.
+            if (ShowsStartsAt && StartsAtOn)
+                return next.ToLocalTime().Date == DateTime.Today
+                    ? $"Next at {next.ToLocalTime():h:mm tt}"
+                    : $"Next at {next.ToLocalTime():h:mm tt} on {next.ToLocalTime():dddd d MMMM}";
+
+            return null;
+        }
+    }
+
+    // ---- When an interval starts -----------------------------------------
+
+    /// <summary>
+    /// Whether an interval rings on the rhythm of a chosen time, rather than
+    /// counting from the moment it was set. Off unless turned on.
+    /// </summary>
+    [ObservableProperty] private bool _startsAtOn;
+
+    /// <summary>
+    /// The time it starts at. Nullable to match <c>TimePicker.SelectedTime</c>;
+    /// a cleared picker is a half-finished edit and changes nothing.
+    /// </summary>
+    [ObservableProperty] private TimeSpan? _startTime;
+
+    public bool ShowsStartsAt => RepeatKind.Key == AlarmSchedule.IntervalKind;
+
+    partial void OnStartsAtOnChanged(bool value) => Reschedule();
+
+    partial void OnStartTimeChanged(TimeSpan? value) => Reschedule();
 
     /// <summary>Set while a default start is being filled in, so filling it in is not an edit of its own.</summary>
     private bool _defaulting;
@@ -404,6 +445,7 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(ShowsWeekdays));
         OnPropertyChanged(nameof(ShowsWeeksFrom));
         OnPropertyChanged(nameof(ShowsInterval));
+        OnPropertyChanged(nameof(ShowsStartsAt));
         OnPropertyChanged(nameof(ShowsMonthDay));
         OnPropertyChanged(nameof(ShowsMonthWeekday));
         OnPropertyChanged(nameof(ShowsEndDate));
@@ -914,6 +956,9 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
         // and the end the alarm had stays until there is a new one.
         if (kind != AlarmSchedule.OnceKind && EndsOnDate && EndDate is null) return;
 
+        // A cleared start picker, the same.
+        if (kind == AlarmSchedule.IntervalKind && StartsAtOn && StartTime is null) return;
+
         // An emptied weeks box is a number being retyped, not a change of gap.
         if (kind == AlarmSchedule.WeeklyKind && EveryWeeks is null) return;
 
@@ -1017,6 +1062,23 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
         // can never reach a round number. The same instinct as the one-off
         // default, which drops seconds so the alarm fires on the minute it says.
         schedule.Anchor = schedule.Repeats ? WholeSecond(DateTimeOffset.Now) : null;
+
+        // An interval with a start rings on its rhythm: the start is today at
+        // the chosen time, and the anchor goes on the rhythm so the next ring
+        // lands on it. The start is written beside the rule only to be shown
+        // back; the anchor is what rings.
+        if (kind == AlarmSchedule.IntervalKind && StartsAtOn && StartTime is { } startTime
+            && schedule.EveryMinutes is { } gapMinutes)
+        {
+            var start = WallClock(DateTime.Today + startTime);
+            schedule.StartsAt = start;
+            schedule.Anchor = AlarmOccurrence.IntervalAnchor(
+                start, TimeSpan.FromMinutes(gapMinutes), DateTimeOffset.Now);
+        }
+        else
+        {
+            schedule.StartsAt = null;
+        }
 
         // Said plainly rather than left as an alarm that looks set and is not:
         // a weekly alarm with no days ticked, or an end date that leaves it
