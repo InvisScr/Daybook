@@ -2727,8 +2727,12 @@ if (!OperatingSystem.IsWindows())
 
     // Old entries keep the offset their own date had, not today's. In a zone
     // with DST that means a January and a July entry disagree — which is the
-    // whole reason the offset is stored per entry.
-    if (TimeZoneInfo.Local.SupportsDaylightSavingTime)
+    // whole reason the offset is stored per entry. Asked of the two dates
+    // themselves, not SupportsDaylightSavingTime: that is true of any zone that
+    // ever had DST — India's, from the 1940s — so it ran this check in zones
+    // where the two offsets are rightly the same.
+    if (TimeZoneInfo.Local.GetUtcOffset(DateTimeOffset.FromUnixTimeMilliseconds(1767139200000))
+        != TimeZoneInfo.Local.GetUtcOffset(DateTimeOffset.FromUnixTimeMilliseconds(1751328000000)))
     {
         var winter = TrackerImport.Parse("""[{"timestamp":1767139200000}]""").Data.Logs.FirstOrDefault();
         var summer = TrackerImport.Parse("""[{"timestamp":1751328000000}]""").Data.Logs.FirstOrDefault();
@@ -5358,8 +5362,14 @@ if (!OperatingSystem.IsWindows())
             == DateTimeOffset.Parse("2026-09-07T20:14:00-06:00"),
         $"{AlarmOccurrence.Next(stale.Schedule, DateTimeOffset.Parse("2026-09-07T19:00:00-06:00"))}");
 
+    // The screen shows the instant in this machine's zone — 8:14 PM in the
+    // zone it was found in, 2:14 AM on a UTC build machine — so the expected
+    // text is worked out from "at" rather than written down. The leftover would
+    // read 7:00 AM, which "at" lands on in no real zone.
+    var staleExpected = DateTimeOffset.Parse("2026-09-07T20:14:00-06:00").ToLocalTime().ToString("h:mm tt");
     Check("not at the hour left behind in a field it does not use",
-        AlarmSummary.TimeText(stale) == "8:14 PM", AlarmSummary.TimeText(stale));
+        AlarmSummary.TimeText(stale) == staleExpected,
+        $"{AlarmSummary.TimeText(stale)}, expected {staleExpected}");
 
     // The other half: a repeat must not keep the one-off's instant either, or
     // the file says two different things about when the alarm goes off.
