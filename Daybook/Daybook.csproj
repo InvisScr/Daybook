@@ -10,6 +10,13 @@
     <RootNamespace>Daybook</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\daybook.ico</ApplicationIcon>
+    <!-- Bump this before tagging a release: the release workflow refuses a
+         tag (v0.1.0) that disagrees with it, so a download can never report
+         a different version from the one it was published as. -->
+    <Version>0.1.0</Version>
+    <Product>Daybook</Product>
+    <Authors>Kylyn</Authors>
+    <Copyright>Copyright (c) 2026 Kylyn</Copyright>
   </PropertyGroup>
 
   <ItemGroup>

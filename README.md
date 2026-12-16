@@ -10,6 +10,24 @@ modes share one window, picked from the rail on the left:
 - **Alarms** — go off at a time and date, with a sound, a desktop notification,
   a banner, or any combination.
 
+## Install
+
+Download `daybook-<version>-linux-x64.tar.gz` from
+[Releases](../../releases), then:
+
+```bash
+tar -xzf daybook-*-linux-x64.tar.gz
+cd daybook-*-linux-x64
+./Daybook
+```
+
+It is a single self-contained executable — no .NET runtime to install — for
+x86-64 Linux. For sound, alarms use whichever of `paplay`, `pw-play`, `aplay`
+or `ffplay` is present; desktop notifications need `notify-send` (most desktops
+ship both).
+
+To run from source instead, with the .NET 10 SDK:
+
 ```bash
 dotnet run --project Daybook
 ```
@@ -267,6 +285,24 @@ dotnet run --project Daybook.UiTests   # drives the real UI headlessly
 Both exit non-zero on failure. The UI harness writes a PNG of every screen to
 `Daybook.UiTests/bin/Debug/net10.0/shots/`, clearing the previous run first.
 
+## Releasing
+
+1. Bump `<Version>` in `Daybook/Daybook.csproj`.
+2. Add a `## [x.y.z]` section to `CHANGELOG.md` — it becomes the release notes.
+3. Commit, then tag and push: `git tag vx.y.z && git push origin vx.y.z`.
+
+The **Release** workflow checks the tag matches the project version, runs both
+harnesses, builds the self-contained tarball and attaches it to a **draft**
+release. Nothing is public until the draft is published on GitHub.
+
+The same build locally:
+
+```bash
+dotnet publish Daybook -c Release -r linux-x64 --self-contained \
+  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
+  -p:EnableCompressionInSingleFile=true -p:DebugType=none -o publish
+```
+
 ## Layout
 
 ```
@@ -307,3 +343,7 @@ has to keep saying SoWrite to find them.
 
 Every design decision, and the reasoning and bugs behind it, is written up in
 [docs/DESIGN.md](docs/DESIGN.md).
+
+## License
+
+[MIT](LICENSE).

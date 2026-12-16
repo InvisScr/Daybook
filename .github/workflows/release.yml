@@ -1,0 +1,90 @@
+# Builds a release when a version tag is pushed:
+#
+#   git tag v0.1.0 && git push origin v0.1.0
+#
+# Runs both test harnesses first, then publishes a self-contained single-file
+# Linux build and attaches it to a *draft* release — nothing is public until
+# the draft is opened on GitHub and published by hand.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Check the tag matches the project version
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          proj=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Daybook/Daybook.csproj | tr -d '\r')
+          echo "tag=$tag project=$proj"
+          if [ "$tag" != "$proj" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match <Version>$proj</Version> in Daybook.csproj"
+            exit 1
+          fi
+          echo "VERSION=$tag" >> "$GITHUB_ENV"
+
+      # `dotnet test` finds nothing to run here: both harnesses are console
+      # programs that exit non-zero on failure.
+      - name: Core tests
+        run: dotnet run --project Daybook.Tests
+
+      - name: UI tests (headless)
+        run: dotnet run --project Daybook.UiTests
+
+      - name: Publish
+        run: |
+          dotnet publish Daybook -c Release -r linux-x64 --self-contained \
+            -p:PublishSingleFile=true \
+            -p:IncludeNativeLibrariesForSelfExtract=true \
+            -p:EnableCompressionInSingleFile=true \
+            -p:DebugType=none \
+            -o publish
+
+      - name: Package
+        run: |
+          name="daybook-$VERSION-linux-x64"
+          mkdir -p "dist/$name"
+          cp publish/Daybook "dist/$name/"
+          cp README.md LICENSE "dist/$name/"
+          cp assets/icons/daybook-icon-128.png "dist/$name/daybook.png"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+          ls -la dist
+
+      # The release body is this version's section of CHANGELOG.md, from its
+      # "## [x.y.z]" heading up to the next one.
+      - name: Release notes
+        run: |
+          awk -v v="$VERSION" '
+            /^## \[/ { if (on) exit; on = index($0, "[" v "]") > 0; next }
+            on' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then
+            echo "::error::CHANGELOG.md has no section for [$VERSION]"
+            exit 1
+          fi
+          cat notes.md
+
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --draft \
+            --title "Daybook $VERSION" \
+            --notes-file notes.md \
+            dist/*.tar.gz dist/*.sha256
