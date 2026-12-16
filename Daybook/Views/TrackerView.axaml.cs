@@ -1,10 +1,13 @@
+using System;
 using System.ComponentModel;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Controls.Primitives;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Daybook.ViewModels;
 
@@ -13,10 +16,10 @@ namespace Daybook.Views;
 /// <summary>
 /// The tracker screen.
 ///
-/// This code-behind exists for two things the markup cannot express: starting
-/// and stopping the view model's one-second tick with the view's own lifetime,
-/// and writing edited text back when a field is left rather than on every
-/// keystroke.
+/// This code-behind exists for things the markup cannot express: starting and
+/// stopping the view model's one-second tick with the view's own lifetime,
+/// writing edited text back when a field is left rather than on every
+/// keystroke, and dragging the weekday strip and settling it on whole days.
 /// </summary>
 public partial class TrackerView : UserControl
 {
@@ -42,6 +45,203 @@ public partial class TrackerView : UserControl
         // Tunnelling, so a press is seen before the control under it handles
         // and marks it handled.
         AddHandler(PointerPressedEvent, OnPressedAnywhere, RoutingStrategies.Tunnel);
+
+        // handledEventsToo: the bars carry tooltips and the scroll viewer has
+        // its own gesture handling, and neither should be able to swallow the
+        // start of a drag.
+        WeekdayScroll.AddHandler(PointerPressedEvent, OnWeekdayPressed,
+            RoutingStrategies.Bubble, handledEventsToo: true);
+        WeekdayScroll.AddHandler(PointerMovedEvent, OnWeekdayMoved,
+            RoutingStrategies.Bubble, handledEventsToo: true);
+        WeekdayScroll.AddHandler(PointerReleasedEvent, OnWeekdayReleased,
+            RoutingStrategies.Bubble, handledEventsToo: true);
+        WeekdayScroll.AddHandler(PointerCaptureLostEvent, OnWeekdayCaptureLost,
+            RoutingStrategies.Bubble, handledEventsToo: true);
+        WeekdayScroll.ScrollChanged += OnWeekdayScrollChanged;
+    }
+
+    // ---- The weekday strip ------------------------------------------------
+    //
+    // Seven days side by side, each half the card wide, scrolled two at a
+    // time. Where the strip sits is the view model's WeekdayStart; this turns
+    // that into a scroll offset, and a drag or a scrollbar move back into it.
+    //
+    // The offsets are not plain multiples of a day's width. Every day but the
+    // first has a 1px divider on its left edge, so scrolling to exactly the
+    // start of a day would leave that divider standing against the card's own
+    // border. Each day is made one pixel more than half the viewport, and the
+    // strip is scrolled one pixel past the day's start: the divider of the
+    // first visible day is then just out of view on the left, the next day's
+    // just out of view on the right, and only the one between the two shown
+    // days remains.
+
+    /// <summary>How far the pointer moves before a press becomes a drag.</summary>
+    private const double DragThreshold = 4;
+
+    /// <summary>
+    /// How far a drag has to carry the strip, as a fraction of a day, to move
+    /// on by a day even if it was let go nearer to where it started. Without
+    /// it, a short deliberate flick springs back, which reads as the drag not
+    /// having worked.
+    /// </summary>
+    private const double FlickFraction = 0.15;
+
+    private IPointer? _dragPointer;
+    private Point _dragOrigin;
+    private double _dragStartOffset;
+    private bool _dragging;
+
+    /// <summary>
+    /// Set while this class moves the strip itself, so the resulting
+    /// ScrollChanged is not mistaken for someone scrolling it.
+    /// </summary>
+    private bool _scrollingToDay;
+
+    /// <summary>The width of one day as laid out — which MinWidth may have made more than half.</summary>
+    internal double WeekdayWidth =>
+        WeekdayStrip.ContainerFromIndex(0) is { Bounds.Width: > 0 } first
+            ? first.Bounds.Width
+            : Math.Ceiling((WeekdayScroll.Viewport.Width + 1) / 2);
+
+    /// <summary>The scroll offset that puts day <paramref name="index"/> at the left.</summary>
+    internal double OffsetForWeekday(int index)
+    {
+        var max = Math.Max(0, WeekdayScroll.Extent.Width - WeekdayScroll.Viewport.Width);
+        var offset = index * WeekdayWidth + (index > 0 ? 1 : 0);
+        return Math.Clamp(offset, 0, max);
+    }
+
+    /// <summary>The day nearest the left of the card at a given offset.</summary>
+    private int WeekdayAt(double offset)
+    {
+        var last = Model?.LastWeekdayStart ?? 5;
+        return Math.Clamp((int)Math.Round((offset - 1) / WeekdayWidth), 0, last);
+    }
+
+    internal void ScrollToWeekday()
+    {
+        if (Model is not { } model || _dragging) return;
+
+        _scrollingToDay = true;
+        try
+        {
+            WeekdayScroll.Offset = new Vector(OffsetForWeekday(model.WeekdayStart), 0);
+        }
+        finally
+        {
+            _scrollingToDay = false;
+        }
+    }
+
+    private void OnWeekdayScrollChanged(object? sender, ScrollChangedEventArgs e)
+    {
+        // The card was resized, opened, or its graphs rebuilt: size the days to
+        // the new viewport and put the strip back on the day it was showing,
+        // once layout has caught up with the new widths.
+        if (e.ViewportDelta.X != 0 || e.ExtentDelta.X != 0)
+        {
+            var viewport = WeekdayScroll.Viewport.Width;
+            if (viewport <= 0) return;
+
+            // Rounded up, so two days always cover the viewport plus the one
+            // pixel the offsets skip — see the note above.
+            var width = Math.Ceiling((viewport + 1) / 2);
+            if (WeekdayStrip.Tag is not double current || current != width)
+                WeekdayStrip.Tag = width;
+
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (Model is { } model)
+                    model.WeekdaysInView = viewport + 1 >= 2 * WeekdayWidth - 0.5 ? 2 : 1;
+                ScrollToWeekday();
+            }, DispatcherPriority.Background);
+            return;
+        }
+
+        // Moved by something other than a drag or this class — the scrollbar,
+        // or a sideways wheel. Left where it was put, but the arrows step on
+        // from the day now nearest the left.
+        if (e.OffsetDelta.X != 0 && !_scrollingToDay && !_dragging && Model is { } m)
+        {
+            var day = WeekdayAt(WeekdayScroll.Offset.X);
+            if (day != m.WeekdayStart)
+            {
+                _scrollingToDay = true;
+                try { m.WeekdayStart = day; }
+                finally { _scrollingToDay = false; }
+            }
+        }
+    }
+
+    private void OnWeekdayPressed(object? sender, PointerPressedEventArgs e)
+    {
+        // The mouse only: touch already pans a scroll viewer by itself. And not
+        // on the scrollbar, which has its own drag.
+        if (e.Pointer.Type == PointerType.Touch) return;
+        if (!e.GetCurrentPoint(WeekdayScroll).Properties.IsLeftButtonPressed) return;
+        if (e.Source is Visual v && v.FindAncestorOfType<ScrollBar>(includeSelf: true) is not null) return;
+
+        _dragPointer = e.Pointer;
+        _dragOrigin = e.GetPosition(WeekdayScroll);
+        _dragStartOffset = WeekdayScroll.Offset.X;
+        _dragging = false;
+    }
+
+    private void OnWeekdayMoved(object? sender, PointerEventArgs e)
+    {
+        if (_dragPointer is null || e.Pointer != _dragPointer) return;
+
+        var dx = e.GetPosition(WeekdayScroll).X - _dragOrigin.X;
+        if (!_dragging)
+        {
+            if (Math.Abs(dx) < DragThreshold) return;
+            _dragging = true;
+            e.Pointer.Capture(WeekdayScroll);
+        }
+
+        var max = Math.Max(0, WeekdayScroll.Extent.Width - WeekdayScroll.Viewport.Width);
+        WeekdayScroll.Offset = new Vector(Math.Clamp(_dragStartOffset - dx, 0, max), 0);
+        e.Handled = true;
+    }
+
+    private void OnWeekdayReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (_dragPointer is null || e.Pointer != _dragPointer) return;
+
+        var wasDragging = _dragging;
+        EndWeekdayDrag();
+        if (!wasDragging) return;
+
+        e.Pointer.Capture(null);
+        e.Handled = true;
+    }
+
+    private void OnWeekdayCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        if (_dragging && e.Pointer == _dragPointer) EndWeekdayDrag();
+    }
+
+    /// <summary>Settles the strip on the nearest day — or the next one along, for a short flick.</summary>
+    private void EndWeekdayDrag()
+    {
+        var wasDragging = _dragging;
+        _dragPointer = null;
+        _dragging = false;
+        if (!wasDragging || Model is not { } model) return;
+
+        var offset = WeekdayScroll.Offset.X;
+        var startDay = WeekdayAt(_dragStartOffset);
+        var day = WeekdayAt(offset);
+        var moved = offset - _dragStartOffset;
+
+        if (day == startDay && Math.Abs(moved) >= WeekdayWidth * FlickFraction)
+            day = Math.Clamp(day + Math.Sign(moved), 0, model.LastWeekdayStart);
+
+        // Assigned, then scrolled explicitly: when the drag ends on the day it
+        // started from, the property does not change and nothing else would
+        // move the strip back into place.
+        model.WeekdayStart = day;
+        ScrollToWeekday();
     }
 
     /// <summary>
@@ -112,6 +312,12 @@ public partial class TrackerView : UserControl
         if (e.PropertyName == nameof(TrackerViewModel.StatusRevision)
             && _subscribedModel?.StatusMessage is not null)
             RestartStatusAnimation();
+
+        // The arrows, or a narrowing window pulling the start back in range.
+        // Not when the change came from the strip itself being scrolled: that
+        // would snap a scrollbar drag to a day under the user's pointer.
+        if (e.PropertyName == nameof(TrackerViewModel.WeekdayStart) && !_scrollingToDay)
+            ScrollToWeekday();
     }
 
     /// <summary>Removes and re-adds the class so even rapid updates restart the cue.</summary>

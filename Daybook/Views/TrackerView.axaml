@@ -101,8 +101,11 @@
              The column carries an explicit MinWidth instead, chosen so that two
              of them are wider than one label. -->
         <DataTemplate x:Key="HourBarStaggeredTemplate" x:DataType="services:HourBar">
+            <!-- The upper label row is 21, not 17 like the lower: it carries a
+                 5px gap above the text, and at 17 that left 12px for 12px text,
+                 which cut the descenders off "pm". -->
             <Grid Margin="1,0" MinWidth="16" ToolTip.Tip="{Binding TotalText}"
-                  RowDefinitions="Auto,Auto,17,17">
+                  RowDefinitions="Auto,Auto,21,17">
                 <TextBlock Grid.Row="0" Text="{Binding TotalText}"
                            Foreground="{DynamicResource AppTextMuted}"
                            FontSize="13" FontWeight="SemiBold" MinHeight="18"
@@ -836,7 +839,11 @@
                     </Grid>
                 </Border>
 
-                <!-- Same hour of day, but only on this weekday and the next.
+                <!-- Same hour of day, but only on one weekday — all seven of
+                     them in a strip, two to the width of the card, starting on
+                     today and tomorrow. Dragged sideways with the mouse or
+                     stepped a day at a time with the arrows; either way it
+                     settles on whole days (see TrackerView.axaml.cs).
 
                      No padding on the card: the horizontal scrollbar belongs on
                      the card's own bottom edge, and card padding would leave it
@@ -845,66 +852,98 @@
                      instead. -->
                 <Border Classes="card" Padding="0">
                     <Grid RowDefinitions="Auto,Auto">
-                        <Grid Grid.Row="0" ColumnDefinitions="*,Auto"
+                        <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto,Auto"
                               Margin="16,16,16,10">
                             <TextBlock Grid.Column="0" Classes="h2"
                                        Text="By weekday" VerticalAlignment="Center" />
-                            <Button Grid.Column="1" Classes="flat"
+                            <Button Grid.Column="1" Classes="flat" Content="←"
+                                    Name="EarlierWeekdayButton"
+                                    IsVisible="{Binding !IsHistoricalCollapsed}"
+                                    Command="{Binding EarlierWeekdayCommand}"
+                                    ToolTip.Tip="Earlier day" />
+                            <Button Grid.Column="2" Classes="flat" Content="→"
+                                    Name="LaterWeekdayButton"
+                                    IsVisible="{Binding !IsHistoricalCollapsed}"
+                                    Command="{Binding LaterWeekdayCommand}"
+                                    ToolTip.Tip="Later day" />
+                            <Button Grid.Column="3" Classes="flat"
                                     Command="{Binding ToggleHistoricalCommand}"
                                     Content="{Binding IsHistoricalCollapsed,
                                               Converter={x:Static sw:Converters.ShowHide}}" />
                         </Grid>
 
-                        <!-- Two 24-column graphs side by side have a floor on how
-                             narrow they go. Labelling every third hour lowers it
-                             a long way, but a small enough window would still
-                             push them past the right edge — so the pair scrolls
-                             sideways inside this card rather than overflowing it.
-                             The vertical scroll is disabled: this is a fixed
+                        <!-- The vertical scroll is disabled: this is a fixed
                              height, and letting it scroll would trap the page's
-                             own wheel events. -->
+                             own wheel events.
+
+                             No padding here either, unlike the all-time graph:
+                             the scroll offsets are whole multiples of a day's
+                             width, and padding would shift every one of them.
+                             Each day carries its own inset instead. -->
                         <ScrollViewer Grid.Row="1" Name="WeekdayScroll"
                                       IsVisible="{Binding !IsHistoricalCollapsed}"
                                       HorizontalScrollBarVisibility="Auto"
                                       VerticalScrollBarVisibility="Disabled"
-                                      Padding="16,0,16,0">
-                            <Grid ColumnDefinitions="*,16,*" Margin="0,0,0,16">
-                                <!-- The outer labels are centred on their own
-                                     columns and so hang past the ends of the
-                                     axis; without this slack the first read
-                                     "2am" and the last was cut in half. -->
-                                <StackPanel Grid.Column="0" Spacing="8" Margin="16,0">
-                                    <TextBlock Text="{Binding TodayWeekdayHeader}"
-                                               Foreground="{DynamicResource AppText}"
-                                               FontSize="14" FontWeight="SemiBold"
-                                               HorizontalAlignment="Center" />
-                                    <ItemsControl ItemsSource="{Binding TodayWeekdayBars}"
-                                                  ClipToBounds="False"
-                                                  ItemsPanel="{StaticResource HourRowUnclipped}"
-                                                  ItemTemplate="{StaticResource HourBarStaggeredTemplate}" />
-                                </StackPanel>
+                                      Cursor="Hand">
+                            <!-- The Tag carries each day's width, set by the
+                                 code-behind from the viewport: half of it, so
+                                 two days fill the card. A binding rather than
+                                 setting each container's Width, because the
+                                 graphs are rebuilt on every entry and fresh
+                                 containers would come back unsized. -->
+                            <ItemsControl Name="WeekdayStrip"
+                                          ItemsSource="{Binding WeekdayGraphs}"
+                                          Margin="0,0,0,16">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <StackPanel Orientation="Horizontal" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:WeekdayGraph">
+                                        <!-- MinWidth is the narrowest a day's
+                                             24 staggered columns go (16 + 2
+                                             each) plus the inset; below that
+                                             one day shows at a time and the
+                                             strip still scrolls. -->
+                                        <Grid ColumnDefinitions="1,*" MinWidth="465"
+                                              Width="{Binding $parent[ItemsControl].Tag}">
+                                            <!-- The days are separate readings
+                                                 of the same axis, and side by
+                                                 side with only white space
+                                                 between them they read as one
+                                                 wide graph. A hairline is
+                                                 enough to say where one ends. -->
+                                            <Border Grid.Column="0"
+                                                    IsVisible="{Binding ShowsDivider}"
+                                                    Background="{DynamicResource AppBorder}" />
 
-                                <!-- The two days are separate readings of the
-                                     same axis, and side by side with only white
-                                     space between them they read as one wide
-                                     graph. A hairline is enough to say where one
-                                     ends. -->
-                                <Border Grid.Column="1" Width="1"
-                                        HorizontalAlignment="Center"
-                                        VerticalAlignment="Stretch"
-                                        Background="{DynamicResource AppBorder}" />
-
-                                <StackPanel Grid.Column="2" Spacing="8" Margin="16,0">
-                                    <TextBlock Text="{Binding NextWeekdayHeader}"
-                                               Foreground="{DynamicResource AppText}"
-                                               FontSize="14" FontWeight="SemiBold"
-                                               HorizontalAlignment="Center" />
-                                    <ItemsControl ItemsSource="{Binding NextWeekdayBars}"
-                                                  ClipToBounds="False"
-                                                  ItemsPanel="{StaticResource HourRowUnclipped}"
-                                                  ItemTemplate="{StaticResource HourBarStaggeredTemplate}" />
-                                </StackPanel>
-                            </Grid>
+                                            <!-- The outer labels are centred on
+                                                 their own columns and so hang
+                                                 past the ends of the axis;
+                                                 without this slack the first
+                                                 read "2am" and the last was cut
+                                                 in half. -->
+                                            <StackPanel Grid.Column="1" Spacing="8" Margin="16,0">
+                                                <StackPanel Orientation="Horizontal" Spacing="8"
+                                                            HorizontalAlignment="Center">
+                                                    <TextBlock Text="{Binding Relative}"
+                                                               IsVisible="{Binding HasRelative}"
+                                                               Foreground="{DynamicResource AppAccent}"
+                                                               FontSize="14" FontWeight="SemiBold" />
+                                                    <TextBlock Text="{Binding Header}"
+                                                               Foreground="{DynamicResource AppText}"
+                                                               FontSize="14" FontWeight="SemiBold" />
+                                                </StackPanel>
+                                                <ItemsControl ItemsSource="{Binding Bars}"
+                                                              ClipToBounds="False"
+                                                              ItemsPanel="{StaticResource HourRowUnclipped}"
+                                                              ItemTemplate="{StaticResource HourBarStaggeredTemplate}" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
                         </ScrollViewer>
                     </Grid>
                 </Border>

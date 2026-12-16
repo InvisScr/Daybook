@@ -4881,12 +4881,23 @@ if (entry is not null)
 
     // ---- Graphs and the month grid ----
     Check("the hour graph has a bar per hour", tracker.AllTimeBars.Count == 24);
-    Check("both weekday graphs are built",
-        tracker.TodayWeekdayBars.Count == 24 && tracker.NextWeekdayBars.Count == 24);
+    Check("all seven weekday graphs are built",
+        tracker.WeekdayGraphs.Count == 7 && tracker.WeekdayGraphs.All(g => g.Bars.Count == 24),
+        string.Join(",", tracker.WeekdayGraphs.Select(g => g.Bars.Count)));
+    Check("the seven are seven different days",
+        tracker.WeekdayGraphs.Select(g => g.Day).Distinct().Count() == 7);
+    Check("today is in the middle, labelled, with yesterday and tomorrow either side",
+        tracker.WeekdayGraphs[TrackerViewModel.WeekdaysBeforeToday].Day == DateTimeOffset.Now.DayOfWeek
+        && tracker.WeekdayGraphs[TrackerViewModel.WeekdaysBeforeToday].Relative == "Today"
+        && tracker.WeekdayGraphs[TrackerViewModel.WeekdaysBeforeToday - 1].Relative == "Yesterday"
+        && tracker.WeekdayGraphs[TrackerViewModel.WeekdaysBeforeToday + 1].Relative == "Tomorrow"
+        && tracker.WeekdayGraphs.Count(g => g.HasRelative) == 3,
+        string.Join(",", tracker.WeekdayGraphs.Select(g => $"{g.Day}/{g.Relative}")));
     Check("the weekday headers name their days and averages",
-        tracker.TodayWeekdayHeader.Contains("day", StringComparison.OrdinalIgnoreCase)
-        && tracker.NextWeekdayHeader.Contains(":", StringComparison.Ordinal),
-        $"{tracker.TodayWeekdayHeader} | {tracker.NextWeekdayHeader}");
+        tracker.WeekdayGraphs.All(g => g.Header.Contains($"{g.Day}s:", StringComparison.Ordinal)),
+        string.Join(" | ", tracker.WeekdayGraphs.Select(g => g.Header)));
+    Check("every day but the first has a divider",
+        !tracker.WeekdayGraphs[0].ShowsDivider && tracker.WeekdayGraphs.Skip(1).All(g => g.ShowsDivider));
 
     Check("the month grid starts on this month",
         tracker.MonthHeader == DateTimeOffset.Now.ToString("MMMM yyyy"), tracker.MonthHeader);
@@ -6142,13 +6153,16 @@ if (entry is not null)
         Pump();
         Capture(trackerWindow, "tracker-weekday");
 
-        // At the normal window size the pair must fit without scrolling. It did
-        // not at first: thinning the hour labels was assumed to make the graphs
-        // narrower, and with uniform columns — every one as wide as the widest
-        // label — it changed nothing at all.
-        Check("the weekday pair fits at the normal window width",
-            weekdayCard.Extent.Width <= weekdayCard.Viewport.Width + 1,
-            $"extent {weekdayCard.Extent.Width:0} vs viewport {weekdayCard.Viewport.Width:0}");
+        // At the normal window size two days must fit side by side — the strip
+        // scrolls by design now, but one day showing where there is room for
+        // two would be the old overflow back. It did overflow at first:
+        // thinning the hour labels was assumed to make the graphs narrower,
+        // and with uniform columns — every one as wide as the widest label — it
+        // changed nothing at all.
+        Check("two weekdays fit side by side at the normal window width",
+            tracker.WeekdaysInView == 2
+            && 2 * weekdayCard.Extent.Width / 7 <= weekdayCard.Viewport.Width + 2,
+            $"day {weekdayCard.Extent.Width / 7:0} vs viewport {weekdayCard.Viewport.Width:0}");
 
         // Scrolled to the very bottom: the last card's own bottom edge has to be
         // reachable. It was not, because the inset was padding on the scroller
@@ -6168,6 +6182,195 @@ if (entry is not null)
             $"offset {content.Offset.Y:0} of {content.Extent.Height - content.Viewport.Height:0}");
 
         Capture(trackerWindow, "tracker-bottom");
+    }
+
+    // ---- The weekday strip: dragged or stepped, and settled on whole days ----
+    {
+        tracker.IsHistoricalCollapsed = false;
+        trackerWindow.Width = 1100;
+        trackerWindow.Height = 700;
+        Pump();
+
+        var view = trackerWindow.GetVisualDescendants().OfType<Daybook.Views.TrackerView>().First();
+        var strip = trackerWindow.GetVisualDescendants().OfType<ScrollViewer>()
+            .First(s => s.Name == "WeekdayScroll");
+        var items = trackerWindow.GetVisualDescendants().OfType<ItemsControl>()
+            .First(i => i.Name == "WeekdayStrip");
+        var earlier = trackerWindow.GetVisualDescendants().OfType<Button>()
+            .First(b => b.Name == "EarlierWeekdayButton");
+        var later = trackerWindow.GetVisualDescendants().OfType<Button>()
+            .First(b => b.Name == "LaterWeekdayButton");
+
+        // The whole card, header included, rather than just the strip.
+        ((strip.Parent?.Parent as Control) ?? strip).BringIntoView();
+        Pump();
+
+        // Where a day sits relative to the card's viewport: 0 is its left edge.
+        double DayX(int index) =>
+            items.ContainerFromIndex(index)!.TranslatePoint(default, strip)!.Value.X;
+        var width = view.WeekdayWidth;
+        bool At(int day) => Math.Abs(strip.Offset.X - view.OffsetForWeekday(day)) < 0.5;
+
+        Check("the strip opens on today", tracker.WeekdayStart == TrackerViewModel.WeekdaysBeforeToday,
+            tracker.WeekdayStart.ToString());
+        Check("two days fit side by side at full width", tracker.WeekdaysInView == 2,
+            tracker.WeekdaysInView.ToString());
+        Check("each day is half the card wide, plus the pixel the offsets skip",
+            Math.Abs(width - Math.Ceiling((strip.Viewport.Width + 1) / 2)) < 0.5,
+            $"{width:0.0} for a {strip.Viewport.Width:0.0} viewport");
+
+        // Geometry, not the property: a strip whose offset was never applied
+        // reports WeekdayStart = 3 just the same while showing Sunday.
+        Check("today is the day at the left of the card, its divider just out of view",
+            Math.Abs(DayX(3) + 1) < 0.5, $"today at {DayX(3):0.0}");
+        Check("tomorrow is beside it, and the day after is just out of view",
+            DayX(4) > 0 && DayX(4) < strip.Viewport.Width
+            && DayX(5) >= strip.Viewport.Width - 0.5,
+            $"tomorrow at {DayX(4):0.0}, the next at {DayX(5):0.0} of {strip.Viewport.Width:0.0}");
+        Capture(trackerWindow, "tracker-weekday-today");
+
+        // The arrows, clicked rather than executed, so a button that is hidden
+        // or not wired up fails here.
+        void Click(Button b)
+        {
+            // The header sits above the strip, and scrolling the strip into view
+            // can leave it under the page's top bar — where a click lands on the
+            // bar instead.
+            b.BringIntoView();
+            Pump();
+            // A disabled button is not hit-testable, so that case is exempt.
+            Check("the arrow is the thing under the pointer",
+                !b.IsEffectivelyEnabled || b.TranslatePoint(new Point(b.Bounds.Width / 2, b.Bounds.Height / 2), trackerWindow) is { } at
+                && trackerWindow.InputHitTest(at) is Visual hit
+                && (hit == b || hit.GetVisualAncestors().Contains(b)));
+            var c = b.TranslatePoint(new Point(b.Bounds.Width / 2, b.Bounds.Height / 2), trackerWindow)!.Value;
+            trackerWindow.MouseDown(c, MouseButton.Left);
+            trackerWindow.MouseUp(c, MouseButton.Left);
+            Pump();
+        }
+
+        Click(later);
+        Check("the later arrow steps a day on", tracker.WeekdayStart == 4 && At(4),
+            $"start {tracker.WeekdayStart}, offset {strip.Offset.X:0.0}");
+        Click(earlier);
+        Click(earlier);
+        Check("the earlier arrow steps back past today", tracker.WeekdayStart == 2 && At(2),
+            $"start {tracker.WeekdayStart}, offset {strip.Offset.X:0.0}");
+        Capture(trackerWindow, "tracker-weekday-earlier");
+
+        Click(earlier);
+        Click(earlier);
+        Check("the strip reaches its first day", tracker.WeekdayStart == 0 && strip.Offset.X == 0,
+            $"start {tracker.WeekdayStart}, offset {strip.Offset.X:0.0}");
+        Check("and the earlier arrow is then disabled", !earlier.IsEffectivelyEnabled);
+        Click(earlier);
+        Check("so clicking it again goes nowhere", tracker.WeekdayStart == 0);
+
+        tracker.WeekdayStart = tracker.LastWeekdayStart;
+        Pump();
+        Check("at the last pair the later arrow is disabled",
+            tracker.WeekdayStart == 5 && !later.IsEffectivelyEnabled && earlier.IsEffectivelyEnabled,
+            $"start {tracker.WeekdayStart}");
+        Check("and the strip is scrolled to its very end",
+            Math.Abs(strip.Offset.X - (strip.Extent.Width - strip.Viewport.Width)) < 0.5,
+            $"{strip.Offset.X:0.0} of {strip.Extent.Width - strip.Viewport.Width:0.0}");
+
+        tracker.WeekdayStart = TrackerViewModel.WeekdaysBeforeToday;
+        Pump();
+
+        // Dragging, through the real pointer stack. Pressed over the graphs, so
+        // a drag that only works on empty card surface fails.
+        var centre = strip.TranslatePoint(
+            new Point(strip.Viewport.Width / 2, strip.Viewport.Height / 2), trackerWindow)!.Value;
+
+        double Drag(double byX, Action? midway = null)
+        {
+            trackerWindow.MouseDown(centre, MouseButton.Left);
+            trackerWindow.MouseMove(centre + new Point(byX / 2, 0));
+            trackerWindow.MouseMove(centre + new Point(byX, 0));
+            Pump();
+            midway?.Invoke();
+            trackerWindow.MouseUp(centre + new Point(byX, 0), MouseButton.Left);
+            Pump();
+            return strip.Offset.X;
+        }
+
+        var before = strip.Offset.X;
+        Drag(-width * 0.6, () => Check("mid-drag, the strip follows the pointer rather than jumping",
+            Math.Abs(strip.Offset.X - (before + width * 0.6)) < 1,
+            $"moved {strip.Offset.X - before:0.0} for a {width * 0.6:0.0} drag"));
+        Check("dragging left more than half a day settles on the next day",
+            tracker.WeekdayStart == 4 && At(4), $"start {tracker.WeekdayStart}, offset {strip.Offset.X:0.0}");
+
+        // 4 − 1.6 = 2.4, nearest 2. (1.4 would be 2.6, nearest 3.)
+        Drag(width * 1.6);
+        Check("dragging right a day and a half and more lands two days back",
+            tracker.WeekdayStart == 2 && At(2), $"start {tracker.WeekdayStart}, offset {strip.Offset.X:0.0}");
+
+        Drag(-width * 0.25);
+        Check("a short flick still moves a day", tracker.WeekdayStart == 3 && At(3),
+            $"start {tracker.WeekdayStart}, offset {strip.Offset.X:0.0}");
+
+        Drag(-width * 0.05);
+        Check("a nudge too small to mean anything springs back", tracker.WeekdayStart == 3 && At(3),
+            $"start {tracker.WeekdayStart}, offset {strip.Offset.X:0.0}");
+
+        Drag(2);
+        Check("a press that hardly moves is not a drag", tracker.WeekdayStart == 3 && At(3),
+            $"start {tracker.WeekdayStart}, offset {strip.Offset.X:0.0}");
+
+        Drag(width * 10);
+        Check("dragging far past the start stops on the first day",
+            tracker.WeekdayStart == 0 && strip.Offset.X == 0,
+            $"start {tracker.WeekdayStart}, offset {strip.Offset.X:0.0}");
+
+        // The scrollbar or a sideways wheel moves the offset directly. It is
+        // left where it was put, but the arrows then step on from there rather
+        // than from wherever the strip last settled.
+        strip.Offset = new Vector(view.OffsetForWeekday(5) - width * 0.2, 0);
+        Pump();
+        Check("scrolling by other means updates which day is at the left, without snapping",
+            tracker.WeekdayStart == 5 && !At(5),
+            $"start {tracker.WeekdayStart}, offset {strip.Offset.X:0.0}");
+        strip.Offset = new Vector(view.OffsetForWeekday(1) + width * 0.2, 0);
+        Pump();
+        Check("in either direction", tracker.WeekdayStart == 1, tracker.WeekdayStart.ToString());
+
+        // A new entry rebuilds every graph; the strip must stay where it was.
+        tracker.WeekdayStart = 4;
+        Pump();
+        var kept = strip.Offset.X;
+        tracker.LogCommand.Execute(null);
+        Pump();
+        Check("logging an entry leaves the strip on the same day",
+            tracker.WeekdayStart == 4 && Math.Abs(strip.Offset.X - kept) < 0.5 && At(4),
+            $"start {tracker.WeekdayStart}, offset {kept:0.0} -> {strip.Offset.X:0.0}");
+
+        // Too narrow for two: one day at a time, and every day reachable.
+        trackerWindow.Width = 720;
+        Pump();
+        Pump();
+        Check("a narrow card shows one day at a time", tracker.WeekdaysInView == 1,
+            tracker.WeekdaysInView.ToString());
+        Check("and keeps the day it was on at the left", tracker.WeekdayStart == 4 && At(4)
+            && Math.Abs(DayX(4) + 1) < 0.5, $"start {tracker.WeekdayStart}, day at {DayX(4):0.0}");
+        tracker.WeekdayStart = 6;
+        Pump();
+        Check("so the last day can be stepped to on its own",
+            later.IsEffectivelyEnabled == false
+            && Math.Abs(strip.Offset.X - (strip.Extent.Width - strip.Viewport.Width)) < 0.5,
+            $"offset {strip.Offset.X:0.0}");
+        Capture(trackerWindow, "tracker-weekday-narrow-last");
+
+        trackerWindow.Width = 1100;
+        Pump();
+        Pump();
+        Check("widening again pulls the start back so two days still fill the card",
+            tracker.WeekdaysInView == 2 && tracker.WeekdayStart == 5 && At(5),
+            $"in view {tracker.WeekdaysInView}, start {tracker.WeekdayStart}");
+
+        tracker.WeekdayStart = TrackerViewModel.WeekdaysBeforeToday;
+        Pump();
     }
 
     // ---- The tray's two "Show" entries ----

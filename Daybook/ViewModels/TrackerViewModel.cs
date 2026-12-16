@@ -1518,12 +1518,56 @@ public partial class TrackerViewModel : ViewModelBase
     private const double WeekdayGraphHeight = 110;
 
     public ObservableCollection<HourBar> AllTimeBars { get; } = new();
-    public ObservableCollection<HourBar> TodayWeekdayBars { get; } = new();
-    public ObservableCollection<HourBar> NextWeekdayBars { get; } = new();
+
+    /// <summary>
+    /// All seven weekdays, in a strip the view scrolls sideways two at a time.
+    /// The strip runs from <see cref="WeekdaysBeforeToday"/> days back to the
+    /// same number ahead, so today sits in the middle: the days just gone are
+    /// one step to the left and the days to come one step to the right, rather
+    /// than yesterday being six steps away at the far end.
+    /// </summary>
+    public ObservableCollection<WeekdayGraph> WeekdayGraphs { get; } = new();
     public ObservableCollection<CalendarDay> MonthDays { get; } = new();
 
-    [ObservableProperty] private string _todayWeekdayHeader = "";
-    [ObservableProperty] private string _nextWeekdayHeader = "";
+    public const int WeekdaysBeforeToday = 3;
+
+    /// <summary>
+    /// Which day of <see cref="WeekdayGraphs"/> is at the left of the card.
+    /// Starts on today, so the card opens on today and tomorrow as it always
+    /// has. Kept here rather than in the view so the arrows can be enabled and
+    /// disabled by binding, and so it survives the graphs being rebuilt.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(EarlierWeekdayCommand))]
+    [NotifyCanExecuteChangedFor(nameof(LaterWeekdayCommand))]
+    private int _weekdayStart = WeekdaysBeforeToday;
+
+    /// <summary>
+    /// How many days the card has room for side by side — two, or one in a
+    /// window too narrow for two. Reported by the view, which is the only thing
+    /// that knows; it sets how far right the strip can go.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(LaterWeekdayCommand))]
+    private int _weekdaysInView = 2;
+
+    public int LastWeekdayStart => 7 - Math.Clamp(WeekdaysInView, 1, 7);
+
+    partial void OnWeekdaysInViewChanged(int value)
+    {
+        if (WeekdayStart > LastWeekdayStart) WeekdayStart = LastWeekdayStart;
+    }
+
+    [RelayCommand(CanExecute = nameof(CanShowEarlierWeekday))]
+    private void EarlierWeekday() => WeekdayStart--;
+
+    private bool CanShowEarlierWeekday() => WeekdayStart > 0;
+
+    [RelayCommand(CanExecute = nameof(CanShowLaterWeekday))]
+    private void LaterWeekday() => WeekdayStart++;
+
+    private bool CanShowLaterWeekday() => WeekdayStart < LastWeekdayStart;
+
     [ObservableProperty] private string _monthHeader = "";
 
     [ObservableProperty] private bool _isDistributionCollapsed;
@@ -1630,21 +1674,21 @@ public partial class TrackerViewModel : ViewModelBase
             TrackerStats.ToBars(
                 TrackerStats.HourlyDistribution(logs, StatWindow.AllTime, now), GraphHeight));
 
-        var today = now.DayOfWeek;
-        var next = (DayOfWeek)(((int)today + 1) % 7);
-
-        // Every hour named, on both graphs. The weekday pair fits them by
+        // Every hour named, on every day. The weekday graphs fit them by
         // staggering the labels onto two lines rather than by abbreviating or
         // dropping any — see the staggered template in the view.
-        Replace(TodayWeekdayBars,
-            TrackerStats.ToBars(TrackerStats.HourlyDistributionFor(logs, today),
-                WeekdayGraphHeight));
-        Replace(NextWeekdayBars,
-            TrackerStats.ToBars(TrackerStats.HourlyDistributionFor(logs, next),
-                WeekdayGraphHeight));
-
-        TodayWeekdayHeader = WeekdayHeader(logs, today, now);
-        NextWeekdayHeader = WeekdayHeader(logs, next, now);
+        Replace(WeekdayGraphs, Enumerable.Range(0, 7).Select(i =>
+        {
+            var offset = i - WeekdaysBeforeToday;
+            var day = (DayOfWeek)(((int)now.DayOfWeek + offset + 7) % 7);
+            return new WeekdayGraph(
+                day,
+                WeekdayHeader(logs, day, now),
+                TrackerStats.ToBars(TrackerStats.HourlyDistributionFor(logs, day),
+                    WeekdayGraphHeight),
+                offset switch { -1 => "Yesterday", 0 => "Today", 1 => "Tomorrow", _ => "" },
+                ShowsDivider: i > 0);
+        }));
     }
 
     private string WeekdayHeader(IReadOnlyList<TrackerLog> logs, DayOfWeek day, DateTimeOffset now)
