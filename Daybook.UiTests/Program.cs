@@ -9134,7 +9134,7 @@ if (entry is not null)
 
         Check("dismissing one takes only that one away", BannersUp() == 2, $"{BannersUp()}");
 
-        var left = ringBanner.GetVisualDescendants().OfType<TextBlock>()
+        var left = ringBanner!.GetVisualDescendants().OfType<TextBlock>()
             .Where(t => t.Name == "AlarmBannerText" && t.IsEffectivelyVisible)
             .Select(t => t.Text ?? "").ToList();
 
