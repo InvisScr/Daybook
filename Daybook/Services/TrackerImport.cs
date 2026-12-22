@@ -43,6 +43,7 @@ public static class TrackerImport
     /// <exception cref="TrackerImportException">The text is not tracker data.</exception>
     public static (TrackerData Data, TrackerImportReport Report) Parse(string json)
     {
+        if (json.Length > 33554432) throw new TrackerImportException("Import exceeds the 32 MiB limit.");
         JsonDocument document;
         try
         {
@@ -83,6 +84,7 @@ public static class TrackerImport
     private static (TrackerData, TrackerImportReport) Build(
         TrackerData data, JsonElement logs, HashSet<string>? knownItemIds)
     {
+        if (logs.GetArrayLength() > TrackerData.MaxLogs) throw new TrackerImportException("Too many entries.");
         var dayMarkers = 0;
         var invalid = 0;
 
@@ -122,7 +124,8 @@ public static class TrackerImport
         }
 
         // Fixes the active item, reattaches orphaned logs, and sorts.
-        data.Normalize();
+        try { data.Normalize(); }
+        catch (System.IO.InvalidDataException ex) { throw new TrackerImportException(ex.Message); }
 
         return (data, new TrackerImportReport(data.Items.Count, data.Logs.Count, dayMarkers, invalid));
     }
@@ -136,6 +139,7 @@ public static class TrackerImport
         if (!root.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
             return null;
 
+        if (items.GetArrayLength() > TrackerData.MaxItems) throw new TrackerImportException("Too many tracker items.");
         var ids = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var element in items.EnumerateArray())

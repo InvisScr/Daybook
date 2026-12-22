@@ -31,9 +31,9 @@
             </StackPanel>
 
             <StackPanel Orientation="Horizontal" Spacing="10">
-                <Button Content="New folder" Classes="primary" Command="{Binding NewFolderCommand}" />
+                <Button Content="New folder" IsEnabled="{Binding !DirectoryUnavailable}" Classes="primary" Command="{Binding NewFolderCommand}" />
                 <Button Content="Password generator" Command="{Binding GeneratePasswordCommand}" />
-                <Button Content="Sort by recent" Classes="flat"
+                <Button Content="Sort by recent" IsEnabled="{Binding !DirectoryUnavailable}" Classes="flat"
                         IsVisible="{Binding CanArrange}"
                         ToolTip.Tip="Put the folders back in most-recently-changed order. Dragging one into place is what stops the list sorting itself."
                         Command="{Binding SortByRecentCommand}" />
@@ -52,11 +52,15 @@
             <StackPanel Spacing="10" Margin="40,0,40,20">
                 <!-- Empty state -->
                 <Border Classes="card" IsVisible="{Binding !HasFolders}" Padding="26">
-                    <StackPanel Spacing="8">
-                        <TextBlock Text="No folders yet" Classes="h2" />
-                        <TextBlock Classes="muted" TextWrapping="Wrap"
-                                   Text="Create a folder to get started. Each folder is a single encrypted file holding its own tabs and documents." />
-                    </StackPanel>
+                    <Panel>
+                        <TextBlock IsVisible="{Binding DirectoryUnavailable}" TextWrapping="Wrap"
+                                   Text="Cannot list this location. Check storage permissions and choose Refresh."/>
+                        <StackPanel Spacing="8" IsVisible="{Binding !DirectoryUnavailable}">
+                            <TextBlock Text="No folders yet" Classes="h2" />
+                            <TextBlock Classes="muted" TextWrapping="Wrap"
+                                       Text="New folders start without a password. To encrypt a folder, choose Folder password before adding private content." />
+                        </StackPanel>
+                    </Panel>
                 </Border>
 
                 <ItemsControl Name="FolderList" ItemsSource="{Binding Folders}">

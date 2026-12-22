@@ -1,8 +1,5 @@
 using System;
 using System.Threading;
-using System.Threading.Tasks;
-
-using Daybook.Models;
 
 namespace Daybook.Services;
 
@@ -10,7 +7,7 @@ namespace Daybook.Services;
 /// Keeps the second copy of the store up to date, without anything having to
 /// remember to ask.
 ///
-/// Driven by <see cref="VaultFileIo.Saved"/>, so it notices every write from
+/// Driven by <see cref="VaultFileIo.Changed"/>, so it notices every write from
 /// every mode, and throttled so a burst of saves — logging an entry, editing a
 /// remark, collapsing a panel — is one copy rather than twenty. The copy itself
 /// runs off the UI thread: the destination may well be a slow or removable
@@ -27,62 +24,99 @@ public sealed class BackupRunner : IDisposable
     private readonly Func<string> _storeDirectory;
     private readonly Func<string?> _mirrorDirectory;
     private readonly TimeSpan _interval;
+    private readonly Guid? _destinationId;
+    private readonly string? _sourceId;
+    private readonly SettingsService? _profile;
 
     /// <summary>Guards against two copies running at once over a slow disk.</summary>
     private readonly SemaphoreSlim _running = new(1, 1);
 
-    private DateTimeOffset _lastCopy = DateTimeOffset.MinValue;
-    private bool _pending;
+    private readonly object _gate = new();
+    private readonly Timer _timer;
+    private DateTimeOffset _next;
+    private long _generation;
+    private long _completed;
     private bool _disposed;
+    public event Action<string?>? StatusChanged;
 
     /// <summary>Set when a copy fails, so the settings screen can say so.</summary>
+    internal DateTimeOffset? LastSuccess { get; private set; }
     public string? LastError { get; private set; }
 
     public BackupRunner(Func<string> storeDirectory, Func<string?> mirrorDirectory,
-        TimeSpan? interval = null)
+        TimeSpan? interval = null, Guid? destinationId = null, string? sourceId = null, SettingsService? profile = null)
     {
         _storeDirectory = storeDirectory;
         _mirrorDirectory = mirrorDirectory;
+        _destinationId = destinationId;
+        _sourceId = sourceId;
+        _profile = profile;
         _interval = interval ?? DefaultInterval;
 
-        VaultFileIo.Saved += OnSaved;
+        _timer = new Timer(_ => Flush());
+        VaultFileIo.Changed += OnChanged;
     }
 
-    private void OnSaved(string path, VaultFile file)
+    private void OnChanged(string path)
     {
-        if (_disposed || _mirrorDirectory() is null) return;
+        lock (_gate)
+        {
+            if (_disposed || _mirrorDirectory() == null
+                || !AppPaths.SamePath(System.IO.Path.GetDirectoryName(path)!, _storeDirectory())) return;
+            _generation++;
+            Schedule();
+        }
+    }
 
-        _pending = true;
+    internal void RequestCopy()
+    {
+        lock (_gate)
+        {
+            if (_disposed || _mirrorDirectory() == null) return;
+            _generation++;
+            Schedule();
+        }
+    }
 
-        if (DateTimeOffset.UtcNow - _lastCopy < _interval) return;
-
-        // Fire and forget: a save must not wait on a copy to a network share.
-        _ = Task.Run(() => CopyNow());
+    private void Schedule()
+    {
+        if (_disposed || _completed == _generation) return;
+        var wait = _next - DateTimeOffset.UtcNow;
+        _timer.Change(wait > TimeSpan.Zero ? wait : TimeSpan.Zero, Timeout.InfiniteTimeSpan);
     }
 
     /// <summary>
     /// Copies the store to the configured location now, whatever the interval
     /// says. Returns what happened, for a caller that asked for it explicitly.
     /// </summary>
-    public (bool Copied, string Message) CopyNow()
+    public (bool Copied, string Message) CopyNow() => Copy(onlyPending: false);
+
+    private (bool Copied, string Message) Copy(bool onlyPending)
     {
-        if (_mirrorDirectory() is not { } destination)
-            return (false, "No second location is set.");
-
-        // An explicit request should finish with the copy up to date even when
-        // a save started the background pass a moment earlier. CopyNow is
-        // already synchronous by contract, so waiting for that pass is less
-        // surprising than making the button fail because it lost a race.
         _running.Wait();
-
         try
         {
-            var count = BackupService.Mirror(_storeDirectory(), destination);
-
-            _lastCopy = DateTimeOffset.UtcNow;
-            _pending = false;
-            LastError = null;
-
+            long generation;
+            lock (_gate)
+            {
+                if (_disposed || _mirrorDirectory() == null) return (false, "No second location is set.");
+                // A manual copy may have completed while a timer or flush
+                // waited here. Do not race its status write with a duplicate
+                // read of the profile. New generations still need a copy.
+                if (onlyPending && _completed == _generation)
+                    return (true, "The copy was already up to date.");
+                generation = _generation;
+            }
+            var destination = _mirrorDirectory() ?? throw new InvalidOperationException("Destination changed.");
+            var count = BackupService.Mirror(_storeDirectory(), destination, _destinationId, _sourceId, _profile);
+            lock (_gate)
+            {
+                if (_mirrorDirectory() == destination) _completed = generation;
+                else throw new InvalidOperationException("Destination changed.");
+                LastError = null;
+                LastSuccess = DateTimeOffset.UtcNow;
+            }
+            StatusChanged?.Invoke(null);
             return (true, count == 0
                 ? "The copy was already up to date."
                 : $"Copied {count} file{(count == 1 ? "" : "s")} to {destination}.");
@@ -90,10 +124,17 @@ public sealed class BackupRunner : IDisposable
         catch (Exception ex)
         {
             LastError = ex.Message;
+            StatusChanged?.Invoke(LastError);
             return (false, $"Could not copy: {ex.Message}");
         }
         finally
         {
+            lock (_gate)
+            {
+                _next = DateTimeOffset.UtcNow + (LastError != null && _interval > TimeSpan.FromMinutes(1)
+                    ? TimeSpan.FromMinutes(1) : _interval);
+                Schedule();
+            }
             _running.Release();
         }
     }
@@ -104,14 +145,20 @@ public sealed class BackupRunner : IDisposable
     /// </summary>
     public void Flush()
     {
-        if (_pending) CopyNow();
+        lock (_gate) { if (_generation == _completed) return; }
+        Copy(onlyPending: true);
     }
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-
-        VaultFileIo.Saved -= OnSaved;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            VaultFileIo.Changed -= OnChanged;
+            _timer.Dispose();
+        }
+        _running.Wait();
+        _running.Release();
     }
 }

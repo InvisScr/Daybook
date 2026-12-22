@@ -42,8 +42,15 @@ public static class AlarmOccurrence
         // sleep — is answered by way of this method or the one below, so a rule
         // that has ended cannot be ended in one place and still running in
         // another.
-        var next = NextIgnoringEnd(schedule, after);
-        return next is { } at && IsPastEnd(schedule, at) ? null : next;
+        try
+        {
+            var next = NextIgnoringEnd(schedule, after);
+            return next is { } at && IsPastEnd(schedule, at) ? null : next;
+        }
+        // Calendar and interval arithmetic can reach the edge of the
+        // representable timeline. Other alarms must still be evaluated.
+        catch (ArgumentOutOfRangeException) { return null; }
+        catch (OverflowException) { return null; }
     }
 
     private static DateTimeOffset? NextIgnoringEnd(AlarmSchedule schedule, DateTimeOffset after)
@@ -63,7 +70,7 @@ public static class AlarmOccurrence
                 // wrong and the tests would have to be clever to catch.
                 // Never earlier than the rule itself starts, so a daily alarm
                 // set at 06:59 does not have an occurrence "yesterday".
-                var from = Later(after, schedule.Anchor?.AddTicks(-1));
+                var from = SearchStart(after, schedule.Anchor);
                 var local = from.ToLocalTime();
 
                 for (var day = 0; day <= LongestWalk(schedule); day++)
@@ -103,7 +110,7 @@ public static class AlarmOccurrence
                 // than going without), so this month's or next month's is always
                 // the answer, and the third is only there so an off-by-one at a
                 // month's edge comes back as null rather than as a wrong date.
-                var from = Later(after, schedule.Anchor?.AddTicks(-1));
+                var from = SearchStart(after, schedule.Anchor);
                 var first = new DateTime(from.ToLocalTime().Year, from.ToLocalTime().Month, 1);
 
                 for (var month = 0; month <= 2; month++)
@@ -134,6 +141,13 @@ public static class AlarmOccurrence
     {
         if (!schedule.IsSupported) return null;
 
+        try { return LatestRepresentable(schedule, moment); }
+        catch (ArgumentOutOfRangeException) { return null; }
+        catch (OverflowException) { return null; }
+    }
+
+    private static DateTimeOffset? LatestRepresentable(AlarmSchedule schedule, DateTimeOffset moment)
+    {
         // Past the end, the most recent occurrence is the last one there was —
         // not none. An alarm that ended on the 30th and is asked about on the
         // 2nd still has the 30th's occurrence, and the scheduler needs it: that
@@ -348,18 +362,25 @@ public static class AlarmOccurrence
     /// rule's first occurrence has ended before it began, though the date
     /// itself may be next week.
     /// </remarks>
-    public static bool HasEnded(AlarmSchedule schedule, DateTimeOffset now) =>
-        schedule.Repeats
-        && schedule.Until is not null
-        && schedule.IsSupported
-        && Next(schedule, now) is null;
+    public static bool HasEnded(AlarmSchedule schedule, DateTimeOffset now)
+    {
+        if (!schedule.Repeats || schedule.Until == null || !schedule.IsSupported) return false;
+        // A failed calendar calculation is not evidence that a rule expired.
+        try
+        {
+            return IsPastEnd(schedule, now)
+                || NextIgnoringEnd(schedule, now) is { } next && IsPastEnd(schedule, next);
+        }
+        catch (ArgumentOutOfRangeException) { return false; }
+        catch (OverflowException) { return false; }
+    }
 
     /// <summary>
     /// The first instant after the end date, or null for a rule with none —
     /// local midnight at the start of the following day.
     /// </summary>
     private static DateTimeOffset? EndOf(AlarmSchedule schedule) =>
-        schedule.Repeats && schedule.Until is { } until
+        schedule.Repeats && schedule.Until is { } until && until != DateOnly.MaxValue
             ? AtWallClock(until.AddDays(1).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero)
             : null;
 
@@ -399,9 +420,10 @@ public static class AlarmOccurrence
         return firstSuch.AddDays(7 * (schedule.Week!.Value - 1));
     }
 
-    /// <summary>The later of two moments, ignoring an absent one.</summary>
-    private static DateTimeOffset Later(DateTimeOffset moment, DateTimeOffset? floor) =>
-        floor is { } f && f > moment ? f : moment;
+    // Next is exclusive, but a future anchor is inclusive. Subtract in UTC
+    // only when there is a representable earlier instant.
+    private static DateTimeOffset SearchStart(DateTimeOffset after, DateTimeOffset? anchor) =>
+        anchor is { } start && start > after ? start.ToUniversalTime().AddTicks(-1) : after;
 
     /// <summary>Whether this schedule fires at all on the given local date.</summary>
     private static bool FallsOn(AlarmSchedule schedule, DateTime date)

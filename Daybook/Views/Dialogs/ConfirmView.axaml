@@ -7,8 +7,10 @@
     <StackPanel Spacing="16">
         <TextBlock Text="{Binding Title}" Classes="h2" />
         <TextBlock Text="{Binding Message}" Classes="muted" TextWrapping="Wrap" />
+        <CheckBox IsVisible="{Binding OptionLabel, Converter={x:Static ObjectConverters.IsNotNull}}"
+                  Content="{Binding OptionLabel}" IsChecked="{Binding OptionSelected, Mode=TwoWay}" />
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-            <Button Content="Cancel" Command="{Binding CancelCommand}"
+            <Button Content="{Binding CancelLabel}" Command="{Binding CancelCommand}"
                     IsVisible="{Binding CanCancel}" />
             <Button Content="{Binding ConfirmLabel}" Classes="destructive"
                     IsVisible="{Binding IsDestructive}"

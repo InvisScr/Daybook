@@ -14,12 +14,35 @@ public partial class DocumentViewModel : ViewModelBase
 {
     private readonly DocumentData _data;
     private SecretKey? _key;
+    private bool _forgotten;
 
     /// <summary>Held separately so a hint set at the same time as a brand-new password survives the flush.</summary>
     private string? _hint;
 
     [ObservableProperty] private string _title;
-    [ObservableProperty] private string _content = "";
+    private string _content = "";
+    internal Func<DocumentViewModel, bool>? CheckEdit { get; set; }
+
+    public string Content
+    {
+        get => _content;
+        set
+        {
+            value ??= "";
+            if (_forgotten || _content == value) return;
+            var previous = _content;
+            _content = value;
+            if (!IsLocked && CheckEdit?.Invoke(this) == false)
+            {
+                _content = previous;
+                OnPropertyChanged();
+                return;
+            }
+            IsDirty = true;
+            OnPropertyChanged(nameof(Preview));
+            OnPropertyChanged();
+        }
+    }
     [ObservableProperty] private bool _isLocked;
     [ObservableProperty] private bool _isDirty;
 
@@ -94,19 +117,31 @@ public partial class DocumentViewModel : ViewModelBase
     /// </summary>
     public bool TryUnlock(string password)
     {
+        if (!PrepareUnlock(password, out var commit, out _)) return false;
+        Dispatcher.UIThread.Invoke(commit!);
+        return true;
+    }
+
+    internal bool PrepareUnlock(string password, out Action? commit, out SecretKey? candidate)
+    {
+        commit = () => { };
+        candidate = null;
+        if (_forgotten) return false;
         if (_data.Protection is null) return true;
         if (!VaultCrypto.TryOpen(
                 _data.Protection, password, BoxContext.Document(_data.Id), out var key, out var text))
             return false;
 
-        Dispatcher.UIThread.Invoke(() =>
+        candidate = key;
+        commit = () =>
         {
+            if (_forgotten) { key?.Dispose(); return; }
             _key?.Dispose();
             _key = key;
             Content = text!;
             IsLocked = false;
             IsDirty = false;
-        });
+        };
 
         return true;
     }
@@ -120,19 +155,43 @@ public partial class DocumentViewModel : ViewModelBase
         if (!IsProtected || IsLocked) return;
 
         Flush();
-        Content = "";
+        DiscardPlaintext();
         _key?.Dispose();
         _key = null;
         IsLocked = true;
         IsDirty = false;
     }
 
+    private void DiscardPlaintext()
+    {
+        // Locking discards a view. It is never a user edit to the sealed body.
+        SetProperty(ref _content, "", nameof(Content));
+        OnPropertyChanged(nameof(Preview));
+    }
+
+    // The parent has already saved its ciphertext. A detached view must not
+    // keep a readable document alive through a stale selection or callback.
+    internal void Forget()
+    {
+        _forgotten = true;
+        CheckEdit = null;
+        _key?.Dispose();
+        _key = null;
+        IsLocked = true;
+        DiscardPlaintext();
+        _data.Content = null;
+        Title = "";
+        _hint = null;
+        OnPropertyChanged(nameof(Hint));
+        IsDirty = false;
+    }
+
     /// <summary>Applies a new password, or removes protection when <paramref name="password"/> is null.</summary>
-    public void SetPassword(string? password, string? hint)
+    public void SetPassword(string? password, string? hint, Func<bool>? commit = null)
     {
         if (IsLocked) throw new InvalidOperationException("Unlock the document before changing its password.");
 
-        _key?.Dispose();
+        var previous = (_key, _hint, _data.Protection, IsProtected);
         if (password is null)
         {
             _key = null;
@@ -149,6 +208,13 @@ public partial class DocumentViewModel : ViewModelBase
         }
 
         IsDirty = true;
+        if (commit != null && !commit())
+        {
+            _key?.Dispose();
+            (_key, _hint, _data.Protection, IsProtected) = previous;
+            Flush();
+        }
+        else previous._key?.Dispose();
         OnPropertyChanged(nameof(Hint));
     }
 
@@ -157,35 +223,33 @@ public partial class DocumentViewModel : ViewModelBase
     /// re-encrypting when protected. A locked document is left untouched so its
     /// existing ciphertext survives the save.
     /// </summary>
-    public DocumentData Flush()
+    public DocumentData Flush() => Write(_data, false);
+
+    internal DocumentData Snapshot(string? title = null) => Write(_data.Copy(), true, title);
+
+    private DocumentData Write(DocumentData data, bool preview, string? title = null)
     {
-        _data.Title = Title;
-        _data.Caret = CaretIndex;
-        _data.ScrollAnchor = ScrollAnchor;
+        data.Title = title ?? Title;
+        data.Caret = CaretIndex;
+        data.ScrollAnchor = ScrollAnchor;
 
         if (IsLocked)
-            return _data;
+            return data;
 
         if (IsProtected && _key is not null)
         {
-            _data.Protection = VaultCrypto.Encrypt(_key, Content, BoxContext.Document(_data.Id), _hint);
-            _data.Content = null;
+            data.Protection = VaultCrypto.Encrypt(_key, Content, BoxContext.Document(data.Id), _hint);
+            data.Content = null;
         }
         else
         {
-            _data.Protection = null;
-            _data.Content = Content;
+            data.Protection = null;
+            data.Content = Content;
         }
 
-        if (IsDirty) _data.Modified = DateTime.UtcNow;
-        IsDirty = false;
-        return _data;
-    }
-
-    partial void OnContentChanged(string value)
-    {
-        IsDirty = true;
-        OnPropertyChanged(nameof(Preview));
+        if (IsDirty || title != null) data.Modified = DateTime.UtcNow;
+        if (!preview) IsDirty = false;
+        return data;
     }
 
     partial void OnTitleChanged(string value) => IsDirty = true;

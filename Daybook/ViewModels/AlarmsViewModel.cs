@@ -41,7 +41,7 @@ public partial class AlarmsViewModel : ViewModelBase
     [RelayCommand]
     private void Open(AlarmCardViewModel? card)
     {
-        if (card is not null) AlarmOpened?.Invoke(card.Alarm);
+        if (!_alarms.IsDisposed && card is not null) AlarmOpened?.Invoke(card.Alarm);
     }
 
     /// <param name="silence">Dismisses a ringing alarm. Null in harnesses that never ring one.</param>
@@ -73,6 +73,15 @@ public partial class AlarmsViewModel : ViewModelBase
     public string? LoadError => _alarms.LoadError;
 
     public bool HasLoadError => LoadError is not null;
+    public bool CanAcknowledgeRecovery => _alarms.CanAcknowledgeRecovery;
+
+    [RelayCommand]
+    private void AcknowledgeRecovery()
+    {
+        if (_alarms.IsDisposed) return;
+        _alarms.AcknowledgeRecovery();
+        Refresh();
+    }
 
     public bool HasAlarms => Alarms.Count > 0;
 
@@ -122,7 +131,7 @@ public partial class AlarmsViewModel : ViewModelBase
         // snapping back under the cursor, and nothing is written for it: a
         // half-finished edit must not choose a setting. CommitWakeGrace settles
         // the box when the field is left.
-        if (value is not { } minutes) return;
+        if (_alarms.IsDisposed || value is not { } minutes) return;
 
         // Whole minutes only, and corrected in the box rather than truncated
         // behind it — a field reading 7.5 that saved 7 would be lying.
@@ -170,7 +179,7 @@ public partial class AlarmsViewModel : ViewModelBase
         Alarms.Clear();
 
         foreach (var alarm in _alarms.Data.Alarms.OrderBy(a => a.Schedule.At ?? DateTimeOffset.MaxValue))
-            Alarms.Add(new AlarmCardViewModel(alarm, OnCardChanged, _silence));
+            Alarms.Add(new AlarmCardViewModel(alarm, OnCardChanged, _silence, _alarms));
 
         RefreshRinging();
         RefreshCounts();
@@ -212,6 +221,7 @@ public partial class AlarmsViewModel : ViewModelBase
         OnPropertyChanged(nameof(Missed));
         OnPropertyChanged(nameof(LoadError));
         OnPropertyChanged(nameof(HasLoadError));
+        OnPropertyChanged(nameof(CanAcknowledgeRecovery));
     }
 
     /// <summary>
@@ -241,6 +251,7 @@ public partial class AlarmsViewModel : ViewModelBase
     [RelayCommand]
     private void NewAlarm()
     {
+        if (_alarms.IsDisposed) return;
         // The next seven o'clock, rather than always tomorrow's. An alarm
         // created for the current minute is already due and would go off before
         // it could be given a time, but tomorrow is too far the other way: an
@@ -282,6 +293,7 @@ public partial class AlarmsViewModel : ViewModelBase
     [RelayCommand]
     private void DismissAllMissed()
     {
+        if (_alarms.IsDisposed) return;
         // Clears the missed report only. The alarm itself keeps its outcome and
         // its schedule — dismissing "you missed four of these" is not a
         // statement about the alarm, only about the summary asking to be read.
@@ -293,5 +305,5 @@ public partial class AlarmsViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    private async Task OpenSettings() => await _host.ShowSettingsAsync();
+    private Task OpenSettings() => _alarms.IsDisposed ? Task.CompletedTask : _host.ShowSettingsAsync();
 }

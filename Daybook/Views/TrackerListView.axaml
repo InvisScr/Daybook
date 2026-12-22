@@ -26,8 +26,8 @@
             </StackPanel>
 
             <StackPanel Orientation="Horizontal" Spacing="10">
-                <Button Content="New tracker" Classes="primary" Command="{Binding NewTrackerCommand}" />
-                <Button Content="Sort by recent" Classes="flat"
+                <Button Content="New tracker" IsEnabled="{Binding !DirectoryUnavailable}" Classes="primary" Command="{Binding NewTrackerCommand}" />
+                <Button Content="Sort by recent" IsEnabled="{Binding !DirectoryUnavailable}" Classes="flat"
                         IsVisible="{Binding CanArrange}"
                         ToolTip.Tip="Put the trackers back in most-recently-changed order. Dragging one into place is what stops the list sorting itself."
                         Command="{Binding SortByRecentCommand}" />
@@ -46,11 +46,15 @@
             <StackPanel Spacing="10" Margin="40,0,40,20">
                 <!-- Empty state -->
                 <Border Classes="card" IsVisible="{Binding !HasTrackers}" Padding="26">
-                    <StackPanel Spacing="8">
-                        <TextBlock Text="No trackers yet" Classes="h2" />
-                        <TextBlock Classes="muted" TextWrapping="Wrap"
-                                   Text="Create a tracker to get started. Each one is a single file with its own items, history, and optional password — one per thing you want to keep count of." />
-                    </StackPanel>
+                    <Panel>
+                        <TextBlock IsVisible="{Binding DirectoryUnavailable}" TextWrapping="Wrap"
+                                   Text="Cannot list this location. Check storage permissions and choose Refresh."/>
+                        <StackPanel Spacing="8" IsVisible="{Binding !DirectoryUnavailable}">
+                            <TextBlock Text="No trackers yet" Classes="h2" />
+                            <TextBlock Classes="muted" TextWrapping="Wrap"
+                                       Text="Create a tracker to get started. Each one is a single file with its own items, history, and optional password — one per thing you want to keep count of." />
+                        </StackPanel>
+                    </Panel>
                 </Border>
 
                 <ItemsControl Name="TrackerList" ItemsSource="{Binding Trackers}">

@@ -81,6 +81,12 @@ public sealed partial class DayEntriesViewModel : DialogViewModelBase
 
     public bool IsEmpty => Entries.Count == 0;
 
+    public override void Cancel()
+    {
+        Entries.Clear();
+        base.Cancel();
+    }
+
     private void Refresh()
     {
         Entries.Clear();

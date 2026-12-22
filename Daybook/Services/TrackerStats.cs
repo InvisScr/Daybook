@@ -446,9 +446,15 @@ public static class TrackerStats
         // usual day has a shape, and an entry logged at 8am says nothing about
         // that morning having been missed: starting at the entry would count the
         // first day as a fraction of a day and inflate every figure built on it.
-        var historyStart = todayStart.AddDays(-ProjectionHistoryDays);
-        var firstDay = new DateTimeOffset(first.Date, first.Offset);
-        if (firstDay > historyStart) historyStart = firstDay;
+        var window = TimeSpan.FromDays(ProjectionHistoryDays);
+        var historyStart = Math.Min(todayStart.Ticks, todayStart.UtcTicks) < window.Ticks
+            ? DateTimeOffset.MinValue : todayStart - window;
+        // Midnight for a valid first-day timestamp can precede UTC year one.
+        if (first > historyStart && first.Date.Ticks >= first.Offset.Ticks)
+        {
+            var firstDay = new DateTimeOffset(first.Date, first.Offset);
+            if (firstDay > historyStart) historyStart = firstDay;
+        }
         var historyDays = Math.Max(MinimumDenominatorDays, (todayStart - historyStart).TotalDays);
 
         var history = all.Where(l => l.Timestamp >= historyStart && l.Timestamp < todayStart).ToList();

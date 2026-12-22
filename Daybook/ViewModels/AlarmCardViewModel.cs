@@ -20,6 +20,7 @@ public partial class AlarmCardViewModel : ObservableObject
 {
     private readonly Action<AlarmCardViewModel> _changed;
     private readonly Action<Alarm>? _silence;
+    private readonly AlarmService? _owner;
 
     /// <summary>Suppresses the write-through while the constructor seeds the row.</summary>
     private bool _loading = true;
@@ -48,9 +49,11 @@ public partial class AlarmCardViewModel : ObservableObject
     /// Dismisses this alarm if it is ringing. Separate from
     /// <paramref name="changed"/> because it is not about persisting anything.
     /// </param>
+    /// <param name="owner">Prevents a retired row from changing a disposed alarm service.</param>
     public AlarmCardViewModel(Alarm alarm, Action<AlarmCardViewModel> changed,
-        Action<Alarm>? silence = null)
+        Action<Alarm>? silence = null, AlarmService? owner = null)
     {
+        _owner = owner;
         Alarm = alarm;
         _changed = changed;
         _silence = silence;
@@ -89,7 +92,7 @@ public partial class AlarmCardViewModel : ObservableObject
 
     partial void OnIsEnabledChanged(bool value)
     {
-        if (_loading || _reverting) return;
+        if (_loading || _reverting || _owner?.IsDisposed == true) return;
 
         // A day that has gone cannot be armed, so the switch winds back and says
         // why. Letting it through instead meant the next tick filed the alarm as

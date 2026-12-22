@@ -307,21 +307,27 @@ public static class ThemeManager
     /// </summary>
     public static void SetCustomThemes(IEnumerable<CustomTheme>? themes)
     {
+        _custom = BuildCustomThemes(themes);
+        Available = BuiltIn.Concat(_custom).ToList();
+    }
+
+    // The preference merger must compare legacy and expanded palettes
+    // without publishing a temporary theme set or modifying the source.
+    internal static List<ThemePalette> BuildCustomThemes(IEnumerable<CustomTheme>? themes)
+    {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var built = new List<ThemePalette>();
 
         foreach (var t in themes ?? Enumerable.Empty<CustomTheme>())
         {
-            var name = t.Name?.Trim();
+            var name = t?.Name?.Trim();
             if (string.IsNullOrEmpty(name) || IsBuiltInName(name) || !seen.Add(name))
                 continue;
 
-            t.Name = name;
-            built.Add(ThemePalette.FromCustom(t));
+            built.Add(ThemePalette.FromCustom(t!) with { Name = name, Key = name });
         }
 
-        _custom = built;
-        Available = BuiltIn.Concat(built).ToList();
+        return built;
     }
 
     public static ThemePalette Resolve(string? key) =>

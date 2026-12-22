@@ -182,7 +182,11 @@ public static class StartupBackground
                 return entry.Bitmap;
             }
 
-            var bitmap = new Bitmap(info.FullName);
+            var bytes = PrivateFile.Read(info.FullName, 32 * 1024 * 1024);
+            using var codec = SkiaSharp.SKCodec.Create(new MemoryStream(bytes));
+            if (codec == null || (long)codec.Info.Width * codec.Info.Height > 16777216) return null;
+            using var stream = new MemoryStream(bytes);
+            var bitmap = new Bitmap(stream);
 
             // Not disposed on eviction: a brush built from it may still be
             // painting a screen, and disposing a bitmap under a live brush

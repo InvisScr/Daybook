@@ -12,12 +12,16 @@ modes share one window, picked from the rail on the left:
 
 ## Install
 
-Download `daybook-<version>-linux-x64.tar.gz` from
-[Releases](../../releases), then:
+Download the Linux x64 archive and its matching `.sha256` file from
+[Releases](../../releases). In the download directory, substitute your
+version below and check that the checksum reports `OK` before extracting.
 
 ```bash
-tar -xzf daybook-*-linux-x64.tar.gz
-cd daybook-*-linux-x64
+version=0.2.0
+name="daybook-$version-linux-x64"
+sha256sum --check --strict "$name.tar.gz.sha256" &&
+tar -xzf "$name.tar.gz" &&
+cd "$name" &&
 ./Daybook
 ```
 
@@ -70,8 +74,10 @@ rejected rather than returning garbage.
 > anywhere stores its documents as readable text. If you are keeping passwords in
 > a folder, set a password on the folder.
 
-Protected items re-lock on close folder, on window close, via **Lock all**, and
-after 10 minutes idle.
+Protected items re-lock on folder close, window close and **Lock all**.
+The default idle timeout is 10 minutes. Setting it to zero disables idle locking.
+Set protection before adding sensitive content. Older backups and exported
+files keep their original protection.
 
 ## Tracker
 
@@ -252,23 +258,26 @@ saves as soon as you change it.
 | Folders (`.swv`), trackers (`.swt`) and alarms (`alarms.json`) | `~/.local/share/Daybook/Folders/` |
 | Preferences and custom themes | `~/.config/Daybook/settings.json` |
 
-Both honour the XDG variables, and both directories are created owner-only —
-vault *contents* are encrypted, but a filename is the folder title. One file per
-folder, written via temp file plus atomic replace, as plain UTF-8 JSON with
-encrypted regions in base64. **Settings → Storage** shows and moves either path;
-**Make portable** puts both in `Data/` beside the executable.
+Both locations honour the XDG variables. Daybook creates its directories with
+owner-only permissions. Folder and tracker filenames and titles remain readable.
+Only password-protected content is encrypted. Daybook writes each file through
+a temporary file and an atomic replacement. **Settings → Storage** shows and
+moves either path. **Make portable** puts both in `Data/` beside the executable.
 
 The window title reads **Daybook** and never names the open folder — window
 titles are readable by other processes.
 
 ## Tray
 
-Minimise sends the window to the tray; close quits. The tray menu carries the
-log action, so you can record without opening the window. With more than one
-tracker it becomes a submenu — one entry per tracker, labelled with its item and
-goal countdown — so an entry always lands in the history you meant. A protected
-tracker is listed but inert: logging into it needs its password, and that needs
-a window.
+Minimise sends the window to the tray when a tray is available. Close quits.
+If Daybook cannot save your last session, restore access to the settings
+location and choose **Retry**. **Exit anyway** can leave the previous session
+on disk, so a different folder or tracker may open next time.
+
+Use the tray log action to record an entry without bringing the window forward.
+With several trackers you can choose one from a submenu. Unlock a protected
+tracker in Daybook first. If an expected tracker is missing or an entry was
+not saved, open the Tracker list and check storage before trying again.
 
 It also carries **Show alarms**, **Snooze alarm** and **Dismiss alarm** — the
 last two enabled only while one is ringing, so a noise that started with the window hidden can be
@@ -278,7 +287,7 @@ the icon's tooltip until it is dismissed.
 ## Tests
 
 ```bash
-dotnet run --project Daybook.Tests     # crypto, storage, stats — ~495 checks
+dotnet run --project Daybook.Tests     # core, storage, compatibility and alarms
 dotnet run --project Daybook.UiTests   # drives the real UI headlessly
 ```
 
@@ -295,10 +304,14 @@ The **Release** workflow checks the tag matches the project version, runs both
 harnesses, builds the self-contained tarball and attaches it to a **draft**
 release. Nothing is public until the draft is published on GitHub.
 
-The same build locally:
+To reproduce the Linux release build locally, use the SDK version in
+`global.json` and run these commands from the repository root.
 
 ```bash
-dotnet publish Daybook -c Release -r linux-x64 --self-contained \
+dotnet restore Daybook -r linux-x64 --locked-mode -p:DaybookReleaseAudit=true \
+  -p:Configuration=Release -p:PublishSingleFile=true -p:SelfContained=true \
+  -p:NuGetLockFilePath=packages.release.lock.json
+dotnet publish Daybook --no-restore -c Release -r linux-x64 --self-contained \
   -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
   -p:EnableCompressionInSingleFile=true -p:DebugType=none -o publish
 ```
@@ -326,8 +339,8 @@ has to keep saying SoWrite to find them.
 ## Known gaps
 
 - Plain text only — no bold/italic or fonts, and no search across documents.
-- The vault crypto has **not had a security review**. It reads correctly, but
-  that is not an audit, and the code is new.
+- The project has regression tests for encrypted files and documented security
+  fixes. The vault encryption has not had an independent external audit.
 - The native export save dialog and the idle timer's own tick are exercised by
   hand; the headless harness cannot reach either.
 - Alarms need `notify-send` for notifications and one of `paplay`, `pw-play`,

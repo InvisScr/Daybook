@@ -13,6 +13,9 @@ using Daybook.Services;
 using Daybook.ViewModels;
 using Daybook.ViewModels.Dialogs;
 
+if (args is ["--mirror-peer", var token, var operation] && Guid.TryParseExact(token, "N", out var peerId))
+    return ReassessmentChecks.MirrorPeer(peerId, operation);
+
 // Keep the test's vault files out of the real user data directory.
 var dataHome = Path.Combine(Path.GetTempPath(), "daybook-ui-" + Guid.NewGuid().ToString("n"));
 Directory.CreateDirectory(dataHome);
@@ -368,6 +371,11 @@ foreach (var asset in new[]
 
 Check("the folder list is painted with the home background",
     PaintsHomeBackground<Daybook.Views.StartupView>(main, "AppStartupBackground"));
+
+Check("first use explains that folder encryption requires setting a password",
+    main.GetVisualDescendants().OfType<TextBlock>().Any(label => label.IsEffectivelyVisible
+        && label.Text?.Contains("without a password") == true
+        && label.Text.Contains("Folder password")));
 
 Capture(main, "startup-empty");
 
@@ -7077,7 +7085,8 @@ if (entry is not null)
         svc.Current.MirrorDirectory = Path.Combine(home, "elsewhere");
 
         var shell = new MainViewModel(svc, paths);
-        shell.ApplyBackupPolicy();
+        Directory.CreateDirectory(svc.Current.MirrorDirectory);
+        shell.ApplyBackupPolicy(enroll: true, PrivateFile.Identity(svc.Current.MirrorDirectory));
 
         var liveStore = shell.Paths.DataDirectory;
         new VaultStore(liveStore).CreateFolder("Worth keeping");
@@ -7175,7 +7184,7 @@ if (entry is not null)
         && !rawSettings.Contains("Private tab name")
         && !rawSettings.Contains("Last private document"));
 
-    var trackerStore = new TrackerStore(paths.DataDirectory);
+    var trackerStore = new TrackerStore(paths.DataDirectory) { LogTrust = sessionSettings };
     var (trackerPath, trackerFile, trackerData) = trackerStore.OpenOrCreateDefault();
     var rememberedItem = new TrackerItem { Name = "Private tracker item" };
     trackerData!.Items.Add(rememberedItem);
@@ -9822,7 +9831,10 @@ if (entry is not null)
 // ---- Alarms: the mode is remembered, and its setting is not clobbered ----
 {
     var restoreHome = Path.Combine(dataHome, "alarms-restore");
-    var restorePaths = AppPaths.Resolve(restoreHome);
+    // The previous scenario deliberately saved zero in the shared profile.
+    // Test first-use defaults with a dedicated, initially absent profile.
+    Directory.CreateDirectory(restoreHome);
+    var restorePaths = AppPaths.WritePointer(null, Path.Join(restoreHome, "prefs.json"), restoreHome);
     var restoreSettings = new SettingsService(restorePaths.SettingsFile);
 
     Check("the wake grace starts at ten minutes",
@@ -9874,6 +9886,8 @@ if (entry is not null)
     Check("while the preference that was changed did take",
         reread.Current.IdleLockMinutes == 7, $"{reread.Current.IdleLockMinutes}");
 }
+
+SecurityChecks.Run(dataHome, (label, passed) => Check(label, passed));
 
 Directory.Delete(dataHome, true);
 

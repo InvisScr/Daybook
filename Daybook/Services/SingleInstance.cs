@@ -54,6 +54,7 @@ public sealed class SingleInstance : IDisposable
         try
         {
             (lockPath, socketPath) = PathsFor(installDirectory);
+            PrivateFile.Check(lockPath);
         }
         catch (Exception)
         {
@@ -189,16 +190,15 @@ public sealed class SingleInstance : IDisposable
 
         var runtime = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
         string dir;
-        if (!string.IsNullOrEmpty(runtime) && Directory.Exists(runtime))
+        if (!string.IsNullOrEmpty(runtime) && PrivateFile.IsPrivateDirectory(runtime))
         {
             dir = runtime;
         }
         else
         {
             dir = Path.Combine(Path.GetTempPath(), $"daybook-{Environment.UserName}");
-            Directory.CreateDirectory(dir);
-            if (!OperatingSystem.IsWindows())
-                File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            VaultFileIo.CreateRestrictedDirectory(dir);
+            if (!PrivateFile.IsPrivateDirectory(dir)) throw new IOException("Unsafe instance directory.");
         }
 
         return (Path.Combine(dir, $"daybook-{hash}.lock"), Path.Combine(dir, $"daybook-{hash}.sock"));

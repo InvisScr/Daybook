@@ -54,6 +54,9 @@ public sealed class TrackerCardViewModel
 /// </summary>
 public partial class TrackerListViewModel : ViewModelBase
 {
+    private readonly EditorSession _actions = new();
+    internal void Retire() => _actions.Revoke(close: true);
+
     private readonly TrackerStore _store;
     private readonly IDialogHost _host;
     private readonly Func<DateTimeOffset>? _clock;
@@ -80,9 +83,12 @@ public partial class TrackerListViewModel : ViewModelBase
 
     public bool HasTrackers => Trackers.Count > 0;
 
+    [ObservableProperty] private bool _directoryUnavailable;
+    private bool _complete;
+
     /// <summary>Reopens a remembered numeric position without persisting its title.</summary>
     public Task OpenAtIndexAsync(int index) =>
-        index >= 0 && index < Trackers.Count ? Open(Trackers[index]) : Task.CompletedTask;
+        _complete && index >= 0 && index < Trackers.Count ? Open(Trackers[index]) : Task.CompletedTask;
 
     /// <summary>Where a tracker sits in the visible list, or -1 if it is not in it.</summary>
     public int IndexOf(string filePath)
@@ -97,8 +103,12 @@ public partial class TrackerListViewModel : ViewModelBase
     [RelayCommand]
     public void Refresh()
     {
+        if (_actions.Closed) return;
         Trackers.Clear();
-        foreach (var entry in _store.List())
+        if (DirectoryUnavailable) _store.Order.Load();
+        var entries = _store.List(out _complete, out var unavailable);
+        DirectoryUnavailable = unavailable;
+        foreach (var entry in entries)
             Trackers.Add(new TrackerCardViewModel(entry));
 
         OnPropertyChanged(nameof(HasTrackers));
@@ -121,6 +131,7 @@ public partial class TrackerListViewModel : ViewModelBase
     /// </summary>
     public bool MoveTracker(TrackerCardViewModel card, int gap)
     {
+        if (_actions.Closed) return false;
         if (!CanArrange)
         {
             StatusMessage = StartupViewModel.SortLockedMessage;
@@ -144,6 +155,7 @@ public partial class TrackerListViewModel : ViewModelBase
     [RelayCommand]
     private void SortByRecent()
     {
+        if (_actions.Closed) return;
         var byRecent = Trackers
             .OrderByDescending(t => t.Entry.Modified)
             .Select(t => t.Entry.FilePath)
@@ -160,11 +172,11 @@ public partial class TrackerListViewModel : ViewModelBase
     [RelayCommand]
     private async Task NewTracker()
     {
-        var name = await _host.ShowDialogAsync(
+        var name = await _actions.ShowAsync(_host,
             new TextPromptViewModel("New tracker", "Tracker name", "",
                 TrackerData.DefaultTitle, "Create")) as string;
 
-        if (name is null) return;
+        if (_actions.Closed || name is null) return;
 
         try
         {
@@ -184,14 +196,14 @@ public partial class TrackerListViewModel : ViewModelBase
     [RelayCommand]
     private async Task Open(TrackerCardViewModel? card)
     {
-        if (card is null || IsBusy) return;
+        if (_actions.Closed || card is null || IsBusy) return;
 
         IsBusy = true;
         try
         {
-            var tracker = await TrackerViewModel.OpenAsync(_store, _host, card.Entry, _clock);
-            if (tracker is not null)
-                TrackerOpened?.Invoke(tracker);
+            var tracker = await TrackerViewModel.OpenAsync(_store, _host, card.Entry, _clock, _actions.Token);
+            if (_actions.Closed) tracker?.Dispose();
+            else if (tracker is not null) TrackerOpened?.Invoke(tracker);
         }
         catch (Exception ex)
         {
@@ -212,20 +224,22 @@ public partial class TrackerListViewModel : ViewModelBase
     {
         if (card is null) return;
 
-        var name = await _host.ShowDialogAsync(
+        var name = await _actions.ShowAsync(_host,
             new TextPromptViewModel("Rename tracker", "Tracker name", card.Title,
                 TrackerData.DefaultTitle, "Rename")) as string;
 
-        if (name is null || name == card.Title) return;
+        if (_actions.Closed || name is null || name == card.Title) return;
 
         try
         {
-            _store.Rename(card.Entry.FilePath, name);
+            _store.Rename(card.Entry.FilePath, name, card.Entry.Revision
+                ?? throw new System.IO.IOException("Refresh the list before renaming."));
             StatusMessage = $"Renamed to “{name}”.";
             Refresh();
         }
         catch (Exception ex)
         {
+            Refresh();
             StatusMessage = $"Could not rename: {ex.Message}";
         }
     }
@@ -235,25 +249,27 @@ public partial class TrackerListViewModel : ViewModelBase
     {
         if (card is null) return;
 
-        var confirmed = await _host.ShowDialogAsync(new ConfirmViewModel(
+        var confirmed = await _actions.ShowAsync(_host, new ConfirmViewModel(
             "Delete tracker",
             $"Permanently delete the tracker “{card.Title}” and its whole history? This cannot be undone.",
             "Delete", isDestructive: true));
 
-        if (confirmed is not true) return;
+        if (_actions.Closed || confirmed is not true) return;
 
         try
         {
-            _store.Delete(card.Entry.FilePath);
+            _store.Delete(card.Entry.FilePath, card.Entry.Revision
+                ?? throw new System.IO.IOException("Refresh the list before deleting."));
             StatusMessage = $"Deleted “{card.Title}”.";
             Refresh();
         }
         catch (Exception ex)
         {
+            Refresh();
             StatusMessage = $"Could not delete: {ex.Message}";
         }
     }
 
     [RelayCommand]
-    private async Task OpenSettings() => await _host.ShowSettingsAsync();
+    private Task OpenSettings() => _actions.Closed ? Task.CompletedTask : _host.ShowSettingsAsync();
 }

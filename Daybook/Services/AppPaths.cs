@@ -22,8 +22,6 @@ public sealed class AppPaths
 {
     public const string PointerFileName = "paths.json";
 
-    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
-
     private static readonly JsonSerializerOptions Json = new()
     {
         WriteIndented = true,
@@ -193,6 +191,10 @@ public sealed class AppPaths
     /// </summary>
     public string? PointerError { get; }
 
+    // With a reserved path even a fallback launch could rewrite the
+    // conflicting file through an alarm heartbeat or a later settings save.
+    public bool RequiresRepair { get; private init; }
+
     private AppPaths(string pointerFile, string dataDirectory, string settingsFile,
         bool dataConfigured, bool settingsConfigured, string? pointerError)
     {
@@ -265,7 +267,7 @@ public sealed class AppPaths
                 // Encoding.UTF8 strips a leading BOM, so a file written by an
                 // editor that insists on one still parses.
                 config = JsonSerializer.Deserialize<PathsConfig>(
-                    File.ReadAllText(pointer, Encoding.UTF8), Json);
+                    PrivateFile.ReadText(pointer, 65536), Json);
 
                 if (config is null) error = $"{PointerFileName} is empty.";
             }
@@ -275,8 +277,23 @@ public sealed class AppPaths
             }
         }
 
-        var data = Absolute(config?.DataDirectory, dir, "dataDirectory", ref error);
-        var settings = Absolute(config?.SettingsFile, dir, "settingsFile", ref error);
+        string? data, settings;
+        var field = "dataDirectory";
+        try
+        {
+            data = Absolute(config?.DataDirectory, dir, field, ref error, config?.LiteralData == true);
+            ValidateTarget(data ?? DefaultDataDirectory, directory: true);
+            field = "settingsFile";
+            settings = Absolute(config?.SettingsFile, dir, field, ref error, config?.LiteralSettings == true);
+            ValidateSettingsLocation(data ?? DefaultDataDirectory, settings ?? DefaultSettingsFile, dir);
+        }
+        catch (Exception ex) when (ex is IOException or ArgumentException or NotSupportedException or UnauthorizedAccessException)
+        {
+            return new AppPaths(pointer, DefaultDataDirectory, DefaultSettingsFile, false, false,
+                $"Daybook stopped before opening storage. {ex.Message}\n\n"
+                + $"Correct {field} in {pointer} and restart Daybook.")
+                { RequiresRepair = true };
+        }
 
         return new AppPaths(
             pointer,
@@ -291,15 +308,16 @@ public sealed class AppPaths
     /// Expands and absolutises a configured path. Returns null for anything
     /// blank or unusable, which the caller reads as "use the default".
     /// </summary>
-    private static string? Absolute(string? value, string appDirectory, string key, ref string? error)
+    private static string? Absolute(string? value, string appDirectory, string key, ref string? error, bool literal)
     {
-        if (string.IsNullOrWhiteSpace(value)) return null;
+        if (string.IsNullOrEmpty(value) || !literal && string.IsNullOrWhiteSpace(value)) return null;
 
         // Expand reports an unresolved reference itself rather than leaving one
         // for a second parser to spot in its output. Re-scanning the expanded
         // string cannot tell a '$' the expander skipped from one it produced,
         // and would reject a directory that genuinely has a dollar in its name.
-        var expanded = Expand(value.Trim(), out var problem);
+        string? problem = null;
+        var expanded = literal ? value : Expand(value.Trim(), out problem);
 
         // Taken literally, a relative "$MYVAULTS/data" becomes a directory
         // actually named "$MYVAULTS" under the application folder, which the
@@ -479,7 +497,7 @@ public sealed class AppPaths
         {
             if (create) Directory.CreateDirectory(directory);
 
-            File.WriteAllText(probe, string.Empty);
+            PrivateFile.Write(probe, string.Empty, replace: false);
             return true;
         }
         catch (Exception)
@@ -519,29 +537,19 @@ public sealed class AppPaths
         // reads back as itself on the next launch rather than as a variable
         // reference — which would send the app to the default location while
         // the files it just moved sat where the user put them.
-        var config = new PathsConfig
-        {
-            DataDirectory = EscapeForStorage(Relativise(dataDirectory, dir)),
-            SettingsFile = EscapeForStorage(Relativise(settingsFile, dir)),
-        };
+        var json = EncodePointer(dataDirectory, settingsFile, dir);
 
         var path = Path.Combine(dir, PointerFileName);
 
         // Nothing configured is expressed as no file at all, so "reset to
         // defaults" leaves the application directory as it was found.
-        if (config.DataDirectory is null && config.SettingsFile is null)
+        if (dataDirectory is null && settingsFile is null)
         {
             if (File.Exists(path)) File.Delete(path);
         }
         else
         {
-            var tmp = path + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(config, Json), Utf8NoBom);
-
-            if (File.Exists(path))
-                File.Replace(tmp, path, null);
-            else
-                File.Move(tmp, path);
+            PrivateFile.Write(path, json);
         }
 
         return new AppPaths(
@@ -551,6 +559,98 @@ public sealed class AppPaths
             dataDirectory is not null,
             settingsFile is not null,
             null);
+    }
+
+    // Exists() conflates an absent leaf with errors such as ENAMETOOLONG.
+    // Ask the filesystem, allowing missing first-use and disconnected roots.
+    private static void ValidateTarget(string path, bool directory)
+    {
+        PrivateFile.Check(path, directory);
+        if (!directory && Path.EndsInDirectorySeparator(path))
+            throw new IOException("Choose a file for settings.");
+        var longestMissingName = 0;
+        for (string? current = Normalize(path); current != null; current = Path.GetDirectoryName(current))
+        {
+            try
+            {
+                var attributes = File.GetAttributes(current);
+                if (attributes.HasFlag(FileAttributes.Directory) != directory)
+                    throw new IOException(directory ? "A directory is required here." : "Choose a file for settings.");
+                if (directory) PrivateFile.CheckMissingNames(current, longestMissingName);
+                return;
+            }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
+            longestMissingName = Math.Max(longestMissingName, Encoding.UTF8.GetByteCount(Path.GetFileName(current)));
+            directory = true;
+        }
+    }
+
+    internal static void ValidateLocations(string data, string settings, string app)
+    {
+        var field = "dataDirectory";
+        try
+        {
+            ValidateTarget(data, directory: true);
+            field = "settingsFile";
+            ValidateSettingsLocation(data, settings, app);
+        }
+        catch (Exception ex) when (ex is IOException or ArgumentException or NotSupportedException or UnauthorizedAccessException)
+        {
+            throw new IOException($"Check {field}. {ex.Message}", ex);
+        }
+    }
+
+    private static void ValidateSettingsLocation(string data, string settings, string app)
+    {
+        ValidateTarget(settings, directory: false);
+        if (SamePath(data, settings)) throw new IOException("Choose a settings file separate from the data directory.");
+        var parent = Path.GetDirectoryName(Normalize(settings))
+            ?? throw new IOException("Choose a file for settings.");
+        var name = Path.GetFileName(Normalize(settings));
+        bool SameDirectory(string other) => SamePath(parent, other)
+            || PrivateFile.Identity(parent) is { } id && id == PrivateFile.Identity(other);
+        if ((SameDirectory(app) && string.Equals(name, PointerFileName, PathComparison))
+            || (VaultFileIo.IsManagedFileName(name) && (SameDirectory(data)
+                || SameDirectory(BackupService.VersionsDirectoryFor(data))
+                || File.Exists(Path.Join(parent, ".daybook-mirror.json")))))
+            throw new IOException("Choose a dedicated settings file. This location is reserved by Daybook.");
+        ValidateSettingsName(name);
+        if (File.Exists(settings)) SettingsService.ValidateRegistration(SettingsService.ReadProfile(settings));
+    }
+
+    internal static void ValidateSettingsName(string name)
+    {
+        if (name.Equals(".daybook-mirror.json", PathComparison)
+            || System.Text.RegularExpressions.Regex.IsMatch(name,
+                @"^(?:\.daybook-[a-fA-F0-9]{64}\.json|.*\.sw[vt]\.[0-9]{8}-[0-9]{6}(?:-[0-9]+)?)\z",
+                System.Text.RegularExpressions.RegexOptions.Singleline))
+            throw new IOException("Choose a dedicated settings file. This name is reserved for backups.");
+    }
+
+    // Keep the traditional hand-editable syntax for ordinary choices.
+    // Only names that would be trimmed or expanded need literal treatment.
+    internal static string EncodePointer(string? dataDirectory, string? settingsFile, string dir)
+    {
+        ValidateLocations(dataDirectory ?? DefaultDataDirectory, settingsFile ?? DefaultSettingsFile, dir);
+        static bool Literal(string? path) => path != null && (path.Trim() != path || path.StartsWith('~'));
+        var data = Relativise(dataDirectory, dir);
+        var settings = Relativise(settingsFile, dir);
+        var json = JsonSerializer.Serialize(new PathsConfig
+        {
+            DataDirectory = Literal(data) ? data : EscapeForStorage(data),
+            SettingsFile = Literal(settings) ? settings : EscapeForStorage(settings),
+            LiteralData = Literal(data),
+            LiteralSettings = Literal(settings),
+        }, Json);
+        var config = JsonSerializer.Deserialize<PathsConfig>(json, Json)!;
+        string? error = null;
+        var resolvedData = Absolute(config.DataDirectory, dir, "dataDirectory", ref error, config.LiteralData);
+        var resolvedSettings = Absolute(config.SettingsFile, dir, "settingsFile", ref error, config.LiteralSettings);
+        if (error != null || dataDirectory != null && (resolvedData == null || !SamePath(resolvedData, dataDirectory))
+            || settingsFile != null && (resolvedSettings == null || !SamePath(resolvedSettings, settingsFile)))
+            throw new IOException("These locations cannot be recorded exactly for restart.");
+        return json;
     }
 
     /// <summary>Shortens a path to a relative one when it sits under the app directory.</summary>
@@ -588,6 +688,10 @@ public sealed class AppPaths
 
     private sealed class PathsConfig
     {
+        [JsonPropertyName("literalData"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool LiteralData { get; set; }
+        [JsonPropertyName("literalSettings"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool LiteralSettings { get; set; }
         [JsonPropertyName("dataDirectory")] public string? DataDirectory { get; set; }
         [JsonPropertyName("settingsFile")] public string? SettingsFile { get; set; }
     }

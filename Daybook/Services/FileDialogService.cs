@@ -203,11 +203,32 @@ public static class FileDialogService
         return files.Count > 0 ? files[0].TryGetLocalPath() : null;
     }
 
+    internal static string? WriteLocalExport(string path, Func<string?> content)
+    {
+        if (content() is not { } text) return null;
+        // Keep the UTF-8 BOM emitted by the original exporter for spreadsheets.
+        PrivateFile.Write(path, "\uFEFF" + text);
+        return path;
+    }
+
+    internal static async Task<string?> WriteExport(IStorageFile file, Func<string?> content)
+    {
+        if (file.TryGetLocalPath() is { } path) return WriteLocalExport(path, content);
+
+        if (content() == null) return null;
+        await using var stream = await file.OpenWriteAsync();
+        if (content() is not { } value) return null;
+        if (stream.CanSeek) stream.SetLength(0);
+        await using var writer = new StreamWriter(stream, System.Text.Encoding.UTF8);
+        await writer.WriteAsync(value);
+        return file.Name;
+    }
+
     /// <summary>
     /// Asks where to put a CSV file and writes <paramref name="content"/>
     /// there. Returns the chosen path, or null if the user cancelled.
     /// </summary>
-    public static async Task<string?> SaveCsvAsync(string suggestedName, string content)
+    public static async Task<string?> SaveCsvAsync(string suggestedName, Func<string?> content)
     {
         var window = (Application.Current?.ApplicationLifetime
             as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
@@ -228,18 +249,14 @@ public static class FileDialogService
 
         if (file is null) return null;
 
-        await using var stream = await file.OpenWriteAsync();
-        await using var writer = new System.IO.StreamWriter(stream, System.Text.Encoding.UTF8);
-        await writer.WriteAsync(content);
-
-        return file.TryGetLocalPath() ?? file.Name;
+        return await WriteExport(file, content);
     }
 
     /// <summary>
     /// Asks for a destination and writes <paramref name="content"/> there.
     /// Returns the chosen path, or null if the user cancelled.
     /// </summary>
-    public static async Task<string?> SaveTextAsync(string suggestedName, string content)
+    public static async Task<string?> SaveTextAsync(string suggestedName, Func<string?> content)
     {
         var window = (Application.Current?.ApplicationLifetime
             as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
@@ -261,10 +278,6 @@ public static class FileDialogService
 
         if (file is null) return null;
 
-        await using var stream = await file.OpenWriteAsync();
-        await using var writer = new System.IO.StreamWriter(stream, System.Text.Encoding.UTF8);
-        await writer.WriteAsync(content);
-
-        return file.TryGetLocalPath() ?? file.Name;
+        return await WriteExport(file, content);
     }
 }

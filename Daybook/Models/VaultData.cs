@@ -15,6 +15,23 @@ namespace Daybook.Models;
 /// </summary>
 public sealed class VaultFile
 {
+    // In-memory authorization follows the editor's copy, never the file format.
+    [JsonIgnore] internal Services.SettingsService? TrustOwner { get; set; }
+    [JsonIgnore] internal string? TrustStamp { get; set; }
+    [JsonIgnore] internal Services.VaultStore? ReviewSource { get; set; }
+    internal VaultFile Copy() => (VaultFile)MemberwiseClone();
+    [JsonIgnore] internal int EncodedLength { get; set; }
+    [JsonIgnore] internal string? Fingerprint { get; set; }
+    [JsonIgnore] internal string? SourcePath { get; set; }
+    // Only a decoded, existing file can receive a bounded legacy allowance.
+    // It follows the in-memory revision and never enters the file format.
+    [JsonIgnore] internal int LegacyTabs { get; set; }
+    [JsonIgnore] internal int LegacyItems { get; set; }
+    [JsonIgnore] internal int LegacyLogs { get; set; }
+    [JsonIgnore] internal bool NeedsRecovery => LegacyTabs > FolderPayload.MaxTabs
+        || LegacyItems > TrackerData.MaxItems || LegacyLogs > TrackerData.MaxLogs;
+    [JsonIgnore] internal bool ContentChanged { get; set; }
+    [JsonIgnore] internal bool SkipSnapshot { get; set; }
     public const int CurrentVersion = 1;
 
     [JsonPropertyName("v")] public int Version { get; set; } = CurrentVersion;
@@ -73,6 +90,15 @@ public sealed class FolderPayload
     [JsonPropertyName("tabs")] public List<TabData> Tabs { get; set; } = new();
     [JsonPropertyName("activeTab")] public string? ActiveTabId { get; set; }
 
+    internal const int MaxTabs = 10000;
+
+    internal void Validate(int maxTabs = MaxTabs)
+    {
+        if (Tabs == null || Tabs.Count > maxTabs || Tabs.Exists(tab => tab == null || tab.Title == null
+            || tab.Documents?.Exists(doc => doc == null || doc.Title == null) == true))
+            throw new System.IO.InvalidDataException("Invalid tabs or documents.");
+    }
+
     /// <summary>
     /// Restores the invariant that a protected item carries no plaintext field.
     ///
@@ -82,8 +108,13 @@ public sealed class FolderPayload
     /// <see cref="TabData.Documents"/> — making an encrypted item look like it
     /// held real, empty plaintext. Call this immediately after deserializing.
     /// </summary>
-    public FolderPayload Normalize()
+    public FolderPayload Normalize() => Normalize(null);
+
+    internal FolderPayload Normalize(VaultFile? source)
     {
+        var existing = source?.Fingerprint != null;
+        Validate(existing ? MaxTabs * 2 : MaxTabs);
+        if (existing) source!.LegacyTabs = Tabs.Count;
         foreach (var tab in Tabs)
         {
             if (tab.Protection is not null)
@@ -107,7 +138,9 @@ public sealed class FolderPayload
 /// </summary>
 public sealed class TabData
 {
-    [JsonPropertyName("id")] public string Id { get; set; } = Guid.NewGuid().ToString("n");
+    internal TabData Copy() => (TabData)MemberwiseClone();
+    // Explicit null and absent are distinct in the authenticated tab context.
+    [JsonPropertyName("id"), JsonIgnore(Condition = JsonIgnoreCondition.Never)] public string Id { get; set; } = Guid.NewGuid().ToString("n");
     [JsonPropertyName("title")] public string Title { get; set; } = "New tab";
     [JsonPropertyName("protection")] public ProtectedBox? Protection { get; set; }
     [JsonPropertyName("docs")] public List<DocumentData>? Documents { get; set; } = new();
@@ -127,7 +160,10 @@ public sealed class TabData
 /// </summary>
 public sealed class DocumentData
 {
-    [JsonPropertyName("id")] public string Id { get; set; } = Guid.NewGuid().ToString("n");
+    internal DocumentData Copy() => (DocumentData)MemberwiseClone();
+    // An explicit legacy null participates in the document box context.
+    // Omitting it would generate a different identity on the next read.
+    [JsonPropertyName("id"), JsonIgnore(Condition = JsonIgnoreCondition.Never)] public string Id { get; set; } = Guid.NewGuid().ToString("n");
     [JsonPropertyName("title")] public string Title { get; set; } = "Untitled";
     [JsonPropertyName("protection")] public ProtectedBox? Protection { get; set; }
     [JsonPropertyName("content")] public string? Content { get; set; } = "";
@@ -178,4 +214,7 @@ public sealed class DocumentData
 }
 
 /// <summary>What the startup screen needs to know about a folder without opening it.</summary>
-public sealed record FolderEntry(string FilePath, string Title, DateTime Modified, bool IsProtected);
+public sealed record FolderEntry(string FilePath, string Title, DateTime Modified, bool IsProtected)
+{
+    internal string? Revision { get; init; }
+}

@@ -21,6 +21,9 @@ public partial class StorageUnavailableViewModel : ViewModelBase
 {
     private readonly Func<Task> _openSettings;
     private readonly Action _recheck;
+    private bool _retired;
+
+    internal void Retire() => _retired = true;
 
     [ObservableProperty] private string? _status;
 
@@ -37,25 +40,27 @@ public partial class StorageUnavailableViewModel : ViewModelBase
         "Your folders are kept here, and this location is not available right now. "
         + "If it is on a removable drive or a network share, connect it and try again.";
 
-    /// <summary>
-    /// Deliberately reassuring and specific: nothing has been lost, and the app
-    /// has not touched the location.
-    /// </summary>
-    public string Reassurance =>
-        "Nothing has been deleted. Daybook has not created anything here — it is "
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Reassurance))]
+    private bool _registrationPending;
+
+    public string Reassurance => RegistrationPending
+        ? "The storage identity could not be saved. Keep the original location connected, check the settings location and choose Try again."
+        : "Nothing has been deleted. Daybook has not created anything here — it is "
         + "waiting rather than starting a new, empty set of folders in its place.";
 
     [RelayCommand]
     private void TryAgain()
     {
+        if (_retired) return;
         Status = null;
         _recheck();
 
         // Still here means the recheck failed; the shell swaps this view out on
         // success, so reaching this line at all is the failure case.
-        Status = $"Still not available: {Location}";
+        Status ??= $"Still not available: {Location}";
     }
 
     [RelayCommand]
-    private Task ChangeLocation() => _openSettings();
+    private Task ChangeLocation() => _retired ? Task.CompletedTask : _openSettings();
 }

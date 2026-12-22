@@ -27,6 +27,7 @@ public partial class TabViewModel : ViewModelBase
 
     private readonly TabData _data;
     private SecretKey? _key;
+    private bool _retired;
 
     /// <summary>Held separately so a hint set at the same time as a brand-new password survives the flush.</summary>
     private string? _hint;
@@ -55,8 +56,13 @@ public partial class TabViewModel : ViewModelBase
     /// </summary>
     public ObservableCollection<DocumentViewModel> VisibleDocuments { get; } = new();
 
-    public TabViewModel(TabData data)
+    private readonly Func<DocumentViewModel, bool>? _checkEdit;
+
+    public TabViewModel(TabData data) : this(data, null) { }
+
+    internal TabViewModel(TabData data, Func<DocumentViewModel, bool>? checkEdit)
     {
+        _checkEdit = checkEdit;
         _data = data;
         Documents.CollectionChanged += (_, _) => RefreshVisibleOrder();
         _title = data.Title;
@@ -80,7 +86,7 @@ public partial class TabViewModel : ViewModelBase
             // document must not also appear to hold empty plaintext.
             if (d.Protection is not null) d.Content = null;
 
-            Documents.Add(new DocumentViewModel(d));
+            Documents.Add(new DocumentViewModel(d) { CheckEdit = _checkEdit });
         }
 
         // Reopen whatever was last open in this tab, falling back to the first.
@@ -97,20 +103,39 @@ public partial class TabViewModel : ViewModelBase
     /// </summary>
     public bool TryUnlock(string password)
     {
+        if (!PrepareUnlock(password, out var commit, out _)) return false;
+        Dispatcher.UIThread.Invoke(commit!);
+        return true;
+    }
+
+    internal bool PrepareUnlock(string password, out Action? commit, out SecretKey? candidate)
+    {
+        commit = () => { };
+        candidate = null;
+        if (_retired) return false;
         if (_data.Protection is null) return true;
         if (!VaultCrypto.TryOpen(
                 _data.Protection, password, BoxContext.Tab(_data.Id), out var key, out var json))
             return false;
 
-        var docs = JsonSerializer.Deserialize<List<DocumentData>>(json!, Json) ?? new List<DocumentData>();
-
-        Dispatcher.UIThread.Invoke(() =>
+        List<DocumentData> docs;
+        try
         {
+            docs = JsonSerializer.Deserialize<List<DocumentData>>(json!, Json) ?? new List<DocumentData>();
+            if (docs.Exists(doc => doc == null || doc.Title == null))
+                throw new JsonException("Invalid document list.");
+        }
+        catch { key?.Dispose(); throw; }
+
+        candidate = key;
+        commit = () =>
+        {
+            if (_retired) { key?.Dispose(); return; }
             _key?.Dispose();
             _key = key;
             Load(docs);
             IsLocked = false;
-        });
+        };
 
         return true;
     }
@@ -121,11 +146,30 @@ public partial class TabViewModel : ViewModelBase
         if (!IsProtected || IsLocked) return;
 
         Flush();
-        Documents.Clear();
-        ActiveDocument = null;
+        // Freeze the prepared ciphertext before selection or collection
+        // notifications can re-enter Flush during a failed-save retry.
         _key?.Dispose();
         _key = null;
         IsLocked = true;
+        foreach (var doc in Documents) doc.Forget();
+        Documents.Clear();
+        ActiveDocument = null;
+    }
+
+    // A deleted tab has no save target. Drop its key and readable children
+    // without flushing them back to a model that has left the folder.
+    internal void Retire()
+    {
+        _retired = true;
+        Title = "";
+        _hint = null;
+        _key?.Dispose();
+        _key = null;
+        IsLocked = true;
+        foreach (var doc in Documents) doc.Forget();
+        Documents.Clear();
+        ActiveDocument = null;
+        _data.Documents = null;
     }
 
     /// <summary>Re-locks any individually protected documents without locking the tab itself.</summary>
@@ -135,11 +179,11 @@ public partial class TabViewModel : ViewModelBase
             doc.Lock();
     }
 
-    public void SetPassword(string? password, string? hint)
+    public void SetPassword(string? password, string? hint, Func<bool>? commit = null)
     {
         if (IsLocked) throw new InvalidOperationException("Unlock the tab before changing its password.");
 
-        _key?.Dispose();
+        var previous = (_key, _hint, _data.Protection, IsProtected);
         if (password is null)
         {
             _key = null;
@@ -157,42 +201,63 @@ public partial class TabViewModel : ViewModelBase
         }
 
         Flush();
+        if (commit != null && !commit())
+        {
+            _key?.Dispose();
+            (_key, _hint, _data.Protection, IsProtected) = previous;
+            Flush();
+        }
+        else previous._key?.Dispose();
         OnPropertyChanged(nameof(Hint));
     }
 
     /// <summary>Writes the tab and its documents back into the persisted model.</summary>
-    public TabData Flush()
+    public TabData Flush() => Write(_data, false);
+
+    internal TabData Snapshot(DocumentViewModel? rename = null, string? title = null)
+        => Write(_data.Copy(), true, rename, title);
+
+    internal TabData SnapshotLayout(IEnumerable<DocumentViewModel> documents, DocumentViewModel? selected)
+        => Write(_data.Copy(), true, documents: documents, selected: selected);
+
+    private TabData Write(TabData data, bool preview, DocumentViewModel? rename = null,
+        string? title = null, IEnumerable<DocumentViewModel>? documents = null, DocumentViewModel? selected = null)
     {
-        _data.Title = Title;
+        data.Title = rename == null ? title ?? Title : Title;
 
         if (IsLocked)
-            return _data;
+            return data;
 
-        var docs = Documents.Select(d => d.Flush()).ToList();
-        _data.ActiveDocumentId = ActiveDocument?.Id;
+        var docs = (documents ?? Documents)
+            .Select(d => preview ? d.Snapshot(d == rename ? title : null) : d.Flush()).ToList();
+        data.ActiveDocumentId = (documents == null ? ActiveDocument : selected)?.Id;
 
         // Flushing is what stamps a document's modified time, so a save is
         // exactly when a listing sorted by that time can need re-ordering.
-        RefreshVisibleOrder();
+        if (!preview) RefreshVisibleOrder();
 
         if (IsProtected && _key is not null)
         {
             var json = JsonSerializer.Serialize(docs, Json);
-            _data.Protection = VaultCrypto.Encrypt(_key, json, BoxContext.Tab(_data.Id), _hint);
-            _data.Documents = null;
+            data.Protection = VaultCrypto.Encrypt(_key, json, BoxContext.Tab(data.Id), _hint);
+            data.Documents = null;
         }
         else
         {
-            _data.Protection = null;
-            _data.Documents = docs;
+            data.Protection = null;
+            data.Documents = docs;
         }
 
-        return _data;
+        return data;
     }
 
-    public DocumentViewModel AddDocument(string title)
+    internal DocumentViewModel CreateDocument(string title) =>
+        new(new DocumentData { Title = title }) { CheckEdit = _checkEdit };
+
+    public DocumentViewModel AddDocument(string title) => AddDocument(CreateDocument(title));
+
+    internal DocumentViewModel AddDocument(DocumentViewModel doc)
     {
-        var doc = new DocumentViewModel(new DocumentData { Title = title });
         Documents.Add(doc);
         ActiveDocument = doc;
         return doc;
@@ -249,5 +314,6 @@ public partial class TabViewModel : ViewModelBase
         Documents.Remove(doc);
         if (ActiveDocument == doc)
             ActiveDocument = Documents.ElementAtOrDefault(Math.Min(index, Documents.Count - 1));
+        doc.Forget();
     }
 }

@@ -27,8 +27,18 @@ public static class TrackerCsv
     /// occurrences — in which case the column is written empty rather than
     /// omitted, so every export has the same shape.
     /// </param>
-    public static string Write(string itemName, string? unit, IEnumerable<TrackerLog> logs)
+    public static string Write(string itemName, string? unit, IEnumerable<TrackerLog> logs, bool raw = false)
     {
+        string Cell(string field)
+        {
+            var first = 0;
+            while (first < field.Length && (char.IsWhiteSpace(field[first]) || char.IsControl(field[first])
+                || field[first] == '\uFEFF')) first++;
+            if (!raw && first < field.Length && "=+-@＝＋－＠".Contains(field[first]))
+                field = "'" + field;
+            return Quote(field);
+        }
+
         var csv = new StringBuilder();
         csv.Append(Header).Append('\n');
 
@@ -52,13 +62,13 @@ public static class TrackerCsv
             var amount = log.Value.ToString(
                 TrackerStats.TotalFormat, CultureInfo.InvariantCulture);
 
-            csv.Append(Quote(itemName)).Append(',')
-               .Append(Quote(unit ?? "")).Append(',')
+            csv.Append(Cell(itemName)).Append(',')
+               .Append(Cell(unit ?? "")).Append(',')
                .Append(date).Append(',')
                .Append(time).Append(',')
                .Append(amount).Append(',')
                .Append(hours).Append(',')
-               .Append(Quote(log.Remark ?? ""))
+               .Append(Cell(log.Remark ?? ""))
                .Append('\n');
         }
 

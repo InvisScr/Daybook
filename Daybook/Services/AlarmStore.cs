@@ -32,6 +32,7 @@ public sealed class AlarmStore
         WriteIndented = true,
     };
 
+    private readonly Func<bool>? _available;
     public string FilePath { get; }
 
     public AlarmData Current { get; private set; } = new();
@@ -40,14 +41,28 @@ public sealed class AlarmStore
     /// Set when the file existed but could not be read, naming where it was put.
     /// The screen shows this; nothing else changes behaviour because of it.
     /// </summary>
+    private string? _revision;
+    private bool _writeBlocked;
     public string? LoadError { get; private set; }
+    internal bool CanAcknowledgeRecovery => !_writeBlocked && LoadError != null;
+
+    internal bool AcknowledgeRecovery()
+    {
+        if (!CanAcknowledgeRecovery) return false;
+        var kept = Current.RecoveryFile;
+        Current.RecoveryFile = null;
+        if (Save()) { LoadError = null; return true; }
+        Current.RecoveryFile = kept;
+        return false;
+    }
 
     /// <param name="directory">
     /// Where the vaults live. Injected rather than resolved so the harnesses can
     /// point it at a temp directory, matching every other store.
     /// </param>
-    public AlarmStore(string? directory = null)
+    public AlarmStore(string? directory = null, Func<bool>? available = null)
     {
+        _available = available;
         FilePath = Path.Combine(
             directory ?? AppPaths.DefaultDataDirectory, VaultFileIo.AlarmsFileName);
 
@@ -63,8 +78,12 @@ public sealed class AlarmStore
     /// alarms are in it somewhere and overwriting it with an empty list would
     /// destroy the only copy.
     /// </summary>
-    public void Load()
+    public void Load() => Load(retry: true);
+
+    private void Load(bool retry)
     {
+        _revision = null;
+        _writeBlocked = false;
         LoadError = null;
 
         if (!File.Exists(FilePath))
@@ -75,19 +94,35 @@ public sealed class AlarmStore
 
         try
         {
-            Current = JsonSerializer.Deserialize<AlarmData>(File.ReadAllText(FilePath), Json)
-                      ?? new AlarmData();
+            var bytes = PrivateFile.Read(FilePath, 8 * 1024 * 1024);
+            _revision = PrivateFile.Hash(bytes);
+            Current = JsonSerializer.Deserialize<AlarmData>(PrivateFile.Decode(bytes), Json)
+                      ?? throw new InvalidDataException("Empty alarms.");
+            if (Current.Alarms?.Exists(a => a == null) == true || Current.Alarms?.Count > 10000)
+                throw new InvalidDataException("Invalid alarm list.");
         }
         catch (Exception ex)
         {
             Current = new AlarmData();
 
-            var kept = SetAside();
+            var kept = SetAside(out var changed);
+            if (changed && retry)
+            {
+                Load(retry: false);
+                return;
+            }
+            Current.RecoveryFile = Path.GetFileName(kept);
+            _writeBlocked = kept == null;
+            _revision = null;
             LoadError = kept is null
                 ? $"The alarms file could not be read ({ex.Message}), and could not be set aside either. It has been left alone; nothing new will be saved over it."
                 : $"The alarms file could not be read ({ex.Message}). It has been kept as “{Path.GetFileName(kept)}” and a new one started.";
         }
 
+        if (Current.RecoveryFile is { Length: < 64 } name
+            && System.Text.RegularExpressions.Regex.IsMatch(name, @"^alarms\.json(?:\.[0-9]+)?\.bad\z"))
+            LoadError ??= $"An unreadable alarms file was kept as “{name}”. A new one was started.";
+        else Current.RecoveryFile = null;
         Normalize();
     }
 
@@ -97,15 +132,25 @@ public sealed class AlarmStore
     /// it could not be moved — in which case the caller must not write, or the
     /// broken file (and whatever is recoverable from it) is gone for good.
     /// </summary>
-    private string? SetAside()
+    private string? SetAside(out bool changed)
     {
+        changed = false;
         try
         {
+            if (_revision == null) return null;
+            using var lease = PrivateFile.Lease(Path.GetDirectoryName(FilePath)!);
+            if (_available?.Invoke() == false) return null;
+            PrivateFile.Check(FilePath);
             var target = FilePath + ".bad";
 
             for (var n = 2; File.Exists(target); n++)
                 target = $"{FilePath}.{n}.bad";
 
+            if (PrivateFile.Digest(FilePath) != _revision)
+            {
+                changed = true;
+                return null;
+            }
             File.Move(FilePath, target);
             return target;
         }
@@ -127,26 +172,25 @@ public sealed class AlarmStore
     {
         // The file was unreadable and could not be moved aside. Writing now
         // would replace it with whatever little we managed to parse.
-        if (LoadError is not null && File.Exists(FilePath)) return false;
+        if (_writeBlocked && File.Exists(FilePath)) return false;
+        if (Current.Alarms?.Count > 10000 || Current.Alarms?.Exists(a => a == null) == true) return false;
 
         Normalize();
 
         try
         {
+            if (_available?.Invoke() == false) return false;
             VaultFileIo.CreateRestrictedDirectory(Path.GetDirectoryName(FilePath)!);
 
-            var tmp = FilePath + ".tmp";
-
-            // Written 0600 at creation, the way every other file in this
-            // directory is. Plain text is not a reason to be readable by
-            // everyone on the machine: the labels are the user's own words.
-            VaultFileIo.WriteRestricted(tmp, JsonSerializer.Serialize(Current, Json));
-
-            if (File.Exists(FilePath))
-                File.Replace(tmp, FilePath, null);
-            else
-                File.Move(tmp, FilePath);
-
+            using var lease = PrivateFile.Lease(Path.GetDirectoryName(FilePath)!);
+            if ((File.Exists(FilePath) ? PrivateFile.Digest(FilePath) : null) != _revision) return false;
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(Current, Json);
+            if (bytes.Length > 8 * 1024 * 1024) return false;
+            PrivateFile.Write(FilePath, output => output.Write(bytes), _revision != null);
+            _revision = PrivateFile.Hash(bytes);
+            if (_writeBlocked) LoadError = null;
+            _writeBlocked = false;
+            VaultFileIo.NotifyChange(FilePath);
             VaultFileIo.TryRestrictDirectory(Path.GetDirectoryName(FilePath)!);
             return true;
         }

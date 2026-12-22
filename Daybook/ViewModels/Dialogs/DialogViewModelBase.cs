@@ -50,5 +50,13 @@ public interface IDialogHost
     /// had got, which is kept with the preferences — deliberately outside the
     /// vault directory, where a copy of the vaults cannot reach it.
     /// </summary>
+    async Task<bool> ConfirmRecoveryAsync(Daybook.Models.VaultFile file) =>
+        !file.NeedsRecovery || await ShowDialogAsync(new ConfirmViewModel(
+            "Open a large existing file?",
+            "This file exceeds the normal item, tab or log limit. Keep a separate backup. You can open it to recover data and reduce its size. Daybook will prevent further growth beyond those limits.",
+            "Open for recovery")) is true;
+
+    void Warn(string message) { }
+    void Verified(Daybook.Models.VaultFile file) { }
     Task<bool> ConfirmFileIsCurrentAsync(Daybook.Models.VaultFile file, string what);
 }

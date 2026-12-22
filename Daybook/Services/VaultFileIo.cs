@@ -48,27 +48,56 @@ public static class VaultFileIo
     /// </summary>
     public const string OrderFileName = "order.json";
 
-    /// <summary>
-    /// UTF-8 without a BOM. <c>Encoding.UTF8</c> emits one, which every standard
-    /// JSON parser rejects — and the whole point of this format is that a file
-    /// stays inspectable and recoverable with ordinary tools.
-    /// </summary>
-    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
-
     internal static readonly JsonSerializerOptions Json = new()
     {
         WriteIndented = false,
         DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
     };
 
+    // Avoid materializing payload strings or protected bodies while listing cards.
+    internal static (string Title, DateTime Modified, bool Protected, string Revision) Header(string path)
+    {
+        var bytes = PrivateFile.Read(path);
+        var reader = new Utf8JsonReader(bytes.AsSpan(bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? 3 : 0));
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) throw new InvalidDataException();
+        string? title = null;
+        DateTime modified = default;
+        bool locked = false;
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+        {
+            var name = reader.GetString();
+            if (!reader.Read()) throw new InvalidDataException();
+            switch (name)
+            {
+                case "title": title = reader.GetString(); break;
+                case "modified": modified = reader.GetDateTime(); break;
+                case "protection": locked = reader.TokenType != JsonTokenType.Null; break;
+                case "v" when reader.GetInt32() is < 0 or > VaultFile.CurrentVersion:
+                    throw new InvalidDataException();
+            }
+            reader.Skip();
+        }
+        if (reader.TokenType != JsonTokenType.EndObject || reader.Read() || title is null)
+            throw new InvalidDataException();
+        return (title, modified, locked, PrivateFile.Hash(bytes));
+    }
+
     /// <summary>Reads the envelope. Does not decrypt anything.</summary>
     public static VaultFile Read(string path)
     {
         // Encoding.UTF8 here still strips a leading BOM, so files written by
         // earlier builds keep opening.
-        var json = File.ReadAllText(path, Encoding.UTF8);
+        var bytes = PrivateFile.Read(path);
+        var json = PrivateFile.Decode(bytes);
         var file = JsonSerializer.Deserialize<VaultFile>(json, Json)
                    ?? throw new InvalidDataException($"'{Path.GetFileName(path)}' is not a readable Daybook file.");
+
+        if (file.Version < 0 || file.Version > VaultFile.CurrentVersion || file.Title == null
+            || file.SaveCounter < 0 || file.SaveCounter == long.MaxValue)
+            throw new InvalidDataException("Unsupported or damaged Daybook envelope.");
+        file.EncodedLength = bytes.Length;
+        file.Fingerprint = PrivateFile.Hash(bytes);
+        file.SourcePath = path;
 
         // A file written before ids existed gets one now. The property
         // initializer only runs for a brand-new object, not for one the
@@ -101,6 +130,7 @@ public static class VaultFileIo
     /// keyed by that id can drop what it was holding.
     /// </summary>
     public static event Action<string>? Deleted;
+    internal static event Action<string, string>? DeletedAt;
 
     /// <summary>
     /// Deletes a stored file, announcing which one it was.
@@ -110,9 +140,11 @@ public static class VaultFileIo
     /// the user unable to remove a broken file — and simply announces nothing,
     /// which costs a stale entry somewhere and nothing else.
     /// </summary>
-    public static void Delete(string path)
+    public static void Delete(string path, string? expectedRevision = null)
     {
-        if (!File.Exists(path)) return;
+        if (!File.Exists(path) && expectedRevision == null) return;
+        using var lease = PrivateFile.Lease(Path.GetDirectoryName(path)!);
+        PrivateFile.Check(path);
 
         string? id = null;
         try
@@ -124,118 +156,198 @@ public static class VaultFileIo
             // Unreadable. Deleting it is still the right answer.
         }
 
+        // A list card commits to the entire envelope, including its identity.
+        if (expectedRevision != null && (!File.Exists(path) || PrivateFile.Digest(path) != expectedRevision))
+            throw new IOException("This file changed. Refresh the list and confirm deletion again.");
         File.Delete(path);
+        NotifyChange(path);
 
-        if (id is not null) Deleted?.Invoke(id);
+        lease?.Dispose();
+        if (id is not null)
+        {
+            Deleted?.Invoke(id);
+            DeletedAt?.Invoke(path, id);
+        }
     }
 
     /// <summary>
     /// Writes via a temp file and an atomic replace, so a crash mid-save
     /// cannot leave a half-written file.
     /// </summary>
-    public static void Save(string path, VaultFile file)
+    public static void Save(string path, VaultFile file) => Save(path, file, null);
+
+    internal static void Save(string path, VaultFile file, Func<PrivateFile.DirectoryLeases?>? authorize,
+        int limit = PrivateFile.VaultLimit, Func<bool>? available = null)
     {
-        // Before the write, while the previous contents are still there.
-        if (Backups.VersionsDirectory is { } versions)
-            BackupService.Snapshot(path, versions, Backups.Keep, Backups.Throttle, DateTimeOffset.Now);
-
-        CreateRestrictedDirectory(Path.GetDirectoryName(path)!);
-        var tmp = path + ".tmp";
-        WriteRestricted(tmp, JsonSerializer.Serialize(file, Json));
-
-        if (File.Exists(path))
-            File.Replace(tmp, path, null);
-        else
-            File.Move(tmp, path);
-
-        TryRestrictPermissions(path);
-
-        Saved?.Invoke(path, file);
-    }
-
-    /// <summary>
-    /// Writes a file that is owner-only from the moment it exists.
-    ///
-    /// The temp file used to be created by <c>File.WriteAllText</c>, which
-    /// applies the umask — typically 0644 — and was only tightened after the
-    /// rename, leaving the contents of an unprotected folder readable by anyone
-    /// on the machine for the length of the write. The vault directory is 0700
-    /// and normally closes that, but not always: TryRestrictDirectory
-    /// deliberately leaves a directory alone once it holds anything that is not
-    /// ours, which is exactly the case when storage has been pointed at a
-    /// directory of the user's own.
-    ///
-    /// UnixCreateMode applies at creation, so there is no window at all. On
-    /// Windows, and on filesystems with no Unix modes, this is an ordinary
-    /// write — the same position as before.
-    /// </summary>
-    internal static void WriteRestricted(string path, string contents)
-    {
-        var bytes = Utf8NoBom.GetBytes(contents);
-
-        if (OperatingSystem.IsWindows())
+        // Validate the exact recovery candidate even when the primary
+        // directory is already offline or disappears before the lease.
+        var bytes = Encode(file, limit);
+        using var lease = PrivateFile.Lease(Path.GetDirectoryName(path)!);
+        if (available?.Invoke() == false)
+            throw new IOException("Storage unavailable or changed. Reconnect the original location.");
+        void Verify()
         {
-            File.WriteAllBytes(path, bytes);
-            return;
+            var current = File.Exists(path) ? PrivateFile.Digest(path) : null;
+            if (current != file.Fingerprint)
+                throw new IOException("This file changed on disk. Reopen it before saving further edits.");
         }
 
+        Verify();
+        using var permission = file.TrustOwner is { } owner
+            ? owner.AuthorizeEditor(file, path) : authorize?.Invoke();
+        if (!file.SkipSnapshot && Backups.VersionsDirectory is { } versions)
+            BackupService.Snapshot(path, versions, Backups.Keep, Backups.Throttle, DateTimeOffset.UtcNow, permission);
+        PrivateFile.Write(path, output =>
+        {
+            output.Write(bytes);
+            Verify();
+        }, file.Fingerprint != null);
+        file.EncodedLength = bytes.Length;
+        file.Fingerprint = PrivateFile.Hash(bytes);
+        file.SourcePath = path;
+        file.SkipSnapshot = false;
+        file.TrustOwner?.RecordVerified(file);
+        // Settings may share this directory. Release the lease before
+        // notifying observers that persist their own trust records.
+        permission?.Dispose();
+        lease?.Dispose();
+        Saved?.Invoke(path, file);
+        file.ContentChanged = false;
+        NotifyChange(path);
+    }
+
+    // Primary and recovery files have the same read contract.
+    internal static byte[] Encode(VaultFile file, int limit = PrivateFile.VaultLimit)
+    {
+        if (file.Version is < 0 or > VaultFile.CurrentVersion || file.Title == null
+            || file.SaveCounter is < 0 or long.MaxValue)
+            throw new InvalidDataException("Unsupported or damaged Daybook envelope.");
+        if (file.Protection is { } box && !Security.SecretKey.Supported(box.Kdf))
+            throw new InvalidDataException("Unsupported key-derivation settings.");
+        // Check the large string tokens before the JSON writer rents its
+        // contiguous token buffers. The stream also counts all metadata.
+        var body = file.Protection?.Data ?? file.Payload;
+        if (body != null && EscapedSize(body) > limit) throw new VaultSizeException();
+        using var output = new LimitedBuffer(limit);
+        JsonSerializer.Serialize(output, file, Json);
+        return output.ToArray();
+    }
+
+    internal sealed class VaultSizeException() : IOException("File exceeds the vault safety limit.");
+
+    // The default JSON encoder escapes non-ASCII, so its output is one byte
+    // per character. Count in chunks without materialising an escaped copy.
+    internal static long EscapedSize(string text)
+    {
+        var input = text.AsSpan();
+        Span<char> chunk = stackalloc char[1024];
+        long length = 0;
+        while (!input.IsEmpty)
+        {
+            System.Text.Encodings.Web.JavaScriptEncoder.Default.Encode(input, chunk, out var read, out var written);
+            if (read == 0) throw new InvalidDataException("Invalid text.");
+            length += written;
+            input = input[read..];
+        }
+        return length;
+    }
+
+    internal static string SerializePayload<T>(T value, int limit = PrivateFile.VaultLimit)
+    {
+        using var output = new LimitedBuffer(limit);
+        JsonSerializer.Serialize(output, value, Json);
+        return Encoding.UTF8.GetString(output.GetBuffer(), 0, (int)output.Length);
+    }
+
+    private sealed class LimitedBuffer(int limit) : MemoryStream
+    {
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            if (Position + count > limit) throw new VaultSizeException();
+            base.Write(buffer, offset, count);
+        }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            if (Position + buffer.Length > limit) throw new VaultSizeException();
+            base.Write(buffer);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && TryGetBuffer(out var bytes)) bytes.AsSpan().Clear();
+            base.Dispose(disposing);
+        }
+    }
+
+    internal static string Recovery(string path, VaultFile file, Exception error) =>
+        Recovery(path, file, error, out _);
+
+    internal static string Recovery(string path, VaultFile file, Exception error, out bool saved)
+    {
+        saved = false;
         try
         {
-            // Removed first, because UnixCreateMode applies only when the file
-            // is *created*. Opening an existing one truncates it and leaves its
-            // mode alone — so a temp file left behind by an interrupted save,
-            // or written by a build from before this, would be reused and keep
-            // whatever permissions it already had. Deleting makes every write a
-            // creation, which is the only way the mode is guaranteed.
-            File.Delete(path);
-
-            using var stream = new FileStream(
-                path, new FileStreamOptions
-                {
-                    Mode = FileMode.CreateNew,
-                    Access = FileAccess.Write,
-                    Share = FileShare.None,
-                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
-                });
-            stream.Write(bytes);
+            var online = Directory.Exists(Path.GetDirectoryName(path));
+            using var data = online ? PrivateFile.Lease(Path.GetDirectoryName(path)!) : null;
+            using var permission = file.TrustOwner?.AuthorizeEditor(file, online ? path : null);
+            // A changed primary can still warrant a separate encrypted
+            // recovery. Never write clear edits over a protection change.
+            if (online && file.Protection == null && File.Exists(path)
+                && PrivateFile.Digest(path) != file.Fingerprint && Read(path).Protection != null)
+                throw new IOException("The primary is now protected. Review it before recovering clear edits.");
+            var dir = Path.Combine(Path.GetDirectoryName(AppPaths.DefaultSettingsFile)!, "Recovery");
+            PrivateFile.Check(dir, directory: true);
+            CreateRestrictedDirectory(dir);
+            if (!PrivateFile.IsPrivateDirectory(dir)) throw new IOException("Recovery directory is not private.");
+            var copy = Path.Combine(dir, $"{Guid.NewGuid():N}{Path.GetExtension(path)}");
+            var bytes = Encode(file);
+            PrivateFile.Write(copy, output => output.Write(bytes), replace: false);
+            saved = true;
+            return $"Save failed. {error.Message} Separate recovery copy saved at {copy}";
         }
-        catch (Exception) when (!File.Exists(path))
+        catch (Exception other)
         {
-            // A filesystem that will not take a mode at creation (FAT on a USB
-            // stick). Falling back is right: refusing to save at all would cost
-            // the user their work over a permission bit that filesystem does not
-            // have in the first place.
-            File.WriteAllBytes(path, bytes);
+            return $"Save failed. {error.Message} Could not write a recovery copy. {other.Message}";
         }
     }
+
+    internal static event Action<string>? Changed;
+    internal static void NotifyChange(string path) => Changed?.Invoke(path);
+
+    internal static void WriteRestricted(string path, string contents) => PrivateFile.Write(path, contents);
 
     /// <summary>True for a file name this application created and manages.</summary>
     public static bool IsManagedFileName(string name) =>
         ManagedExtensions.Any(ext =>
             name.EndsWith(ext, StringComparison.Ordinal)
             || name.EndsWith(ext + ".tmp", StringComparison.Ordinal))
-        // Prefix rather than equality, so the half-written "alarms.json.tmp" and
-        // the set-aside "alarms.json.bad" are ours as well. Anything left behind
-        // by a crash mid-save is exactly when the directory must stay locked
-        // down, and an unrecognised straggler would unlock it.
-        || ManagedNames.Any(known => name.StartsWith(known, StringComparison.Ordinal));
+        || name == StoreMarker
+        || ManagedNames.Any(known => name == known || name == known + ".tmp")
+        || System.Text.RegularExpressions.Regex.IsMatch(name, @"^alarms\.json(?:\.[0-9]+)?\.bad\z");
 
-    /// <summary>
-    /// Best-effort 0600 on a stored file. Silently ignored where the platform
-    /// or filesystem does not support it (e.g. a FAT/NTFS mount).
-    /// </summary>
-    private static void TryRestrictPermissions(string path)
+    internal const string StoreMarker = ".daybook-source";
+
+    internal static bool MatchesSource(string root, string? expected)
     {
-        if (OperatingSystem.IsWindows()) return;
         try
         {
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            var marker = Path.Combine(root, StoreMarker);
+            // First use permits an absent marker. A damaged or unreadable
+            // existing marker must keep the store offline even without an ID.
+            if (expected == null && !File.Exists(marker))
+            {
+                PrivateFile.Check(marker);
+                return !Directory.Exists(marker);
+            }
+            var actual = PrivateFile.ReadText(marker, 32);
+            return Guid.TryParseExact(actual, "N", out _) && (expected == null || actual == expected);
         }
-        catch (Exception)
-        {
-            // Not fatal — the contents may already be encrypted.
-        }
+        catch (Exception) { return false; }
     }
+
+    internal static bool IsLive(string name) =>
+        ManagedNames.Contains(name) || ManagedExtensions.Any(ext => name.EndsWith(ext, StringComparison.Ordinal));
 
     /// <summary>
     /// Tightens an existing directory to owner-only, best-effort.
@@ -255,6 +367,7 @@ public static class VaultFileIo
 
         try
         {
+            PrivateFile.Check(path, directory: true);
             // Nothing to do, and nothing to explain in the common case.
             if ((File.GetUnixFileMode(path) & shared) == 0) return;
 

@@ -27,6 +27,9 @@ public partial class SetPasswordViewModel : DialogViewModelBase
 
     [ObservableProperty] private string _hint = "";
     [ObservableProperty] private bool _showGenerator;
+    [ObservableProperty] private bool _reveal;
+    public char Mask => Reveal ? '\0' : '●';
+    partial void OnRevealChanged(bool value) => OnPropertyChanged(nameof(Mask));
 
     public PasswordRecipeViewModel Recipe { get; } = new();
 
@@ -48,7 +51,7 @@ public partial class SetPasswordViewModel : DialogViewModelBase
 
     public string StrengthText => Password.Length == 0
         ? ""
-        : $"{PasswordGenerator.DescribeStrength(Password)} · ~{PasswordGenerator.EstimateBits(Password):F0} bits";
+        : PasswordGenerator.DescribeStrength(Password) + " · rough estimate";
 
     /// <summary>Drives the strength bar; caps at 1.0 around 100 bits.</summary>
     public double StrengthFraction =>
@@ -69,7 +72,8 @@ public partial class SetPasswordViewModel : DialogViewModelBase
     {
         var generated = Recipe.Generate();
         Password = generated;
-        Confirm = generated;
+        Confirm = "";
+        Reveal = false;
     }
 
     partial void OnPasswordChanged(string value)

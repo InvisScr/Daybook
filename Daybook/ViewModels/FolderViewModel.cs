@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Threading.Tasks;
@@ -23,8 +24,9 @@ public partial class FolderViewModel : ViewModelBase
 {
     private readonly VaultStore _store;
     private readonly IDialogHost _host;
+    private readonly EditorSession _session = new();
     private readonly string _path;
-    private readonly VaultFile _file;
+    private VaultFile _file;
 
     /// <summary>Non-null when the folder itself is password protected; cached so saves stay fast.</summary>
     private SecretKey? _folderKey;
@@ -120,11 +122,11 @@ public partial class FolderViewModel : ViewModelBase
         };
 
         foreach (var tab in payload.Tabs)
-            Tabs.Add(new TabViewModel(tab));
+            Tabs.Add(new TabViewModel(tab, CheckEdit));
 
         // A folder should never present zero tabs.
         if (Tabs.Count == 0)
-            Tabs.Add(new TabViewModel(new TabData { Title = "Main" }));
+            Tabs.Add(new TabViewModel(new TabData { Title = "Main" }, CheckEdit));
 
         ActiveTab = Tabs.FirstOrDefault(t => t.Id == payload.ActiveTabId) ?? Tabs[0];
 
@@ -136,17 +138,33 @@ public partial class FolderViewModel : ViewModelBase
     /// Opens a folder, prompting for the folder password when needed. Returns
     /// null if the user cancelled the unlock prompt.
     /// </summary>
-    public static async Task<FolderViewModel?> OpenAsync(VaultStore store, IDialogHost host, FolderEntry entry)
+    public static Task<FolderViewModel?> OpenAsync(VaultStore store, IDialogHost host, FolderEntry entry) =>
+        OpenAsync(store, host, entry, default);
+
+    internal static async Task<FolderViewModel?> OpenAsync(VaultStore store, IDialogHost host, FolderEntry entry,
+        System.Threading.CancellationToken lifetime)
     {
+        Task<bool> Approved(Task<bool> decision) => EditorSession.ApprovedAsync(host, decision, lifetime);
+
+        if (lifetime.IsCancellationRequested) return null;
+        if (!store.RootExists || !System.IO.Path.IsPathFullyQualified(entry.FilePath)
+            || !entry.FilePath.EndsWith(VaultStore.Extension, StringComparison.Ordinal)
+            || !AppPaths.SamePath(System.IO.Path.GetDirectoryName(entry.FilePath)!, store.RootDirectory))
+            throw new System.IO.IOException("Storage unavailable or changed. Reconnect the original location.");
         var file = store.ReadFile(entry.FilePath);
 
         // Before the password prompt, and before anything is decrypted: this
         // asks whether the file in front of us is the one we last wrote, which
         // is a question about the copy rather than about its contents.
-        if (!await host.ConfirmFileIsCurrentAsync(file, "folder")) return null;
+        if (!await Approved(host.ConfirmFileIsCurrentAsync(file, "folder"))) return null;
 
         if (file.Protection is null)
-            return new FolderViewModel(store, host, entry.FilePath, file, store.OpenUnprotected(file), null);
+        {
+            var decoded = store.OpenUnprotected(file);
+            if (!await Approved(host.ConfirmRecoveryAsync(file))) return null;
+            host.Verified(file);
+            return new FolderViewModel(store, host, entry.FilePath, file, decoded, null);
+        }
 
         SecretKey? key = null;
         FolderPayload? payload = null;
@@ -155,12 +173,21 @@ public partial class FolderViewModel : ViewModelBase
             $"Unlock “{file.Title}”",
             "This folder is password protected.",
             file.Protection.Hint,
-            password => store.TryOpenProtected(file, password, out key, out payload));
+            password => store.TryOpenProtected(file, password, out key, out payload),
+            discard: () => key?.Dispose());
 
-        var result = await host.ShowDialogAsync(dialog);
-        if (result is null || payload is null) return null;
-
-        return new FolderViewModel(store, host, entry.FilePath, file, payload, key);
+        using var cancellation = lifetime.Register(dialog.Cancel);
+        try
+        {
+            var result = await host.ShowDialogAsync(dialog);
+            if (lifetime.IsCancellationRequested || result is null || payload is null) return null;
+            if (!await Approved(host.ConfirmRecoveryAsync(file))) return null;
+            host.Verified(file);
+            var editor = new FolderViewModel(store, host, entry.FilePath, file, payload, key);
+            key = null; // The editor now owns the key.
+            return editor;
+        }
+        finally { key?.Dispose(); }
     }
 
     /// <summary>Called by the view once its TextBox exists, so find/replace can drive the selection.</summary>
@@ -208,7 +235,8 @@ public partial class FolderViewModel : ViewModelBase
     }
 
     /// <summary>True when an unlocked document holds edits not yet on disk.</summary>
-    public bool HasUnsavedEdits => Tabs.Any(t => t.Documents.Any(d => d.IsDirty));
+    private bool _saveFailed;
+    public bool HasUnsavedEdits => _saveFailed || Tabs.Any(t => t.Documents.Any(d => d.IsDirty));
 
     /// <summary>
     /// Writes to disk only if something actually changed. Public so the shell
@@ -229,7 +257,7 @@ public partial class FolderViewModel : ViewModelBase
     /// </summary>
     public void CheckIdle()
     {
-        if (IdleTimeout <= TimeSpan.Zero) return;
+        if (_session.Closed || IdleTimeout <= TimeSpan.Zero) return;
 
         if (DateTime.UtcNow - _lastActivity < IdleTimeout)
         {
@@ -247,6 +275,7 @@ public partial class FolderViewModel : ViewModelBase
         var locked = LockAllProtected();
         if (!locked) SaveIfDirty();
 
+        if (_saveFailed) return;
         StatusMessage = (locked, hadEdits) switch
         {
             (true, true) => "Saved and locked after inactivity.",
@@ -260,7 +289,9 @@ public partial class FolderViewModel : ViewModelBase
     [RelayCommand]
     private void LockAll()
     {
-        StatusMessage = LockAllProtected()
+        var locked = LockAllProtected();
+        if (_saveFailed) return;
+        StatusMessage = locked
             ? "Locked all protected items."
             : "Nothing to lock.";
     }
@@ -272,6 +303,14 @@ public partial class FolderViewModel : ViewModelBase
     /// </summary>
     public bool LockAllProtected()
     {
+        if (_session.Closed) return false;
+        if (IsFolderProtected)
+        {
+            CloseFolder();
+            return true;
+        }
+
+        _session.Revoke(close: false);
         var lockedAnything = false;
 
         foreach (var tab in Tabs)
@@ -308,7 +347,14 @@ public partial class FolderViewModel : ViewModelBase
         var name = await Prompt("New tab", "Tab name", "", "Main");
         if (name is null) return;
 
-        var tab = new TabViewModel(new TabData { Title = name });
+        if (Tabs.Count >= FolderPayload.MaxTabs)
+        {
+            StatusMessage = "This folder has reached its tab limit.";
+            return;
+        }
+        var added = new TabData { Title = name };
+        var tab = new TabViewModel(added, CheckEdit);
+        if (!StageLayout(Tabs.Append(tab), tab)) return;
         Tabs.Add(tab);
         ActiveTab = tab;
         SaveQuietly();
@@ -323,8 +369,7 @@ public partial class FolderViewModel : ViewModelBase
         var name = await Prompt("Rename tab", "Tab name", tab.Title);
         if (name is null) return;
 
-        tab.Title = name;
-        SaveQuietly();
+        if (CommitRename(tab, null, name)) tab.Title = name;
     }
 
     [RelayCommand]
@@ -339,7 +384,7 @@ public partial class FolderViewModel : ViewModelBase
             return;
         }
 
-        var confirmed = await _host.ShowDialogAsync(new ConfirmViewModel(
+        var confirmed = await _session.ShowAsync(_host, new ConfirmViewModel(
             "Delete tab",
             $"Delete the tab “{tab.Title}” and all {DescribeDocCount(tab)} in it? This cannot be undone.",
             "Delete", isDestructive: true));
@@ -347,8 +392,15 @@ public partial class FolderViewModel : ViewModelBase
         if (confirmed is not true) return;
 
         var index = Tabs.IndexOf(tab);
+        if (index < 0 || Tabs.Count <= 1) return;
+        var remaining = Tabs.Where(t => t != tab).ToList();
+        var selected = remaining[Math.Min(index, remaining.Count - 1)];
+        if (!StageLayout(remaining, selected)) return;
         Tabs.Remove(tab);
-        ActiveTab = Tabs.ElementAtOrDefault(Math.Min(index, Tabs.Count - 1));
+        ActiveTab = selected;
+        if (_searchTab == tab) ClearSearch();
+        foreach (var child in tab.Documents) ReleaseDocument(child);
+        tab.Retire();
         SaveQuietly();
     }
 
@@ -361,10 +413,19 @@ public partial class FolderViewModel : ViewModelBase
         tab ??= ActiveTab;
         if (tab is null || !tab.IsLocked) return;
 
+        var lifetime = _session.Token;
+        Action? commit = null;
+        SecretKey? candidate = null;
         var dialog = new UnlockViewModel($"Unlock “{tab.Title}”", "This tab is password protected.",
-            tab.Hint, tab.TryUnlock);
+            tab.Hint, password => tab.PrepareUnlock(password, out commit, out candidate),
+            discard: () => candidate?.Dispose(), commit: () =>
+            {
+                if (lifetime.IsCancellationRequested || tab != ActiveTab || !tab.IsLocked) return false;
+                commit!();
+                return true;
+            });
 
-        await _host.ShowDialogAsync(dialog);
+        await _session.ShowAsync(_host, dialog);
         NoteActivity();
     }
 
@@ -388,12 +449,14 @@ public partial class FolderViewModel : ViewModelBase
     [RelayCommand]
     private async Task NewDocument()
     {
-        if (ActiveTab is null || ActiveTab.IsLocked) return;
+        if (ActiveTab is not { IsLocked: false } tab) return;
 
         var name = await Prompt("New document", "Title", "", "Untitled");
-        if (name is null) return;
+        if (name is null || ActiveTab != tab || tab.IsLocked) return;
 
-        ActiveTab.AddDocument(name);
+        var doc = tab.CreateDocument(name);
+        if (!StageLayout(Tabs, tab, tab.Documents.Append(doc), doc)) return;
+        tab.AddDocument(doc);
         RefreshEditorState();
         SaveQuietly();
     }
@@ -438,10 +501,13 @@ public partial class FolderViewModel : ViewModelBase
             return false;
         }
 
+        var proposed = new ObservableCollection<DocumentViewModel>(tab.Documents);
+        if (!Reorderable.MoveToGap(proposed, doc, gap)
+            || !StageLayout(Tabs, tab, proposed, tab.ActiveDocument)) return false;
         if (!tab.MoveDocument(doc, gap)) return false;
 
         NoteActivity();
-        SaveQuietly();
+        if (!TrySave()) return true;
         StatusMessage =
             $"Moved “{doc.Title}” to {tab.Documents.IndexOf(doc) + 1} of {tab.Documents.Count}.";
         return true;
@@ -533,13 +599,16 @@ public partial class FolderViewModel : ViewModelBase
             return;
         }
 
+        if (ActiveTab == null || !ActiveTab.Documents.Contains(doc) || !CommitRename(ActiveTab, doc, name))
+        {
+            SyncDocumentTitleDraft();
+            return;
+        }
         doc.Title = name;
+        doc.Flush();
+        ActiveTab.RefreshVisibleOrder();
         DocumentTitleDraft = name;
         NoteActivity();
-
-        // Renaming is a structural change, so it goes to disk immediately
-        // rather than waiting for the document to be left.
-        SaveQuietly();
         StatusMessage = $"Renamed to “{name}”.";
     }
 
@@ -556,13 +625,22 @@ public partial class FolderViewModel : ViewModelBase
         doc ??= ActiveDocument;
         if (doc is null || ActiveTab is null) return;
 
-        var confirmed = await _host.ShowDialogAsync(new ConfirmViewModel(
+        var confirmed = await _session.ShowAsync(_host, new ConfirmViewModel(
             "Delete document",
             $"Delete “{doc.Title}”? This cannot be undone.",
             "Delete", isDestructive: true));
 
         if (confirmed is not true) return;
 
+        var index = ActiveTab.Documents.IndexOf(doc);
+        if (index < 0 || ActiveTab.IsLocked) return;
+        var remaining = ActiveTab.Documents.Where(d => d != doc).ToList();
+        var selected = ActiveDocument == doc
+            ? remaining.ElementAtOrDefault(Math.Min(index, remaining.Count - 1)) : ActiveDocument;
+        if (!StageLayout(Tabs, ActiveTab, remaining, selected)) return;
+        // Removal selects the survivor synchronously. Retire the old search
+        // while duplicate IDs are still distinguishable by object identity.
+        ReleaseDocument(doc);
         ActiveTab.RemoveDocument(doc);
         RefreshEditorState();
         SaveQuietly();
@@ -574,10 +652,19 @@ public partial class FolderViewModel : ViewModelBase
         doc ??= ActiveDocument;
         if (doc is null || !doc.IsLocked) return;
 
+        var lifetime = _session.Token;
+        Action? commit = null;
+        SecretKey? candidate = null;
         var dialog = new UnlockViewModel($"Unlock “{doc.Title}”", "This document is password protected.",
-            doc.Hint, doc.TryUnlock);
+            doc.Hint, password => doc.PrepareUnlock(password, out commit, out candidate),
+            discard: () => candidate?.Dispose(), commit: () =>
+            {
+                if (lifetime.IsCancellationRequested || doc != ActiveDocument || !doc.IsLocked) return false;
+                commit!();
+                return true;
+            });
 
-        await _host.ShowDialogAsync(dialog);
+        await _session.ShowAsync(_host, dialog);
         NoteActivity();
     }
 
@@ -602,6 +689,7 @@ public partial class FolderViewModel : ViewModelBase
         doc ??= ActiveDocument;
         if (doc is null || !doc.IsProtected || doc.IsLocked) return;
 
+        _session.Revoke(close: false);
         doc.Lock();
         SaveQuietly();
     }
@@ -619,71 +707,58 @@ public partial class FolderViewModel : ViewModelBase
     [RelayCommand]
     private async Task ProtectFolder()
     {
-        var result = await _host.ShowDialogAsync(
+        var lifetime = _session.Token;
+        var result = await _session.ShowAsync(_host,
             new SetPasswordViewModel("this folder", IsFolderProtected, _file.Protection?.Hint));
 
-        if (result is not SetPasswordResult r) return;
+        if (lifetime.IsCancellationRequested || result is not SetPasswordResult r) return;
 
-        _folderKey?.Dispose();
-        if (r.Remove)
+        var oldKey = _folderKey;
+        var oldHint = _folderHint;
+        _folderKey = r.Remove ? null : SecretKey.Create(r.Password!);
+        _folderHint = r.Remove ? null : r.Hint ?? "";
+        if (!TrySave(changingPassword: true))
         {
-            _folderKey = null;
-            _folderHint = null;
-            _file.Protection = null;
-            StatusMessage = "Folder password removed.";
+            _folderKey?.Dispose();
+            _folderKey = oldKey;
+            _folderHint = oldHint;
+            return;
         }
-        else
-        {
-            _folderKey = SecretKey.Create(r.Password!);
-            _folderHint = r.Hint;
-            StatusMessage = "Folder password set.";
-        }
-
-        Save();
+        oldKey?.Dispose();
+        StatusMessage = r.Remove ? "Folder password removed." : "Folder password set.";
         OnPropertyChanged(nameof(IsFolderProtected));
     }
 
     /// <summary>Shared flow for the tab and document password dialogs.</summary>
     private async Task ApplyProtection(string subject, bool alreadyProtected, string? hint,
-        Action<string?, string?> apply)
+        Action<string?, string?, Func<bool>?> apply)
     {
-        var result = await _host.ShowDialogAsync(new SetPasswordViewModel(subject, alreadyProtected, hint));
-        if (result is not SetPasswordResult r) return;
+        var lifetime = _session.Token;
+        var result = await _session.ShowAsync(_host, new SetPasswordViewModel(subject, alreadyProtected, hint));
+        if (lifetime.IsCancellationRequested || result is not SetPasswordResult r) return;
 
-        apply(r.Remove ? null : r.Password, r.Hint);
-        StatusMessage = r.Remove ? "Password removed." : "Password set.";
-        Save();
+        apply(r.Remove ? null : r.Password, r.Hint, () => TrySave(changingPassword: true));
+        if (!_saveFailed) StatusMessage = r.Remove ? "Password removed." : "Password set.";
     }
 
     [RelayCommand]
     private async Task GeneratePassword()
     {
-        var result = await _host.ShowDialogAsync(new PasswordGeneratorViewModel());
-        if (result is not PasswordGeneratorResult(var password, var alsoCopy)) return;
-
+        var target = ActiveDocument;
+        var editor = _editor;
+        var token = _session.Token;
+        bool Available() => !token.IsCancellationRequested && target is { IsLocked: false }
+            && editor != null && target == ActiveDocument && editor == _editor && ShowEditor;
+        var result = await _session.ShowAsync(_host, new PasswordGeneratorViewModel(Available()));
+        if (result is not PasswordGeneratorResult(var password, var alsoCopy) || !Available()) return;
         var copied = alsoCopy && await ClipboardService.SetTextAsync(password);
-
-        // Insert at the caret when a document is open and editable.
-        var doc = ActiveDocument;
-        if (_editor is not null && doc is { IsLocked: false })
-        {
-            var start = Math.Min(_editor.SelectionStart, _editor.SelectionEnd);
-            var length = Math.Abs(_editor.SelectionEnd - _editor.SelectionStart);
-            _editor.Text = _editor.Text.Remove(start, length).Insert(start, password);
-            _editor.Select(start + password.Length, 0);
-            _editor.Focus();
-            StatusMessage = copied
-                ? "Password inserted and copied to clipboard."
-                : "Password inserted.";
-        }
-        else
-        {
-            // No open document to insert into, so the clipboard is the only route.
-            if (!copied) copied = await ClipboardService.SetTextAsync(password);
-            StatusMessage = copied
-                ? "Password copied to clipboard."
-                : "Clipboard unavailable.";
-        }
+        if (!Available()) return;
+        var start = Math.Min(editor!.SelectionStart, editor.SelectionEnd);
+        var length = Math.Abs(editor.SelectionEnd - editor.SelectionStart);
+        editor.Text = editor.Text.Remove(start, length).Insert(start, password);
+        editor.Select(start + password.Length, 0);
+        editor.Focus();
+        StatusMessage = copied ? "Password inserted and copied to clipboard." : "Password inserted.";
     }
 
     [RelayCommand]
@@ -698,14 +773,21 @@ public partial class FolderViewModel : ViewModelBase
             return;
         }
 
-        var confirmed = await _host.ShowDialogAsync(new ConfirmViewModel(
+        var confirmed = await _session.ShowAsync(_host, new ConfirmViewModel(
             "Export as plain text",
             $"“{doc.Title}” will be written outside the vault as unencrypted text. Continue?",
             "Export"));
 
         if (confirmed is not true) return;
 
-        var path = await FileDialogService.SaveTextAsync(doc.Title + ".txt", doc.Content);
+        var token = _session.Token;
+        string? path;
+        try
+        {
+            path = await FileDialogService.SaveTextAsync(doc.Title + ".txt", () =>
+                token.IsCancellationRequested || doc != ActiveDocument || doc.IsLocked ? null : doc.Content);
+        }
+        catch (Exception ex) { StatusMessage = $"Export failed. {ex.Message}"; return; }
         StatusMessage = path is null ? "Export cancelled." : $"Exported to {path}";
     }
 
@@ -713,32 +795,142 @@ public partial class FolderViewModel : ViewModelBase
 
     /// <summary>Writes the folder to disk, flushing every unlocked tab and document first.</summary>
     [RelayCommand]
-    public void Save()
+    public void Save() => TrySave();
+
+    private void SaveQuietly() => TrySave();
+
+    internal int ByteLimit { get; set; } = PrivateFile.VaultLimit;
+    private VaultFile? _lastSealed;
+    private long _pendingGrowth;
+    private readonly System.Collections.Generic.Dictionary<DocumentViewModel, long> _growth = new();
+
+    // Avoid serializing the folder on ordinary keystrokes. Charge the entire
+    // changed document for JSON escaping, nested boxes and envelope overhead.
+    // Near the cap, preflight the actual sealed revision before accepting it.
+    private bool CheckEdit(DocumentViewModel doc)
     {
-        var payload = new FolderPayload
+        if (_session.Closed) return false;
+        var cost = 4096 + 32L * doc.Content.Length;
+        _growth.TryGetValue(doc, out var prior);
+        if (cost > prior)
         {
-            Tabs = Tabs.Select(t => t.Flush()).ToList(),
-            ActiveTabId = ActiveTab?.Id,
-        };
-
-        _file.Title = FolderTitle;
-        _store.ApplyPayload(_file, payload, _folderKey, _folderHint);
-        _store.Save(_path, _file);
-    }
-
-    /// <summary>
-    /// Auto-save path: identical to <see cref="Save"/> but surfaces failures in
-    /// the status bar instead of throwing out of a timer tick.
-    /// </summary>
-    private void SaveQuietly()
-    {
+            _pendingGrowth += cost - prior;
+            _growth[doc] = cost;
+        }
+        if (_lastSealed == null && _file.EncodedLength + _pendingGrowth < ByteLimit / 2) return true;
         try
         {
-            Save();
+            if (doc.Content.Length > ByteLimit || (!doc.IsProtected && VaultFileIo.EscapedSize(doc.Content) > ByteLimit))
+                throw new VaultFileIo.VaultSizeException();
+            var candidate = Prepare(false, t => t.Snapshot());
+            VaultFileIo.Encode(candidate, ByteLimit);
+            _lastSealed = candidate;
+            return true;
         }
         catch (Exception ex)
         {
-            StatusMessage = $"Auto-save failed: {ex.Message}";
+            StatusMessage = $"Edit refused. The previous text was kept. {ex.Message}";
+            _host.Warn(StatusMessage);
+            return false;
+        }
+    }
+
+    // Structural edits are staged on detached models so refusal cannot
+    // flush dirty siblings, change a title or publish a rejected revision.
+    private bool CommitRename(TabViewModel tab, DocumentViewModel? doc, string name)
+    {
+        if (_session.Closed) return false;
+        try
+        {
+            var next = Prepare(false, t => t == tab ? t.Snapshot(doc, name) : t.Snapshot());
+            Publish(next);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Rename not saved. {ex.Message}";
+            _host.Warn(StatusMessage);
+            return false;
+        }
+    }
+
+    // Seal the proposed structure before any collection or selection
+    // notification can trigger a save. A refusal keeps the previous snapshot.
+    private bool StageLayout(IEnumerable<TabViewModel> tabs, TabViewModel active,
+        IEnumerable<DocumentViewModel>? documents = null, DocumentViewModel? selected = null)
+    {
+        if (_session.Closed) return false;
+        try
+        {
+            var candidate = Seal(new FolderPayload
+            {
+                Tabs = tabs.Select(t => t == active && documents != null
+                    ? t.SnapshotLayout(documents, selected) : t.Snapshot()).ToList(),
+                ActiveTabId = active.Id,
+            }, false);
+            VaultFileIo.Encode(candidate, ByteLimit);
+            _lastSealed = candidate;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Change refused. The previous layout was kept. {ex.Message}";
+            _host.Warn(StatusMessage);
+            return false;
+        }
+    }
+
+    private VaultFile Prepare(bool changingPassword, Func<TabViewModel, TabData>? snapshot = null) =>
+        Seal(new FolderPayload
+        {
+            Tabs = Tabs.Select(t => snapshot == null ? t.Flush() : snapshot(t)).ToList(),
+            ActiveTabId = ActiveTab?.Id,
+        }, changingPassword);
+
+    private VaultFile Seal(FolderPayload payload, bool changingPassword)
+    {
+        var next = _file.Copy();
+        next.Title = FolderTitle;
+        next.SkipSnapshot |= changingPassword;
+        _store.ApplyPayload(next, payload, _folderKey, _folderHint);
+        return next;
+    }
+
+    private void Publish(VaultFile next)
+    {
+        _store.Save(_path, next, ByteLimit);
+        _file = next;
+        _lastSealed = null;
+        _growth.Clear();
+        _pendingGrowth = 0;
+        _saveFailed = false;
+    }
+
+    private bool _recovered;
+    private bool _confirmingDiscard;
+
+    private bool TrySave(bool changingPassword = false)
+    {
+        _recovered = false;
+        if (_session.Closed) return false;
+        VaultFile? next = null;
+        try
+        {
+            next = Prepare(changingPassword);
+            Publish(next);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _saveFailed = true;
+            if (!changingPassword && next != null && ex is not VaultFileIo.VaultSizeException)
+                _lastSealed = next;
+            StatusMessage = changingPassword ? $"Password change not saved. {ex.Message}"
+                : ex is VaultFileIo.VaultSizeException && _lastSealed != null
+                    ? "The last accepted revision was used for recovery. " + VaultFileIo.Recovery(_path, _lastSealed, ex, out _recovered)
+                    : next != null ? VaultFileIo.Recovery(_path, next, ex, out _recovered) : $"Save failed. {ex.Message}";
+            _host.Warn(StatusMessage);
+            return false;
         }
     }
 
@@ -747,26 +939,74 @@ public partial class FolderViewModel : ViewModelBase
     /// the shell to go back to the startup screen.
     /// </summary>
     [RelayCommand]
-    public void CloseFolder()
-    {
-        _idleTimer.Stop();
+    public void CloseFolder() => Close(save: true);
 
+    // An open operation completed after its list was retired. This editor
+    // has never received user input and must not publish a new revision.
+    internal void DiscardUnshown() => Close(save: false);
+
+    private void Close(bool save)
+    {
+        if (_session.Closed || save && _confirmingDiscard) return;
+        // Closing may stop at a discard decision. Invalidate the previous
+        // dialogs and queued results before locking any of their targets.
+        _session.Revoke(close: false);
+        var pending = HasUnsavedEdits;
         foreach (var tab in Tabs)
         {
             tab.LockProtectedDocuments();
             tab.Lock();
         }
 
-        SaveQuietly();
+        if (save && !TrySave() && !_recovered && pending)
+        {
+            // Never keep a password or unlocked editor alive for an idle
+            // retry. Only a fully sealed, previously bounded revision may
+            // leave this session. Clear edits stay visible until resolved.
+            if (IsFolderProtected && _lastSealed is { Protection: not null, Payload: null } sealedFile
+                && _host is MainViewModel shell)
+                shell.RetainPendingSave(_store, _path, sealedFile);
+            else if (!IsFolderProtected)
+            {
+                if (!_confirmingDiscard) _ = ConfirmDiscardAsync();
+                return;
+            }
+        }
 
+        _idleTimer.Stop();
         _folderKey?.Dispose();
         _folderKey = null;
+        _lastSealed = null;
+        _growth.Clear();
+        _session.Revoke(close: true);
+        if (IsFolderProtected)
+        {
+            ClearSearch();
+            _editor = null;
+            foreach (var tab in Tabs)
+                foreach (var doc in tab.Documents) doc.Forget();
+            ActiveTab = null;
+            Tabs.Clear();
+        }
 
         CloseRequested?.Invoke();
     }
 
+    private async Task ConfirmDiscardAsync()
+    {
+        _confirmingDiscard = true;
+        try
+        {
+            if (await _session.ShowAsync(_host, new ConfirmViewModel("Discard unsaved changes?",
+                "Neither the folder nor a recovery copy could be saved. Cancel to keep the folder open and retry.",
+                "Discard changes", isDestructive: true)) is true)
+                Close(save: false);
+        }
+        finally { _confirmingDiscard = false; }
+    }
+
     private async Task<string?> Prompt(string title, string label, string initial, string watermark = "")
-        => await _host.ShowDialogAsync(new TextPromptViewModel(title, label, initial, watermark)) as string;
+        => await _session.ShowAsync(_host, new TextPromptViewModel(title, label, initial, watermark)) as string;
 
     // ---- Editor state -----------------------------------------------------
 
@@ -802,13 +1042,50 @@ public partial class FolderViewModel : ViewModelBase
     /// <summary>The document whose PropertyChanged we are currently subscribed to.</summary>
     private DocumentViewModel? _watchedDocument;
 
-    /// <summary>
-    /// <see cref="ActiveDocument"/> and the Show* flags are derived from state
-    /// two levels down, so the shell re-subscribes and re-raises whenever the
-    /// active tab or document changes.
-    /// </summary>
+    // Tab lock retires its document objects. Keep the identity needed for
+    // same-document restoration without retaining the detached editor.
+    private TabViewModel? _searchTab;
+    private string? _searchDocumentId;
+    private WeakReference<DocumentViewModel>? _searchOwner;
+
+    private void ReleaseDocument(DocumentViewModel doc)
+    {
+        if (_growth.Remove(doc, out var cost)) _pendingGrowth -= cost;
+        if (_searchOwner == null || _searchTab == null) return;
+        if (_searchOwner.TryGetTarget(out var owner) && _searchTab.Documents.Contains(owner))
+        {
+            if (owner == doc) ClearSearch();
+            return;
+        }
+        // A locked child may have been recreated without ever being shown.
+        if (_searchTab.Documents.Contains(doc) && (_searchDocumentId == null || _searchDocumentId == doc.Id))
+            ClearSearch();
+    }
+
+    private void ClearSearch()
+    {
+        _searchTab = null;
+        _searchDocumentId = null;
+        _searchOwner = null;
+        FindReplace.SearchText = FindReplace.ReplaceText = "";
+        FindReplace.Status = null;
+    }
+
     private void RefreshEditorState()
     {
+        if (ShowEditor && ActiveDocument is { } active
+            && (_searchOwner == null || !_searchOwner.TryGetTarget(out var owner) || owner != active))
+        {
+            // A protected tab recreates the rows on unlock. Only a unique,
+            // nonempty ID can identify the same row in older malformed files.
+            var unique = !string.IsNullOrWhiteSpace(active.Id)
+                && ActiveTab!.Documents.Count(d => d.Id == active.Id) == 1;
+            var restored = unique && _searchTab == ActiveTab && _searchDocumentId == active.Id;
+            if (_searchTab != null && !restored) ClearSearch();
+            _searchTab = ActiveTab;
+            _searchDocumentId = unique ? active.Id : null;
+            _searchOwner = new(active);
+        }
         // A lock — idle, Lock all, or manual — or a switch to another document
         // takes the inline title editor down with the header it belonged to.
         // The half-typed name is discarded rather than committed, since the
@@ -867,7 +1144,8 @@ public partial class FolderViewModel : ViewModelBase
         if (e.PropertyName is nameof(TabViewModel.ActiveDocument))
         {
             // Switching documents closes the previous one, so persist its edits.
-            SaveIfDirty();
+            // Lock/close publishes one complete snapshot after every tab is sealed.
+            if (sender is not TabViewModel { IsLocked: true }) SaveIfDirty();
             RefreshEditorState();
             return;
         }

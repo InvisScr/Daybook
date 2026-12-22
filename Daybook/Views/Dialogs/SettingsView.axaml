@@ -87,7 +87,8 @@
                     <StackPanel Spacing="3"><TextBlock Text="Security" Classes="h2"/><TextBlock Text="Control automatic locking." Classes="faint"/></StackPanel>
                     <Border Classes="setting-card"><StackPanel Spacing="8">
                         <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Idle lock"/><TextBlock Grid.Column="1" Text="{Binding IdleLockLabel}" Classes="muted"/></Grid>
-                        <Slider Minimum="0" Maximum="120" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding IdleLockMinutes, Mode=TwoWay}"/><TextBlock Text="{Binding IdleLockDescription}" Classes="faint"/>
+                        <Button IsVisible="{Binding ReviewIdle}" Classes="flat" Content="Saved idle lock kept. Allow changes" Command="{Binding AllowIdleChangeCommand}"/>
+                        <Slider x:Name="IdleSlider" IsEnabled="{Binding !ReviewIdle}" Minimum="0" Maximum="120" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding IdleLockMinutes, Mode=TwoWay}"/><TextBlock Text="{Binding IdleLockDescription}" Classes="faint"/>
                     </StackPanel></Border>
                 </StackPanel></ScrollViewer>
             </TabItem>
@@ -97,12 +98,17 @@
                     <StackPanel Spacing="3"><TextBlock Text="Backups" Classes="h2"/><TextBlock Text="Recover earlier work and keep a second copy." Classes="faint"/></StackPanel>
                     <Border Classes="setting-card"><StackPanel Spacing="8">
                         <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Previous versions"/><TextBlock Grid.Column="1" Text="{Binding BackupVersionsLabel}" Classes="muted"/></Grid>
-                        <Slider Minimum="0" Maximum="50" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding BackupVersions, Mode=TwoWay}"/><TextBlock Text="{Binding BackupVersionsDescription}" Classes="faint"/><TextBlock Text="{Binding BackupCaptureDescription}" Classes="faint" TextWrapping="Wrap"/><TextBlock Classes="faint" TextWrapping="Wrap" Text="Versions are kept beside your folders. They recover mistakes, but not a failed disk."/>
+                        <Button IsVisible="{Binding ReviewHistory}" Classes="flat" Content="Saved history limit kept. Allow changes" Command="{Binding AllowHistoryChangeCommand}"/>
+                        <Slider x:Name="HistorySlider" IsEnabled="{Binding !ReviewHistory}" Minimum="0" Maximum="50" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding BackupVersions, Mode=TwoWay}"/><TextBlock Text="{Binding BackupVersionsDescription}" Classes="faint"/><TextBlock Text="{Binding BackupCaptureDescription}" Classes="faint" TextWrapping="Wrap"/><TextBlock Classes="faint" TextWrapping="Wrap" Text="Versions are kept beside your folders. Review older copies after changing a password."/>
+                        <Button Content="Review previous versions…" Command="{Binding Storage.ReviewVersionsCommand}" IsVisible="{Binding HasStorage}" />
                     </StackPanel></Border>
                     <Border Classes="setting-card"><StackPanel Spacing="8">
-                        <TextBlock Text="Second copy"/><Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8"><TextBox Text="{Binding MirrorDirectory, Mode=TwoWay}" PlaceholderText="No second copy"/><Button Grid.Column="1" Content="Choose…" Command="{Binding ChooseMirrorCommand}"/><Button Grid.Column="2" Content="Clear" Classes="flat" IsVisible="{Binding HasMirror}" Command="{Binding ClearMirrorCommand}"/></Grid>
-                        <TextBlock Classes="faint" TextWrapping="Wrap" Text="Choose another drive when possible. The copy updates in the background and on exit."/>
+                        <TextBlock Text="Second copy"/><Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8"><TextBox IsReadOnly="True" Text="{Binding MirrorDirectory, Mode=OneWay}" PlaceholderText="No second copy"/><Button Grid.Column="1" Content="Choose…" ToolTip.Tip="Choose a dedicated empty directory or this store’s existing Daybook mirror." Command="{Binding ChooseMirrorCommand}"/><Button Grid.Column="2" Content="Clear" Classes="flat" IsVisible="{Binding HasMirror}" Command="{Binding ClearMirrorCommand}"/></Grid>
+                        <TextBlock Classes="faint" TextWrapping="Wrap" Text="Choose an empty directory on another drive. Previous copies and removed files in .daybook-recovery may still contain readable data. Review these when changing a password."/>
+                        <TextBlock Classes="faint" Text="{Binding Storage.LastCopy}" IsVisible="{Binding !!Storage.LastCopy}"/>
                         <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding Storage.CanBackUp}"><Button Content="Copy now" Command="{Binding Storage.CopyNowCommand}"/><Button Content="Save archive…" Command="{Binding Storage.ArchiveNowCommand}"/></StackPanel>
+                        <TextBlock Text="{Binding Storage.Status}" TextWrapping="Wrap" IsVisible="{Binding Storage.StatusIsProblem}" Foreground="{DynamicResource AppDanger}"/>
+                        <TextBlock Text="{Binding Storage.Status}" TextWrapping="Wrap" IsVisible="{Binding Storage.StatusIsPlain}" Classes="faint"/>
                     </StackPanel></Border>
                 </StackPanel></ScrollViewer>
             </TabItem>

@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Text.Json;
 using System.IO.Compression;
 using System.Linq;
+using System.Security.Cryptography;
 
 namespace Daybook.Services;
 
@@ -83,7 +85,11 @@ public static class BackupService
     /// </param>
     /// <returns>The version written, or null when nothing needed doing.</returns>
     public static string? Snapshot(string path, string versionsDirectory, int keep,
-        TimeSpan throttle, DateTimeOffset now)
+        TimeSpan throttle, DateTimeOffset now) =>
+        Snapshot(path, versionsDirectory, keep, throttle, now, null);
+
+    internal static string? Snapshot(string path, string versionsDirectory, int keep,
+        TimeSpan throttle, DateTimeOffset now, PrivateFile.DirectoryLeases? held)
     {
         // Nothing to preserve on the first save of a new file.
         if (keep <= 0 || !File.Exists(path)) return null;
@@ -91,9 +97,26 @@ public static class BackupService
         try
         {
             var name = Path.GetFileName(path);
+            PrivateFile.Check(path);
+            PrivateFile.Check(versionsDirectory, directory: true);
             VaultFileIo.CreateRestrictedDirectory(versionsDirectory);
 
-            var existing = VersionsOf(path, versionsDirectory);
+            // Legacy snapshots remain readable, but retention can remove only
+            // unchanged copies whose hashes this installation recorded.
+            // A colocated profile already owns this exclusive lease.
+            using var lease = held?.Holds(versionsDirectory) == true ? null : PrivateFile.Lease(versionsDirectory);
+            var root = Path.GetDirectoryName(Path.GetFullPath(path))!;
+            var marker = Path.Combine(root, VaultFileIo.StoreMarker);
+            var storeId = File.Exists(marker) ? PrivateFile.ReadText(marker, 32) : root;
+            var envelope = VaultFileIo.Read(path);
+            var key = PrivateFile.Hash(JsonSerializer.SerializeToUtf8Bytes(new[] { storeId, envelope.Id, name }));
+            var index = Path.Combine(versionsDirectory, $".daybook-{key}.json");
+            var owned = File.Exists(index)
+                ? JsonSerializer.Deserialize<Dictionary<string, string>>(PrivateFile.ReadText(index))
+                    ?? throw new IOException("Invalid versions index.")
+                : new Dictionary<string, string>();
+            var existing = VersionsOf(path, versionsDirectory)
+                .Where(p => owned.ContainsKey(Path.GetFileName(p))).ToList();
 
             // Measured from the stamp in the newest version's name, not from
             // its modification time. Copying does not carry a timestamp across,
@@ -103,16 +126,29 @@ public static class BackupService
             if (throttle > TimeSpan.Zero
                 && existing.Count > 0
                 && StampOf(existing[0]) is { } last
-                && now - last < throttle)
+                && now >= last && now - last < throttle)
                 return null;
 
             var version = Path.Combine(versionsDirectory,
-                $"{name}.{now.ToString(Stamp, CultureInfo.InvariantCulture)}");
+                $"{name}.{now.UtcDateTime.ToString(Stamp, CultureInfo.InvariantCulture)}");
 
-            File.Copy(path, version, overwrite: true);
-            RestrictFile(version);
+            var stem = version;
+            for (var n = 1; File.Exists(version); n++) version = $"{stem}-{n:D6}";
+            PrivateFile.Write(version, output =>
+            {
+                using var input = PrivateFile.OpenRead(path);
+                input.CopyTo(output);
+            }, replace: false);
 
-            Prune(path, versionsDirectory, keep);
+            owned[Path.GetFileName(version)] = PrivateFile.Digest(version);
+            existing.Add(version);
+            foreach (var stale in existing.OrderDescending(StringComparer.Ordinal).Skip(keep))
+            {
+                var leaf = Path.GetFileName(stale);
+                if (PrivateFile.Digest(stale) == owned[leaf]) File.Delete(stale);
+                owned.Remove(leaf);
+            }
+            PrivateFile.Write(index, JsonSerializer.Serialize(owned));
             return version;
         }
         catch (Exception)
@@ -130,7 +166,11 @@ public static class BackupService
 
         var prefix = Path.GetFileName(path) + ".";
 
-        return Directory.EnumerateFiles(versionsDirectory, prefix + "*")
+        PrivateFile.Check(versionsDirectory, directory: true);
+        return Directory.EnumerateFiles(versionsDirectory)
+            .Where(p => Path.GetFileName(p).StartsWith(prefix, StringComparison.Ordinal)
+                && Path.GetFileName(p).LastIndexOf('.') == prefix.Length - 1 && StampOf(p) != null
+                && new FileInfo(p).LinkTarget == null)
             // Ordered by the timestamp in the name rather than by write time:
             // copying preserves nothing, and a restore rewrites the original
             // without touching its versions.
@@ -148,20 +188,14 @@ public static class BackupService
         var dot = name.LastIndexOf('.');
         if (dot < 0) return null;
 
+        var suffix = name[(dot + 1)..];
+        if (suffix.Length == 22 && suffix[15] == '-' && suffix[16..].All(char.IsAsciiDigit))
+            suffix = suffix[..15];
         return DateTimeOffset.TryParseExact(
-            name[(dot + 1)..], Stamp, CultureInfo.InvariantCulture,
+            suffix, Stamp, CultureInfo.InvariantCulture,
             DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var stamp)
             ? stamp
             : null;
-    }
-
-    private static void Prune(string path, string versionsDirectory, int keep)
-    {
-        foreach (var stale in VersionsOf(path, versionsDirectory).Skip(keep))
-        {
-            try { File.Delete(stale); }
-            catch (Exception) { /* A version that will not delete is not worth failing over. */ }
-        }
     }
 
     /// <summary>
@@ -175,14 +209,14 @@ public static class BackupService
         // version of the current contents prunes the oldest to stay within the
         // retention limit, and the version being restored is very often the
         // oldest one — so reading it afterwards could find it already deleted.
-        var restoring = File.ReadAllBytes(versionPath);
+        var restoring = PrivateFile.Read(versionPath);
 
         // Deliberately unthrottled: this is the one moment where losing the
         // current contents to a rate limit would be exactly the wrong outcome.
         Snapshot(path, versionsDirectory, keep, TimeSpan.Zero, now);
 
-        File.WriteAllBytes(path, restoring);
-        RestrictFile(path);
+        PrivateFile.Write(path, output => output.Write(restoring));
+        VaultFileIo.NotifyChange(path);
     }
 
     /// <summary>
@@ -190,109 +224,233 @@ public static class BackupService
     /// what is there and removing anything the store no longer has.
     /// </summary>
     /// <returns>How many files were copied.</returns>
-    public static int Mirror(string storeDirectory, string mirrorDirectory)
+    public static int Mirror(string storeDirectory, string mirrorDirectory,
+        Guid? expectedDestination = null, string? expectedSource = null, SettingsService? profile = null) =>
+        Copy(storeDirectory, mirrorDirectory, expectedDestination, expectedSource, false, out _, profile: profile);
+
+    // Only an explicit choice may initialize an empty destination or upgrade
+    // a source-bound manifest written before destination IDs were introduced.
+    internal static Guid EnrollMirror(string storeDirectory, string mirrorDirectory, string? expectedSource = null,
+        string? selectedIdentity = null, Action<Guid>? commit = null, PrivateFile.DirectoryLeases? leases = null)
+    {
+        Copy(storeDirectory, mirrorDirectory, null, expectedSource, true, out var destination, selectedIdentity, commit,
+            leases: leases);
+        return destination;
+    }
+
+    private static int Copy(string storeDirectory, string mirrorDirectory, Guid? expectedDestination,
+        string? expectedSource, bool enroll, out Guid destinationId, string? selectedIdentity = null,
+        Action<Guid>? commit = null, SettingsService? profile = null, PrivateFile.DirectoryLeases? leases = null)
     {
         if (!Directory.Exists(storeDirectory))
             throw new DirectoryNotFoundException($"There is nothing at {storeDirectory} to copy.");
 
-        if (AppPaths.SamePath(storeDirectory, mirrorDirectory))
-            throw new IOException("The copy would be written over the data it is copying.");
+        if (!Path.IsPathFullyQualified(mirrorDirectory) || AppPaths.SamePath(storeDirectory, mirrorDirectory)
+            || AppPaths.IsUnder(mirrorDirectory, storeDirectory) || AppPaths.IsUnder(storeDirectory, mirrorDirectory))
+            throw new IOException("Select a separate, dedicated backup directory.");
 
-        if (AppPaths.IsUnder(mirrorDirectory, storeDirectory))
-            throw new IOException("The copy cannot live inside the data it is copying.");
+        PrivateFile.Check(storeDirectory, directory: true);
+        PrivateFile.Check(mirrorDirectory, directory: true);
+        var identity = PrivateFile.Identity(storeDirectory);
+        if (identity == null) throw new IOException("Storage unavailable.");
+        if (!VaultFileIo.MatchesSource(storeDirectory, expectedSource))
+            throw new IOException("Reconnect the original storage.");
+        if (enroll && selectedIdentity == null) VaultFileIo.CreateRestrictedDirectory(mirrorDirectory);
+        var mirrorIdentity = PrivateFile.Identity(mirrorDirectory);
+        if (mirrorIdentity == null) throw new IOException("Reconnect the registered backup directory.");
+        if (identity == mirrorIdentity) throw new IOException("The directories coincide.");
 
-        VaultFileIo.CreateRestrictedDirectory(mirrorDirectory);
+        using var mirrorLease = leases == null ? PrivateFile.Lease(mirrorDirectory) : null;
+        leases?.Require(mirrorDirectory);
+        // An install sharing the profile may have revoked this runner.
+        // Revocation takes the same lease before changing the registration.
+        profile?.VerifyMirror(expectedSource, mirrorDirectory, expectedDestination);
+        if ((selectedIdentity != null && selectedIdentity != mirrorIdentity)
+            || PrivateFile.Identity(mirrorDirectory) != mirrorIdentity)
+            throw new IOException("The selected backup directory changed. Choose it again.");
+        var marker = Path.Combine(storeDirectory, VaultFileIo.StoreMarker);
+        var index = Path.Combine(mirrorDirectory, ".daybook-mirror.json");
+        PrivateFile.Check(marker);
+        PrivateFile.Check(index);
+        var initialized = File.Exists(index);
+        if (!initialized && !enroll)
+            throw new IOException("Reconnect the registered backup directory. Its manifest is missing.");
+        if (!initialized && Directory.EnumerateFileSystemEntries(mirrorDirectory).Any())
+            throw new IOException("Choose an empty directory. Existing copies are left untouched.");
+        if (!File.Exists(marker) && !initialized && expectedSource == null)
+            PrivateFile.Write(marker, Guid.NewGuid().ToString("N"), replace: false);
+        if (!File.Exists(marker) || new FileInfo(marker).Length != 32
+            || !Guid.TryParseExact(PrivateFile.ReadText(marker, 32), "N", out var id))
+            throw new IOException("The original storage identity is missing.");
 
-        var wanted = new HashSet<string>(StringComparer.Ordinal);
-        var copied = 0;
+        var previous = initialized && new FileInfo(index).Length <= 8 * 1024 * 1024
+            ? JsonSerializer.Deserialize<Manifest>(PrivateFile.ReadText(index))
+            : initialized ? null : new Manifest(id, new());
+        if (previous?.Files == null || previous.Source != id)
+            throw new IOException("This copy belongs to another store or needs recovery.");
 
-        foreach (var source in Directory.EnumerateFiles(storeDirectory))
+        if (!enroll && (previous.Destination == Guid.Empty
+            || expectedDestination != null && previous.Destination != expectedDestination))
+            throw new IOException("Reconnect the registered backup directory. Its identity changed.");
+        destinationId = previous.Destination == Guid.Empty ? Guid.NewGuid() : previous.Destination;
+        if (enroll)
         {
-            var name = Path.GetFileName(source);
+            // Keep the selected directory leased until preferences commit.
+            // Undo only the manifest written here, never a later occupant.
+            byte[]? original = null;
+            string? installed = null;
+            if (previous.Destination == Guid.Empty)
+            {
+                if (initialized) original = PrivateFile.Read(index, 8 * 1024 * 1024);
+                var bytes = JsonSerializer.SerializeToUtf8Bytes(previous with { Destination = destinationId });
+                PrivateFile.Write(index, stream => stream.Write(bytes), initialized);
+                installed = PrivateFile.Hash(bytes);
+            }
+            try
+            {
+                if (PrivateFile.Identity(mirrorDirectory) != mirrorIdentity)
+                    throw new IOException("The selected backup directory changed.");
+                commit?.Invoke(destinationId);
+            }
+            catch
+            {
+                if (installed != null && PrivateFile.Identity(mirrorDirectory) == mirrorIdentity
+                    && PrivateFile.Digest(index) == installed)
+                {
+                    if (original == null) File.Delete(index);
+                    else PrivateFile.Write(index, stream => stream.Write(original));
+                }
+                throw;
+            }
+            return 0;
+        }
 
-            // Only what this application manages. A directory the user pointed
-            // us at may hold their own files, and those are not ours to copy.
-            if (!VaultFileIo.IsManagedFileName(name)) continue;
+        var wanted = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var path in Directory.GetFiles(storeDirectory))
+            if (VaultFileIo.IsLive(Path.GetFileName(path)))
+                wanted.Add(Path.GetFileName(path), PrivateFile.Digest(path));
 
-            // Half-written temporaries are not worth mirroring.
-            if (name.EndsWith(".tmp", StringComparison.Ordinal)) continue;
+        // Inspect actual children only. Never turn manifest keys into paths.
+        var present = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var path in Directory.GetFiles(mirrorDirectory))
+        {
+            var name = Path.GetFileName(path);
+            if (!VaultFileIo.IsLive(name)) continue;
+            var expected = previous.Files.GetValueOrDefault(name);
+            var pending = previous.Pending?.GetValueOrDefault(name);
+            if (expected == null && pending == null)
+                throw new IOException($"Unowned file in backup directory: {name}.");
+            var hash = PrivateFile.Digest(path);
+            if (hash != expected && hash != pending && hash != wanted.GetValueOrDefault(name))
+                throw new IOException($"The backup of {name} was changed outside Daybook.");
+            present.Add(name, hash);
+        }
 
-            wanted.Add(name);
+        void VerifySource()
+        {
+            profile?.VerifyMirror(expectedSource, mirrorDirectory, expectedDestination);
+            if (PrivateFile.Identity(mirrorDirectory) != mirrorIdentity)
+                throw new IOException("The backup directory changed during the copy.");
+            if (PrivateFile.Identity(storeDirectory) != identity || !File.Exists(marker)
+                || PrivateFile.ReadText(marker, 32) != id.ToString("N"))
+                throw new IOException("The source changed during backup.");
+        }
+
+        // Keep both possible revisions through a crash. The next pass
+        // reconciles the actual files before replacing the pending map.
+        void Publish(Manifest manifest)
+        {
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(manifest);
+            if (bytes.Length > 8 * 1024 * 1024) throw new IOException("Backup manifest is too large.");
+            VerifySource();
+            PrivateFile.Write(index, output => output.Write(bytes));
+        }
+        Publish(new Manifest(id, present, destinationId, wanted));
+        int copied = 0;
+        foreach (var (name, hash) in wanted)
+        {
+            if (present.GetValueOrDefault(name) == hash) continue;
             var destination = Path.Combine(mirrorDirectory, name);
-
-            // Skipped when the copy already matches, so a mirror onto a slow or
-            // remote disk does not rewrite the whole store every time.
-            if (File.Exists(destination)
-                && File.GetLastWriteTimeUtc(destination) == File.GetLastWriteTimeUtc(source)
-                && new FileInfo(destination).Length == new FileInfo(source).Length)
-                continue;
-
-            File.Copy(source, destination, overwrite: true);
-            File.SetLastWriteTimeUtc(destination, File.GetLastWriteTimeUtc(source));
-            RestrictFile(destination);
+            var source = Path.Combine(storeDirectory, name);
+            PrivateFile.Write(destination, output =>
+            {
+                using var input = PrivateFile.OpenRead(source);
+                using var staged = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                var buffer = new byte[81920];
+                int read;
+                while ((read = input.Read(buffer)) > 0)
+                {
+                    staged.AppendData(buffer, 0, read);
+                    output.Write(buffer, 0, read);
+                }
+                if (Convert.ToHexString(staged.GetHashAndReset()) != hash)
+                    throw new IOException("The source changed during the copy. Retry.");
+                VerifySource();
+                if (present.TryGetValue(name, out var old) && PrivateFile.Digest(destination) != old)
+                    throw new IOException("The destination changed during backup.");
+            }, present.ContainsKey(name));
+            if (PrivateFile.Digest(destination) != hash) throw new IOException("Source changed during copy. Retry.");
             copied++;
         }
 
-        // A folder deleted in the store is deleted in the copy. A mirror that
-        // only ever grew would keep resurrecting things the user had removed.
-        foreach (var extra in Directory.EnumerateFiles(mirrorDirectory))
+        foreach (var (name, hash) in present)
         {
-            var name = Path.GetFileName(extra);
-            if (!VaultFileIo.IsManagedFileName(name) || wanted.Contains(name)) continue;
-
-            try { File.Delete(extra); }
-            catch (Exception) { /* Left behind rather than failing the whole mirror. */ }
+            if (wanted.ContainsKey(name)) continue;
+            VerifySource();
+            var path = Path.Combine(mirrorDirectory, name);
+            var recovery = Path.Combine(mirrorDirectory, ".daybook-recovery", Guid.NewGuid().ToString("N"));
+            PrivateFile.Check(recovery, directory: true);
+            VaultFileIo.CreateRestrictedDirectory(recovery);
+            if (PrivateFile.Digest(path) != hash || File.Exists(Path.Combine(storeDirectory, name)))
+                throw new IOException("Files changed during backup. Retry.");
+            File.Move(path, Path.Combine(recovery, name));
         }
-
+        VerifySource();
+        Publish(new Manifest(id, wanted, destinationId));
         return copied;
     }
+
+    private sealed record Manifest(Guid Source, Dictionary<string, string> Files, Guid Destination = default,
+        Dictionary<string, string>? Pending = null);
 
     /// <summary>
     /// Writes every stored file into one zip, for a copy taken deliberately.
     /// </summary>
     /// <returns>The archive path.</returns>
-    public static string WriteArchive(string storeDirectory, string archivePath)
+    public static string WriteArchive(VaultStore store, string archivePath, Func<bool>? stillActive = null)
     {
-        if (!Directory.Exists(storeDirectory))
-            throw new DirectoryNotFoundException($"There is nothing at {storeDirectory} to archive.");
-
-        if (File.Exists(archivePath)) File.Delete(archivePath);
-
-        using (var zip = ZipFile.Open(archivePath, ZipArchiveMode.Create))
+        var storeDirectory = store.RootDirectory;
+        void Verify()
         {
+            if (!store.RootExists || stillActive?.Invoke() == false)
+                throw new IOException("Storage changed. Reconnect the original location before archiving.");
+        }
+        Verify();
+        using var lease = PrivateFile.Lease(storeDirectory);
+        Verify();
+
+        if (VaultFileIo.IsLive(Path.GetFileName(archivePath))
+            && AppPaths.SamePath(Path.GetDirectoryName(archivePath)!, storeDirectory))
+            throw new IOException("An archive cannot replace a stored file.");
+        PrivateFile.Check(storeDirectory, directory: true);
+        PrivateFile.Write(archivePath, output =>
+        {
+            using var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true);
             foreach (var source in Directory.EnumerateFiles(storeDirectory))
             {
                 var name = Path.GetFileName(source);
-                if (!VaultFileIo.IsManagedFileName(name)) continue;
-                if (name.EndsWith(".tmp", StringComparison.Ordinal)) continue;
-
-                zip.CreateEntryFromFile(source, name);
+                if (!VaultFileIo.IsLive(name)) continue;
+                PrivateFile.Check(source);
+                using var input = PrivateFile.OpenRead(source);
+                using var entry = zip.CreateEntry(name).Open();
+                input.CopyTo(entry);
             }
-        }
+        }, beforePublish: Verify);
 
-        RestrictFile(archivePath);
         return archivePath;
     }
 
     /// <summary>A file name for a dated archive, e.g. "Daybook-20260821-1432.zip".</summary>
     public static string ArchiveName(DateTimeOffset now) =>
         $"Daybook-{now.ToString("yyyyMMdd-HHmm", CultureInfo.InvariantCulture)}.zip";
-
-    /// <summary>
-    /// Owner-only, best effort. A backup of an unprotected folder is as readable
-    /// as the folder was, so it needs the same treatment.
-    /// </summary>
-    private static void RestrictFile(string path)
-    {
-        if (OperatingSystem.IsWindows()) return;
-
-        try
-        {
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        }
-        catch (Exception)
-        {
-            // A filesystem without Unix modes — a USB stick, most likely.
-        }
-    }
 }

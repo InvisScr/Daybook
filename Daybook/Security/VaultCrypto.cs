@@ -50,14 +50,21 @@ public sealed class SecretKey : IDisposable
 {
     private byte[] _key;
 
-    public byte[] Salt { get; }
-    public KdfParams Kdf { get; }
+    private readonly byte[] _salt;
+    private readonly KdfParams _kdf;
+    // A caller must not be able to change the metadata of a derived key.
+    public byte[] Salt => (byte[])_salt.Clone();
+    public KdfParams Kdf => _kdf.Clone();
+
+    internal static bool Supported(KdfParams? p) =>
+        p is { Parallelism: >= 1 and <= 8, Iterations: >= 1 and <= 6, MemoryKib: <= 131072 }
+        && p.MemoryKib >= 8 * p.Parallelism;
 
     private SecretKey(byte[] key, byte[] salt, KdfParams kdf)
     {
         _key = key;
-        Salt = salt;
-        Kdf = kdf;
+        _salt = salt;
+        _kdf = kdf;
     }
 
     internal byte[] Key => _key.Length > 0
@@ -68,6 +75,7 @@ public sealed class SecretKey : IDisposable
     public static SecretKey Create(string password, KdfParams? kdf = null)
     {
         var p = (kdf ?? new KdfParams()).Clone();
+        if (!Supported(p)) throw new ArgumentOutOfRangeException(nameof(kdf), "Unsupported key-derivation settings.");
         var salt = RandomNumberGenerator.GetBytes(VaultCrypto.SaltBytes);
         return new SecretKey(VaultCrypto.DeriveKey(password, salt, p), salt, p);
     }
@@ -75,15 +83,18 @@ public sealed class SecretKey : IDisposable
     /// <summary>Derives a key using the salt and cost already recorded in <paramref name="box"/>.</summary>
     public static SecretKey ForBox(string password, ProtectedBox box)
     {
-        var salt = VaultCrypto.DecodeOrThrow(box.Salt, "salt");
+        if (box.Version is < 0 or > ProtectedBox.CurrentVersion || box.Kdf is null
+            || box.Salt?.Length != 24 || box.Nonce?.Length != 16
+            || box.Data is not { Length: >= 24 and <= 134217728 })
+            throw new CorruptVaultException("invalid protected envelope");
         var kdf = box.Kdf.Clone();
-
-        // Argon2 rejects these itself, with an exception that says nothing about
-        // which file caused it. A hand-edited or truncated envelope is the way
-        // they get here, so they are read as damage rather than as an argument
-        // bug — and never as a wrong password, which no amount of retyping fixes.
-        if (kdf.MemoryKib < 8 || kdf.Iterations < 1 || kdf.Parallelism < 1)
+        if (!Supported(kdf))
             throw new CorruptVaultException("unusable key-derivation settings");
+
+        var salt = VaultCrypto.DecodeOrThrow(box.Salt, "salt");
+        if (salt.Length != VaultCrypto.SaltBytes || VaultCrypto.DecodeOrThrow(box.Nonce, "nonce").Length != 12
+            || VaultCrypto.DecodeOrThrow(box.Data, "ciphertext").Length < 16)
+            throw new CorruptVaultException("invalid salt, nonce or ciphertext length");
 
         return new SecretKey(VaultCrypto.DeriveKey(password, salt, kdf), salt, kdf);
     }
@@ -128,15 +139,25 @@ public static class VaultCrypto
     /// </summary>
     internal static byte[] DeriveKey(string password, byte[] salt, KdfParams p)
     {
-        using var argon = new Argon2id(Encoding.UTF8.GetBytes(password))
+        var bytes = Encoding.UTF8.GetBytes(password);
+        Derivations.Wait();
+        try
         {
-            Salt = salt,
-            MemorySize = p.MemoryKib,
-            Iterations = p.Iterations,
-            DegreeOfParallelism = p.Parallelism,
-        };
-        return argon.GetBytes(KeyBytes);
+            using var argon = new Argon2id(bytes)
+            {
+                Salt = salt, MemorySize = p.MemoryKib,
+                Iterations = p.Iterations, DegreeOfParallelism = p.Parallelism,
+            };
+            return argon.GetBytes(KeyBytes);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+            Derivations.Release();
+        }
     }
+
+    private static readonly System.Threading.SemaphoreSlim Derivations = new(2);
 
     /// <summary>
     /// What the tag covers besides the ciphertext: the identity of the thing
@@ -189,6 +210,8 @@ public static class VaultCrypto
     public static ProtectedBox Encrypt(
         SecretKey secret, string plaintext, string context, string? hint = null)
     {
+        var kdf = secret.Kdf;
+        if (!SecretKey.Supported(kdf)) throw new ArgumentException("Unsupported key-derivation settings.", nameof(secret));
         var nonce = RandomNumberGenerator.GetBytes(NonceBytes);
 
         // Built before the ciphertext, because the associated data is computed
@@ -196,7 +219,7 @@ public static class VaultCrypto
         var box = new ProtectedBox
         {
             Version = ProtectedBox.CurrentVersion,
-            Kdf = secret.Kdf.Clone(),
+            Kdf = kdf,
             Salt = Convert.ToBase64String(secret.Salt),
             Nonce = Convert.ToBase64String(nonce),
             Hint = string.IsNullOrWhiteSpace(hint) ? null : hint,
@@ -207,8 +230,8 @@ public static class VaultCrypto
         var tag = new byte[TagBytes];
 
         using var aes = new AesGcm(secret.Key, TagBytes);
-        aes.Encrypt(nonce, bytes, cipher, tag, AssociatedData(Domain, context, box));
-        CryptographicOperations.ZeroMemory(bytes);
+        try { aes.Encrypt(nonce, bytes, cipher, tag, AssociatedData(Domain, context, box)); }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
 
         // Tag is appended to the ciphertext so the pair travels as one blob.
         var combined = new byte[cipher.Length + TagBytes];
@@ -232,6 +255,8 @@ public static class VaultCrypto
     public static string Decrypt(
         SecretKey secret, ProtectedBox box, string context, string? uncountedContext = null)
     {
+        if (box.Version is < 0 or > ProtectedBox.CurrentVersion)
+            throw new CorruptVaultException("unsupported protected envelope");
         var nonce = DecodeOrThrow(box.Nonce, "nonce");
         var combined = DecodeOrThrow(box.Data, "ciphertext");
 
@@ -353,6 +378,11 @@ public static class VaultCrypto
             secret = null;
             plaintext = null;
             return false;
+        }
+        catch
+        {
+            candidate.Dispose();
+            throw;
         }
     }
 }

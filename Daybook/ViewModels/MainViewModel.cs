@@ -31,10 +31,84 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     /// before the first one moved anything.
     /// </summary>
     private bool _relocating;
+
+    // At most one editor can close into this slot. It contains an encrypted
+    // envelope and the original store binding, never a view model or key.
+    private sealed record PendingSave(VaultStore Store, string Path, VaultFile Revision);
+    private PendingSave? _pendingSave;
+    public bool HasPendingSave => _pendingSave != null;
+
+    internal void RetainPendingSave(VaultStore store, string path, VaultFile revision)
+    {
+        if (HasPendingSave || revision.Protection == null || revision.Payload != null)
+            throw new InvalidOperationException("Cannot replace the pending protected revision.");
+        _pendingSave = new(store, path, revision);
+        OnPropertyChanged(nameof(HasPendingSave));
+    }
+
+    [RelayCommand]
+    internal void RetryPendingSave()
+    {
+        if (_pendingSave is not { } pending || _relocating) return;
+        try
+        {
+            // Use normal publication. Reconnection alone is insufficient:
+            // the primary fingerprint and the reviewed trust must still match.
+            pending.Store.Save(pending.Path, pending.Revision);
+            ClearPendingSave();
+            if (_notesScreen is StartupViewModel list) list.Refresh();
+            Warn("The pending encrypted changes were saved.");
+        }
+        catch (Exception ex) { Warn($"The encrypted changes are still pending. {ex.Message}"); }
+    }
+
+    [RelayCommand]
+    private async Task DiscardPendingSave()
+    {
+        if (_pendingSave is not { } pending) return;
+        if (await ShowDialogAsync(new ConfirmViewModel("Discard unsaved changes?",
+            "The pending encrypted changes have no saved copy. Discarding them cannot be undone.",
+            "Discard changes", isDestructive: true)) is true && ReferenceEquals(pending, _pendingSave))
+            ClearPendingSave();
+    }
+
+    private void ClearPendingSave()
+    {
+        _pendingSave = null;
+        OnPropertyChanged(nameof(HasPendingSave));
+    }
+    public string? VerificationWarning => _settings.VerificationWarning;
+    private void VerificationChanged() => OnPropertyChanged(nameof(VerificationWarning));
+
+    [RelayCommand]
+    private void RetryVerification()
+    {
+        if (!_exitCommitted) _settings.RetryVerification();
+    }
+
+    [ObservableProperty] private string? _storageWarning;
+    [ObservableProperty] private string? _backupWarning;
+    [RelayCommand]
+    private void DismissStorageWarning()
+    {
+        OpenTracker?.AcknowledgeDraftWarning(StorageWarning);
+        _retiredTrackerWarnings.RemoveWhere(message => StorageWarning?.Contains(message, StringComparison.Ordinal) == true);
+        StorageWarning = null;
+    }
+    public void Warn(string message)
+    {
+        // Keep recovery paths visible even if a later heartbeat or preference save fails.
+        if (StorageWarning is { } old && old.Contains("Separate recovery copy saved at ")
+            && !old.Contains(message, StringComparison.Ordinal))
+            StorageWarning = message.Contains("Separate recovery copy saved at ")
+                ? old + Environment.NewLine + message : message + Environment.NewLine + old;
+        else if (StorageWarning?.Contains(message, StringComparison.Ordinal) != true)
+            StorageWarning = message;
+    }
     private bool _sessionRestored;
 
     /// <summary>Dialogs stack, so one dialog can open another without losing the first.</summary>
-    private readonly Stack<DialogViewModelBase> _dialogs = new();
+    private readonly List<DialogViewModelBase> _dialogs = new();
 
     [ObservableProperty] private ViewModelBase? _current;
     [ObservableProperty] private DialogViewModelBase? _dialog;
@@ -68,14 +142,18 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     public MainViewModel(SettingsService? settings = null, AppPaths? paths = null)
     {
         _paths = paths ?? AppPaths.Resolve();
+        if (_paths.RequiresRepair) throw new System.IO.IOException(_paths.PointerError);
         _settings = settings ?? new SettingsService(_paths.SettingsFile);
 
         // An injected settings service may have been built against a path of
         // its own. What gets reported — and relocated — has to be the file
         // actually in use, not the one the pointer would have chosen.
         _paths = ReconcileSettingsPath(_paths, _settings);
+        SettingsService.ValidateRegistration(_settings.Current);
+        BackupWarning = _settings.Current.BackupError;
 
         _store = OpenStore(_paths);
+        _settings.ConfiguredStore = _paths.DataDirectoryIsConfigured ? _store : null;
         ShowStartup();
 
         // Every second rather than every minute. A minute-long interval started
@@ -92,15 +170,20 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         // Every write, from any store, passes through this one event, which is
         // why the high-water mark is taken here rather than at each save site.
         VaultFileIo.Saved += OnFileSaved;
-        VaultFileIo.Deleted += OnFileDeleted;
+        VaultFileIo.DeletedAt += OnFileDeleted;
+        _settings.SaveFailed += Warn;
+        _settings.VerificationChanged += VerificationChanged;
+        _settings.PreferencesMerged += RefreshPreferences;
     }
 
     /// <summary>Where the vaults and preferences currently live.</summary>
     public AppPaths Paths => _paths;
+    internal VaultStore? ArchiveSource => !_exitCommitted && !_relocating && _store.RootExists ? _store : null;
 
     public AppSettings Settings => _settings.Current;
 
     public bool HasDialog => Dialog is not null;
+    private bool SettingsOpen => _dialogs.OfType<SettingsViewModel>().Any(d => !d.Completion.IsCompleted);
 
     /// <summary>
     /// The open folder, or null on the startup screen. Stays non-null while
@@ -122,8 +205,8 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     /// is the default one. A configured location that is missing is a signal,
     /// not a first run — see <see cref="StorageUnavailableViewModel"/>.
     /// </summary>
-    private static VaultStore OpenStore(AppPaths paths) =>
-        new(paths.DataDirectory, createIfMissing: !paths.DataDirectoryIsConfigured);
+    private VaultStore OpenStore(AppPaths paths) =>
+        new(paths.DataDirectory, createIfMissing: !paths.DataDirectoryIsConfigured, expectedId: Settings.StorageId) { Profile = _settings };
 
     /// <summary>
     /// What each mode has on screen, kept while the other mode is showing.
@@ -146,6 +229,13 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     /// </summary>
     private void ShowInNotes(ViewModelBase screen)
     {
+        if (_notesScreen is StartupViewModel startup) startup.Retire();
+        (_notesScreen as StorageUnavailableViewModel)?.Retire();
+        if (_notesScreen is FolderViewModel leaving && leaving != screen)
+        {
+            leaving.DocumentListWidthChanged -= OnDocumentListWidthChanged;
+            leaving.CloseFolder();
+        }
         _notesScreen = screen;
         OnPropertyChanged(nameof(OpenFolder));
 
@@ -154,6 +244,7 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
 
     private void ShowInTracker(ViewModelBase screen)
     {
+        if (_trackerScreen is TrackerListViewModel list && list != screen) list.Retire();
         _trackerScreen = screen;
         OnPropertyChanged(nameof(OpenTracker));
 
@@ -175,6 +266,19 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         if (Mode == AppMode.Alarms) Current = screen;
     }
 
+    private void RetireStorageScreens()
+    {
+        (_trackerScreen as TrackerListViewModel)?.Retire();
+        if (OpenTracker?.DraftWarning is { } warning) _retiredTrackerWarnings.Add(warning);
+        OpenTracker?.Dispose();
+        (_alarmsScreen as AlarmViewModel)?.Dispose();
+        _alarms?.Dispose();
+        _alarms = null;
+        _alarmsList = null;
+        _alarmsScreen = _trackerScreen = null;
+        OnPropertyChanged(nameof(OpenTracker));
+    }
+
     private void ShowStartup()
     {
         // A configured vault directory that is not there gets its own screen.
@@ -183,26 +287,64 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         // start again on top of an absent drive.
         if (!_store.RootExists)
         {
-            ShowInNotes(new StorageUnavailableViewModel(
+            StorageUnavailableViewModel? unavailable = null;
+            unavailable = new StorageUnavailableViewModel(
                 _store.RootDirectory,
                 recheck: () =>
                 {
-                    // Rebuilt so RootExists is re-evaluated rather than cached.
+                    if (_exitCommitted || _notesScreen != unavailable || SettingsOpen) return;
+                    // A profile that returned with the drive must supply its
+                    // registration and verification history before reopening.
+                    if (!System.IO.Directory.Exists(_paths.DataDirectory)) return;
+                    try
+                    {
+                        AppPaths.ValidateLocations(_paths.DataDirectory, _settings.FilePath, _paths.AppDirectoryInUse);
+                        if (_store.RegistrationPending && !_store.OriginalLocation)
+                            throw new System.IO.IOException("Reconnect the original directory and storage marker before retrying registration.");
+                        _settings.ReadReconnectedProfile();
+                    }
+                    catch (Exception ex)
+                    {
+                        unavailable!.Status = $"Cannot reopen storage. {ex.Message}";
+                        Warn(unavailable.Status);
+                        return;
+                    }
                     _store = OpenStore(_paths);
-                    if (_store.RootExists) ShowStartup();
+                    _settings.ConfiguredStore = _paths.DataDirectoryIsConfigured ? _store : null;
+                    if (_store.RootExists)
+                    {
+                        RetireStorageScreens();
+                        PrepareStore();
+                        if (!_store.RootExists) return;
+                        ShowStartup();
+                        // The first heartbeat replaces alarms.json. Complete it
+                        // before a catch-up copy starts reading this directory.
+                        StartAlarms();
+                        StartBackups();
+                    }
                 },
-                openSettings: ShowSettingsAsync));
+                openSettings: () => _notesScreen == unavailable ? ShowSettingsAsync() : Task.CompletedTask);
+            if (System.IO.Directory.Exists(_store.RootDirectory) && !VaultFileIo.MatchesSource(_store.RootDirectory, Settings.StorageId))
+                unavailable.Status = "Cannot verify the storage marker. Reconnect the original storage or repair the marker.";
+            ShowInNotes(unavailable);
             return;
         }
 
         var startup = new StartupViewModel(_store, this);
-        startup.FolderOpened += OnFolderOpened;
+        startup.FolderOpened += folder =>
+        {
+            if (_notesScreen == startup) OnFolderOpened(folder);
+            else folder.DiscardUnshown();
+        };
         ShowInNotes(startup);
     }
 
     private void OnFolderOpened(FolderViewModel folder)
     {
-        folder.CloseRequested += ShowStartup;
+        folder.CloseRequested += () =>
+        {
+            if (OpenFolder == folder) ShowStartup();
+        };
         folder.IdleTimeout = _settings.IdleTimeout;
 
         // Assigned before subscribing: the assignment raises the change event,
@@ -226,17 +368,29 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     /// </summary>
     private void OnFileSaved(string path, VaultFile file)
     {
-        if (RollbackGuard.Record(_settings.Current, file))
-            _settings.Save();
+        if (file.TrustOwner == null && file.ContentChanged && AppPaths.SamePath(System.IO.Path.GetDirectoryName(path)!, _paths.DataDirectory))
+            Verified(file);
+    }
+
+    public void Verified(VaultFile file)
+    {
+        if (file.TrustStamp != null)
+        {
+            _settings.CompleteReview(file, _store);
+            return;
+        }
+        RollbackGuard.Remember(_settings.Current, file);
+        _settings.Save();
     }
 
     /// <summary>
     /// Forgets a deleted file's mark, so the list does not accumulate an entry
     /// for every folder that has ever existed.
     /// </summary>
-    private void OnFileDeleted(string fileId)
+    private void OnFileDeleted(string path, string fileId)
     {
-        if (RollbackGuard.Forget(_settings.Current, fileId))
+        if (AppPaths.SamePath(System.IO.Path.GetDirectoryName(path)!, _paths.DataDirectory)
+            && RollbackGuard.ForgetAt(_settings.Current, path, fileId))
             _settings.Save();
     }
 
@@ -251,8 +405,19 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     /// </summary>
     public async Task<bool> ConfirmFileIsCurrentAsync(VaultFile file, string what)
     {
+        if (what == "folder" && HasPendingSave)
+        {
+            Warn("Retry or discard the pending encrypted changes before opening another folder.");
+            return false;
+        }
+        _settings.BeginReview(file, _store);
         if (!RollbackGuard.LooksRolledBack(_settings.Current, file, out var expected))
-            return true;
+        {
+            if (!RollbackGuard.Changed(_settings.Current, file)) return true;
+            return await ShowDialogAsync(new ConfirmViewModel("Unexpected file replacement",
+                "The identity, protection or contents of this file changed unexpectedly. Verify the source before opening it.",
+                "Open anyway", isDestructive: true)) is true;
+        }
 
         var proceed = await ShowDialogAsync(new ConfirmViewModel(
             "This file is older than it should be",
@@ -268,14 +433,8 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
             + "Open it anyway?",
             "Open anyway", isDestructive: true));
 
-        if (proceed is not true) return false;
-
-        // Taken as the new truth only once the user has said so, or the next
-        // open would find nothing to complain about and the warning would have
-        // been a one-time curiosity rather than a guard.
-        RollbackGuard.Accept(_settings.Current, file);
-        _settings.Save();
-        return true;
+        // The open path records a new mark only after successful decoding and authentication.
+        return proceed is true;
     }
 
     /// <summary>
@@ -327,7 +486,7 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     /// </summary>
     private Task SwitchToAsync(AppMode target)
     {
-        if (Mode == target) return Task.CompletedTask;
+        if (_exitCommitted || _relocating || !_store.RootExists || Mode == target) return Task.CompletedTask;
 
         LeaveCurrentMode();
 
@@ -382,7 +541,11 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     private void ShowTrackerList(string? status = null)
     {
         var list = new TrackerListViewModel(OpenTrackerStore(_paths), this, _trackerClock);
-        list.TrackerOpened += OnTrackerOpened;
+        list.TrackerOpened += tracker =>
+        {
+            if (ReferenceEquals(_trackerScreen, list)) OnTrackerOpened(tracker);
+            else tracker.Dispose();
+        };
         list.StatusMessage = status;
         ShowInTracker(list);
     }
@@ -413,12 +576,19 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
 
         // Back to the list it came from, not to the notes side: the mode
         // switcher and the screen have to agree about where you are.
-        tracker.CloseRequested += () => ShowTrackerList();
+        void Retire(string? status = null)
+        {
+            if (OpenTracker != tracker) return;
+            // Keep only the outcome. The editor has already cleared its key and rows.
+            if (tracker.DraftWarning is { } warning) _retiredTrackerWarnings.Add(warning);
+            ShowTrackerList(status);
+        }
+        tracker.CloseRequested += () => Retire();
 
         // A protected tracker that locked — on the button or on the idle timer —
         // says so on the list. Without the message a screen that changed while
         // the user was away reads as the app having lost their place.
-        tracker.Locked += message => ShowTrackerList(message);
+        tracker.Locked += message => Retire(message);
 
         ShowInTracker(tracker);
     }
@@ -440,18 +610,25 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     /// anything that came due while the application was closed. Called from the
     /// shell at startup.
     /// </summary>
+    public void StartAlarms()
+    {
+        if (!_exitCommitted && _store.RootExists) Alarms.Start();
+    }
+
     public AlarmService Alarms
     {
         get
         {
             if (_alarms is not null) return _alarms;
+            ObjectDisposedException.ThrowIf(_exitCommitted, this);
 
             _alarms = new AlarmService(
-                new AlarmStore(_paths.DataDirectory),
+                new AlarmStore(_paths.DataDirectory, () => _store.RootExists),
                 new ShellAlarmDelivery(this),
                 () => _settings.AlarmWakeGrace,
                 SoundService.Prime);
 
+            _alarms.SaveFailed += () => Warn("Could not save the alarm heartbeat. Check storage and reconnect the original drive.");
             return _alarms;
         }
     }
@@ -658,7 +835,7 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     /// </remarks>
     public void DismissRinging(Alarm alarm)
     {
-        if (!_ringing.Remove(alarm)) return;
+        if (_exitCommitted || !_ringing.Remove(alarm)) return;
 
         alarm.Acknowledged = true;
 
@@ -688,7 +865,7 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     /// <remarks>Idempotent, like <see cref="DismissRinging"/>, and for the same reason.</remarks>
     public void SnoozeRinging(Alarm alarm, TimeSpan? length = null)
     {
-        if (!_ringing.Remove(alarm)) return;
+        if (_exitCommitted || !_ringing.Remove(alarm)) return;
 
         var now = Alarms.Clock();
         var until = now + Alarm.ClampSnooze(length ?? alarm.SnoozeLength);
@@ -791,8 +968,12 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     public Task ShowAlarmsFromTrayAsync() => SwitchToAsync(AppMode.Alarms);
 
     /// <summary>Mirrors <see cref="OpenStore"/> — see the note there about creation.</summary>
-    private static TrackerStore OpenTrackerStore(AppPaths paths) =>
-        new(paths.DataDirectory, createIfMissing: !paths.DataDirectoryIsConfigured);
+    internal TrackerStore? DefaultEditorStore(TrackerStore requested) =>
+        !_relocating && requested.RootExists && _store.RootExists
+        && AppPaths.SamePath(requested.RootDirectory, _paths.DataDirectory) ? OpenTrackerStore(_paths) : null;
+
+    private TrackerStore OpenTrackerStore(AppPaths paths) =>
+        new(paths.DataDirectory, createIfMissing: !paths.DataDirectoryIsConfigured, expectedId: Settings.StorageId) { LogTrust = _settings, Source = _store };
 
     /// <summary>
     /// Every tracker the tray can offer, with what each one's entry should say.
@@ -809,6 +990,7 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     /// </summary>
     public List<TrackerQuickLog.Target> QuickLogTargets()
     {
+        if (_exitCommitted || !_store.RootExists) return [];
         var open = OpenTracker;
         var store = OpenTrackerStore(_paths);
 
@@ -817,12 +999,12 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
             if (open is not null && string.Equals(open.FilePath, entry.FilePath, StringComparison.Ordinal))
                 return new TrackerQuickLog.Target(
                     entry.FilePath, open.Title, open.ActiveItem.Name, open.GoalRemaining, false,
-                    open.ActiveItem.Unit);
+                    open.ActiveItem.Unit) { Revision = open.Revision, ItemId = open.ActiveItem.Id };
 
             var status = TrackerQuickLog.ReadAt(store, entry.FilePath, DateTimeOffset.Now);
             return new TrackerQuickLog.Target(
                 entry.FilePath, entry.Title, status.ItemName, status.GoalRemaining, entry.IsProtected,
-                status.Unit);
+                status.Unit) { Revision = entry.Revision, ItemId = status.ItemId };
         }).ToList();
     }
 
@@ -835,27 +1017,68 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     /// the screen updates with the entry instead of drifting out of date behind
     /// a file that changed under it.
     /// </summary>
-    public TrackerQuickLog.Result QuickLog(string? filePath = null)
+    public TrackerQuickLog.Result QuickLog(string? filePath = null) => LogTo(filePath, null);
+
+    internal TrackerQuickLog.Target? EmptyLogTarget()
     {
+        if (_exitCommitted || !_store.RootExists || OpenTracker != null) return null;
+        var store = OpenTrackerStore(_paths);
+        if (!CanStartQuickLog(store)) return null;
+        return new(store.DefaultPath, TrackerData.DefaultTitle, TrackerData.DefaultItemName, null, false)
+            { EmptyStore = _store };
+    }
+
+    private bool CanStartQuickLog(TrackerStore store) =>
+        store.IsEmptyForLogging() && !RollbackGuard.KnownPath(Settings, store.DefaultPath);
+
+    internal TrackerQuickLog.Result LogTo(string? filePath, TrackerQuickLog.Target? menu)
+    {
+        if (_exitCommitted) return new(false, "Daybook is closing.", null);
+        if (_relocating || !_store.RootExists) return new(false, "Storage unavailable.", null);
         var store = OpenTrackerStore(_paths);
         var target = filePath ?? OpenTracker?.FilePath ?? store.List().FirstOrDefault()?.FilePath;
-
-        if (OpenTracker is { } tracker
-            && (target is null || string.Equals(tracker.FilePath, target, StringComparison.Ordinal)))
+        var changed = new TrackerQuickLog.Result(false, "Tracker changed. Refresh the menu before logging.", null);
+        if (menu?.EmptyStore is { } empty)
         {
-            // Explicitly one, not tracker.Log(): that would pick up whatever
-            // sits in the on-screen amount box, and a tray click must mean the
-            // same thing whether or not the tracker happens to be open.
-            tracker.LogEntry(TrackerQuickLog.Amount);
+            if (empty != _store || OpenTracker != null || filePath != store.DefaultPath
+                || menu.FilePath != filePath || !store.IsEmptyForLogging()) return changed;
+            target = null;
+            menu = null;
+        }
+        if (target != null && !store.Owns(target)) return changed;
+        if (menu != null && (menu.FilePath != target || menu.IsProtected)) return changed;
 
+        if (OpenTracker is { } tracker && tracker.FilePath == target)
+        {
+            if (menu != null && (menu.ItemId != tracker.ActiveItem.Id || menu.Revision != tracker.Revision))
+                return changed;
+            if (!tracker.LogEntry(TrackerQuickLog.Amount)) return new(false, "Entry was not saved. Check storage.", null);
             var item = tracker.ActiveItem;
-            return new TrackerQuickLog.Result(
-                true, $"Logged {TrackerQuickLog.Describe(item.Name, item.Unit)}.", item.Name);
+            return new(true, $"Logged {TrackerQuickLog.Describe(item.Name, item.Unit)}.", item.Name);
         }
 
-        return target is null
-            ? TrackerQuickLog.Append(store, DateTimeOffset.Now)
-            : TrackerQuickLog.AppendAt(store, target, DateTimeOffset.Now);
+        try
+        {
+            if (target == null && !CanStartQuickLog(store))
+                return new(false, "A tracker is missing or unreadable. Check storage before logging.", null);
+            // A genuinely new tracker is published only with its first entry.
+            var (path, file, data) = target == null
+                ? (store.DefaultPath, new VaultFile { Title = TrackerData.DefaultTitle }, TrackerData.CreateDefault())
+                : OpenTarget(store, target);
+            if (menu != null && (menu.Revision != file.Fingerprint || menu.ItemId != data?.ActiveItem.Id))
+                return changed;
+            if (RollbackGuard.Changed(Settings, file) || RollbackGuard.LooksRolledBack(Settings, file, out _))
+                return new(false, "Open the changed tracker to review it first.", null);
+            // Append uses this exact envelope and Save revalidates its fingerprint under lease.
+            return TrackerQuickLog.Append(store, path, file, data, DateTimeOffset.Now);
+        }
+        catch (Exception ex) { return new(false, $"Could not log: {ex.Message}", null); }
+
+        static (string, VaultFile, TrackerData?) OpenTarget(TrackerStore store, string path)
+        {
+            var (file, data) = store.Open(path);
+            return (path, file, data);
+        }
     }
 
     /// <summary>The active item's name, for labelling the tray menu.</summary>
@@ -865,11 +1088,16 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     /// What a single, unlabelled log action should say — the tray's tooltip and
     /// the case where only one tracker exists.
     /// </summary>
-    public TrackerQuickLog.Status QuickLogStatus() =>
-        OpenTracker is { } tracker
-            ? new TrackerQuickLog.Status(
-                tracker.ActiveItem.Name, tracker.GoalRemaining, tracker.ActiveItem.Unit)
-            : TrackerQuickLog.Read(OpenTrackerStore(_paths), DateTimeOffset.Now);
+    public TrackerQuickLog.Status QuickLogStatus()
+    {
+        if (_exitCommitted || !_store.RootExists) return new(null, null);
+        if (OpenTracker is { } tracker)
+            return new(tracker.ActiveItem.Name, tracker.GoalRemaining, tracker.ActiveItem.Unit);
+        var store = OpenTrackerStore(_paths);
+        if (store.List().FirstOrDefault() is { } first)
+            return TrackerQuickLog.ReadAt(store, first.FilePath, DateTimeOffset.Now);
+        return CanStartQuickLog(store) ? TrackerQuickLog.Read(store, DateTimeOffset.Now) : new(null, null);
+    }
 
     /// <summary>Brings the tracker up, for the tray menu.</summary>
     public Task ShowTrackerFromTrayAsync() => SwitchToAsync(AppMode.Tracker);
@@ -920,9 +1148,15 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         // The paths are read through a delegate rather than captured: relocating
         // replaces the AppPaths instance, and the open dialog has to see the new
         // one rather than keep reporting where the files used to be.
-        var storage = new StorageSettingsViewModel(() => _paths, RelocateStorageAsync, BackUpNow);
+        if (_exitCommitted || SettingsOpen) return;
+        SettingsViewModel? dialog = null;
+        var storage = new StorageSettingsViewModel(() => _paths,
+            (data, profile) => RelocateStorageAsync(data, profile, dialog), BackUpNow, this);
 
-        await ShowDialogAsync(new SettingsViewModel(_settings.Current, this, storage, ApplySettings));
+        dialog = new SettingsViewModel(_settings.Current, this, storage) { ApplyChange = ApplySettings };
+        _settings.PolicyReconciled += dialog.OnPolicyReconciled;
+        try { await ShowDialogAsync(dialog); }
+        finally { _settings.PolicyReconciled -= dialog.OnPolicyReconciled; }
     }
 
     /// <summary>
@@ -954,19 +1188,24 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         (_alarmsScreen as AlarmViewModel)?.Tick();
     }
 
-    private void ApplySettings(AppSettings updated)
+    private void ApplySettings(SettingsViewModel.Setting field, AppSettings updated)
     {
-        _settings.Current.Theme = updated.Theme;
-        _settings.Current.IdleLockMinutes = updated.IdleLockMinutes;
-        _settings.Current.EditorFontSize = updated.EditorFontSize;
-
-        // Themes before the save: normalization registers the new set, which is
-        // what makes a newly created custom theme key resolvable.
-        _settings.Current.CustomThemes = updated.CustomThemes.ToList();
-        _settings.Current.BackupVersions = updated.BackupVersions;
-        _settings.Current.MirrorDirectory = updated.MirrorDirectory;
-        _settings.Current.AlwaysSortByRecent = updated.AlwaysSortByRecent;
-        _settings.Save();
+        if (_exitCommitted) return;
+        // A dialog can outlive a profile refresh. Only the edited control
+        // authorizes a change, even if other displayed values are stale.
+        switch (field)
+        {
+            case SettingsViewModel.Setting.Theme:
+                Settings.Theme = updated.Theme;
+                Settings.CustomThemes = updated.CustomThemes.ToList();
+                break;
+            case SettingsViewModel.Setting.Idle: Settings.IdleLockMinutes = updated.IdleLockMinutes; break;
+            case SettingsViewModel.Setting.Font: Settings.EditorFontSize = updated.EditorFontSize; break;
+            case SettingsViewModel.Setting.History: Settings.BackupVersions = updated.BackupVersions; break;
+            case SettingsViewModel.Setting.Sort: Settings.AlwaysSortByRecent = updated.AlwaysSortByRecent; break;
+            case SettingsViewModel.Setting.Mirror: ChangeMirror(updated); break;
+        }
+        if (field != SettingsViewModel.Setting.Mirror) _settings.Save();
 
         // Every list in the app reads this, so it is applied before anything is
         // asked to refresh.
@@ -976,10 +1215,32 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         ThemeManager.Apply(_settings.Current.Theme);
         TypographyManager.Apply(_settings.Current.EditorFontSize);
 
-        // Retention and the second location may both have changed.
         ApplyBackupPolicy();
 
-        // An open folder or tracker is already running on the old timeout.
+        RefreshTimeout();
+    }
+
+    // Also called under the profile lease. Never start a mirror from here.
+    private void RefreshVersionPolicy() =>
+        VaultFileIo.Backups = BackupPolicy.For(_paths.DataDirectory, _settings.SavedRetention);
+
+    private void RefreshPreferences(bool themesChanged)
+    {
+        RefreshVersionPolicy();
+        if (themesChanged) ThemeManager.Apply(Settings.Theme);
+        TypographyManager.Apply(Settings.EditorFontSize);
+        if (ListOrderStore.AlwaysSortByRecent != Settings.AlwaysSortByRecent)
+        {
+            ListOrderStore.AlwaysSortByRecent = Settings.AlwaysSortByRecent;
+            RefreshListOrders();
+        }
+        foreach (var dialog in _dialogs.OfType<SettingsViewModel>())
+            dialog.RefreshPreferences(Settings);
+        RefreshTimeout();
+    }
+
+    private void RefreshTimeout()
+    {
         if (OpenFolder is { } folder)
             folder.IdleTimeout = _settings.IdleTimeout;
 
@@ -1010,23 +1271,53 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     /// mode here ends with the files and the recorded location agreeing: either
     /// both moved, or neither did.
     /// </summary>
-    public async Task<RelocationResult> RelocateStorageAsync(string dataDirectory, string settingsFile)
+    public Task<RelocationResult> RelocateStorageAsync(string dataDirectory, string settingsFile) =>
+        RelocateStorageAsync(dataDirectory, settingsFile, null);
+
+    private async Task<RelocationResult> RelocateStorageAsync(string dataDirectory, string settingsFile, SettingsViewModel? owner)
     {
+        bool Cancelled() => _exitCommitted || owner?.Completion.IsCompleted == true;
+        if (Cancelled()) return RelocationResult.Cancelled();
+        if (HasPendingSave)
+            return RelocationResult.Refused("Resolve the pending encrypted changes before moving storage.");
         if (_relocating)
             return RelocationResult.Refused("A move is already in progress.");
 
-        _relocating = true;
+        // A reserved destination must have no side effects, including
+        // reapplying the backup policy or registering a first-use store.
         try
         {
-            return await RelocateStorageCoreAsync(dataDirectory, settingsFile);
+            _settings.VerifyProfile();
+            AppPaths.ValidateLocations(dataDirectory, settingsFile, _paths.AppDirectoryInUse);
+            if (!AppPaths.SamePath(_paths.SettingsFile, settingsFile))
+            {
+                AppPaths.ValidateLocations(_paths.DataDirectory, settingsFile, _paths.AppDirectoryInUse);
+            }
+            _settings.BeginMoveReview();
+        }
+        catch (Exception ex) { return RelocationResult.Refused(ex.Message); }
+
+        _relocating = true;
+        var running = _alarms?.Running == true;
+        try
+        {
+            return await RelocateStorageCoreAsync(dataDirectory, settingsFile, Cancelled);
         }
         finally
         {
             _relocating = false;
+            _settings.Paused = false;
+            _settings.EndMoveReview();
+            if (!_exitCommitted)
+            {
+                PrepareStore();
+                if (running && _alarms?.Running != true) StartAlarms();
+                StartBackups();
+            }
         }
     }
 
-    private async Task<RelocationResult> RelocateStorageCoreAsync(string dataDirectory, string settingsFile)
+    private async Task<RelocationResult> RelocateStorageCoreAsync(string dataDirectory, string settingsFile, Func<bool> cancelled)
     {
         // Captured up front. Everything below that touches the disk runs on a
         // background thread, and reading the mutable fields from there would be
@@ -1038,11 +1329,51 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         var movingVaults = !AppPaths.SamePath(dataDirectory, fromData);
         var movingSettings = !AppPaths.SamePath(settingsFile, fromSettings);
 
+        if (!_store.RootExists)
+        {
+            // An unavailable source must never be a move plan. A drive
+            // remounted elsewhere can be reconnected by its existing marker.
+            if (!movingVaults || movingSettings || Settings.StorageId is not { } expected
+                || !VaultFileIo.MatchesSource(dataDirectory, expected) || OpenFolder != null
+                || OpenTracker != null || _alarmsScreen is AlarmViewModel)
+                return RelocationResult.Refused("Reconnect the original storage and choose Try again before moving files.");
+            var identity = PrivateFile.Identity(dataDirectory);
+            if (identity == null) return RelocationResult.Refused("Storage is unavailable.");
+            if (await ShowDialogAsync(new ConfirmViewModel("Reconnect storage",
+                $"Use the registered store at {dataDirectory}? Files will stay where they are.", "Reconnect")) is not true || cancelled())
+                return RelocationResult.Cancelled();
+            try
+            {
+                AppPaths reconnect;
+                using (var leases = new PrivateFile.DirectoryLeases(dataDirectory, System.IO.Path.GetDirectoryName(fromSettings)))
+                {
+                    _settings.VerifyReconnect(expected);
+                    leases.Require(dataDirectory);
+                    leases.Require(System.IO.Path.GetDirectoryName(fromSettings)!);
+                    if (PrivateFile.Identity(dataDirectory) != identity || !VaultFileIo.MatchesSource(dataDirectory, expected))
+                        return RelocationResult.Refused("The selected storage changed.");
+                    reconnect = AppPaths.WritePointer(dataDirectory,
+                        _paths.SettingsFileIsConfigured ? fromSettings : null, appDirectory);
+                }
+                _backups?.Dispose();
+                _backups = null;
+                Rebind(reconnect, true, reconnecting: true);
+                StartAlarms();
+                return RelocationResult.Moved();
+            }
+            catch (Exception ex) { return RelocationResult.Failed(ex.Message); }
+        }
+
+        try { _settings.VerifyMoveRegistration(); }
+        catch (Exception ex) { return RelocationResult.Refused(ex.Message); }
+
         if (!movingVaults && !movingSettings)
             return RelocationResult.Refused("Those are already the locations in use.");
 
         // An open folder holds a path it keeps writing to, and its documents may
         // have unsaved edits. Only the vault directory affects it.
+        if (movingVaults && (OpenTracker != null || _alarmsScreen is AlarmViewModel))
+            return RelocationResult.Refused("Close the open tracker or alarm editor before moving storage.");
         if (movingVaults && OpenFolder is not null)
             return RelocationResult.Refused("Close the open folder before moving the vault directory.");
 
@@ -1050,22 +1381,35 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         // writes a probe file, both against a destination that may be a slow or
         // network mount. Done inline, the window stopped repainting before the
         // user had even been asked anything.
-        var (plan, problem) = await Task.Run(() =>
+        RelocationPlan plan;
+        try
         {
-            var p = StorageRelocator.Plan(fromData, dataDirectory, fromSettings, settingsFile);
+            plan = await Task.Run(() =>
+            {
+                AppPaths.EncodePointer(dataDirectory, settingsFile, appDirectory);
+                return StorageRelocator.Plan(fromData, dataDirectory, fromSettings, settingsFile);
+            });
+        }
+        catch (Exception ex) { return RelocationResult.Refused(ex.Message); }
 
-            var why = StorageRelocator.Validate(p, dataDirectory, movingSettings ? settingsFile : null);
+        // Return to the dispatcher between read-only planning and the
+        // first directory creation. Dismissing Settings revokes preparation.
+        if (cancelled()) return RelocationResult.Cancelled();
+        var problem = await Task.Run(() =>
+        {
+            var why = StorageRelocator.Validate(plan, dataDirectory, movingSettings ? settingsFile : null, cancelled);
 
             // Checked before the move, not after. Moving the files and then
             // finding the choice cannot be recorded leaves them somewhere the
             // next launch does not look — the vaults appear to have vanished.
-            if (why is null && !AppPaths.CanWritePointer(appDirectory))
+            if (why is null && !cancelled() && !AppPaths.CanWritePointer(appDirectory))
                 why = $"{appDirectory} is not writable, so a new location could not be remembered "
                       + "for next launch. Nothing was moved.";
 
-            return (p, why);
+            return why;
         });
 
+        if (cancelled()) return RelocationResult.Cancelled();
         if (problem is not null) return RelocationResult.Refused(problem);
 
         if (!plan.IsEmpty)
@@ -1075,12 +1419,14 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
                 DescribePlan(plan, dataDirectory, settingsFile),
                 "Move"));
 
-            if (confirmed is not true) return RelocationResult.Cancelled();
+            if (confirmed is not true || cancelled()) return RelocationResult.Cancelled();
         }
 
         // Re-checked after the await. The guard above was true when the dialog
         // opened; the user can have opened a folder behind it since, and it is
         // the invariant that makes moving the vault directory safe at all.
+        if (movingVaults && (OpenTracker != null || _alarmsScreen is AlarmViewModel))
+            return RelocationResult.Refused("Close the open tracker or alarm editor before moving storage.");
         if (movingVaults && OpenFolder is not null)
             return RelocationResult.Refused("Close the open folder before moving the vault directory.");
 
@@ -1093,8 +1439,17 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         // USB stick that "Make portable" exists for — degrades to a full byte
         // copy, so this is where the freeze was worst, and a frozen window is
         // what invites the force-quit that leaves a half-moved vault set.
+        try { _settings.VerifyProfile(); }
+        catch (Exception ex) { return RelocationResult.Refused(ex.Message); }
+        _alarms?.Pause();
+        _settings.Paused = true;
+        var runner = _backups;
+        _backups = null;
+        if (runner != null) await Task.Run(() => { runner.Flush(); runner.Dispose(); });
+        if (cancelled()) return RelocationResult.Cancelled();
         var failure = await Task.Run(() => StorageRelocator.Move(
             plan, fromData, dataDirectory, fromSettings, settingsFile,
+            expectedStore: _store, verifyProfile: _settings.VerifyMoveRegistration,
             commit: () => committed = AppPaths.WritePointer(
                 AppPaths.SamePath(dataDirectory, AppPaths.DefaultDataDirectory) ? null : dataDirectory,
                 AppPaths.SamePath(settingsFile, AppPaths.DefaultSettingsFile) ? null : settingsFile,
@@ -1104,34 +1459,46 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
             return RelocationResult.Failed(failure ?? "The new location could not be saved.");
 
         // Back on the dispatcher: Rebind touches bound state and swaps the view.
+        _settings.Paused = false;
         Rebind(committed, movingVaults);
 
-        return RelocationResult.Moved();
+        return _store.RegistrationPending
+            ? RelocationResult.Failed("Files moved. Registration is pending. Check the settings location and choose Try again.")
+            : RelocationResult.Moved();
     }
 
     /// <summary>Points the app at a resolved set of locations.</summary>
-    private void Rebind(AppPaths paths, bool vaultsMoved)
+    private void Rebind(AppPaths paths, bool vaultsMoved, bool reconnecting = false)
     {
         _paths = paths;
+        if (vaultsMoved)
+        {
+            RetireStorageScreens();
+            _store = OpenStore(_paths);
+        }
+        _settings.ConfiguredStore = _paths.DataDirectoryIsConfigured ? _store : null;
 
         // The settings service keeps its AppSettings instance, so every
         // preference travels — including any added to the model later. It is
         // pointed at _paths.SettingsFile, so the two agree by construction and
         // no reconciliation is needed here.
-        _settings.RelocateTo(_paths.SettingsFile);
+        // A reconnect keeps the already verified profile in place.
+        if (!reconnecting) _settings.RelocateTo(_paths.SettingsFile);
+
+        // Register before constructing any list or alarm service for this root.
+        // The relocation finally block starts backups after the heartbeat.
+        PrepareStore();
 
         // Only when the vaults actually moved. Rebuilding the startup screen for
         // a settings-only change would drop an open folder on the floor without
         // saving it, locking it, or disposing its key.
-        if (vaultsMoved)
+        if (vaultsMoved && !_store.RegistrationPending)
         {
-            _store = OpenStore(_paths);
+            if (!_store.RootExists) Mode = AppMode.Notes;
             ShowStartup();
+            if (Mode == AppMode.Tracker) ShowTrackerList();
+            if (Mode == AppMode.Alarms) ShowAlarmsList();
         }
-
-        // The backups follow the data. Left alone, versions would keep being
-        // written beside where the store used to be.
-        ApplyBackupPolicy();
 
         OnPropertyChanged(nameof(Paths));
     }
@@ -1171,28 +1538,163 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     /// </summary>
     private BackupRunner? _backups;
 
+    private void ChangeMirror(AppSettings updated)
+    {
+        if (_exitCommitted) return;
+        var target = updated.MirrorDirectory;
+        if (target != null) EnsureSourceRegistration();
+        var previous = (Settings.MirrorDirectory, Settings.MirrorId, Settings.LastBackupUtc, Settings.BackupError);
+        _backups?.Dispose();
+        _backups = null;
+        // The old runner is stopped, and the new one starts only after
+        // both the destination manifest and its registration are durable.
+        void Commit(Guid? id, PrivateFile.DirectoryLeases? leases = null)
+        {
+            Settings.MirrorDirectory = target;
+            Settings.MirrorId = id;
+            Settings.LastBackupUtc = null;
+            Settings.BackupError = null;
+            if (!_settings.TrySave(leases)) throw new System.IO.IOException("Could not save the backup registration.");
+        }
+        try
+        {
+            if (target == null) Commit(null);
+            else
+            {
+                if (!_store.RootExists || Settings.StorageId == null || updated.SelectedMirrorIdentity == null)
+                    throw new System.IO.IOException("Reconnect storage and choose the second directory again.");
+                using var leases = _settings.LeaseRegistration(target);
+                BackupService.EnrollMirror(_paths.DataDirectory, target, Settings.StorageId,
+                    updated.SelectedMirrorIdentity, id => Commit(id, leases), leases);
+            }
+            BackupWarning = null;
+        }
+        catch (Exception ex)
+        {
+            (Settings.MirrorDirectory, Settings.MirrorId, Settings.LastBackupUtc, Settings.BackupError) = previous;
+            BackupWarning = $"The second location did not change. Choose the directory again. {ex.Message}";
+        }
+    }
+
+    private void EnsureSourceRegistration()
+    {
+        // A configured location might come back mounted as a different directory.
+        // Register once, only on available storage, and never recreate a known marker.
+        if (Settings.StorageId == null && _store.RootExists)
+        {
+            try
+            {
+                // An already-running shell can discover a damaged profile
+                // between startup and its first registration attempt.
+                _settings.VerifyProfile();
+                AppPaths.ValidateLocations(_paths.DataDirectory, _settings.FilePath, _paths.AppDirectoryInUse);
+                var marker = System.IO.Path.Combine(_paths.DataDirectory, VaultFileIo.StoreMarker);
+                if (!System.IO.File.Exists(marker))
+                    PrivateFile.Write(marker, Guid.NewGuid().ToString("N"), replace: false);
+                var id = PrivateFile.ReadText(marker, 32);
+                if (!Guid.TryParseExact(id, "N", out _)) throw new System.IO.IOException("Invalid storage marker.");
+                Settings.StorageId = _store.ExpectedId = id;
+                if (!_settings.TrySave())
+                    throw new System.IO.IOException("Could not save the registration. Check the settings location and try again.");
+            }
+            catch (Exception ex)
+            {
+                // Keep the marker pinned in this store. An unrelated profile
+                // write must not finish registration on a substituted drive.
+                Settings.StorageId = null;
+                var message = $"Could not register the storage identity. {ex.Message}";
+                if (_paths.DataDirectoryIsConfigured)
+                {
+                    _store.RegistrationPending = true;
+                    RetireStorageScreens();
+                    Mode = AppMode.Notes;
+                    if (_notesScreen is not StorageUnavailableViewModel) ShowStartup();
+                    else Current = _notesScreen;
+                    if (_notesScreen is StorageUnavailableViewModel unavailable)
+                    {
+                        unavailable.RegistrationPending = true;
+                        unavailable.Status = message;
+                    }
+                }
+                Warn(message);
+            }
+        }
+
+    }
+
     /// <summary>
     /// Points the backup machinery at the locations and limits currently in
     /// force. Called at startup, after the storage location moves, and after
     /// the settings dialog changes the retention.
     /// </summary>
-    public void ApplyBackupPolicy()
+    public void ApplyBackupPolicy(bool enroll = false, string? selectedIdentity = null)
     {
-        VaultFileIo.Backups = BackupPolicy.For(_paths.DataDirectory, _settings.Current.BackupVersions);
+        if (_exitCommitted) return;
+        PrepareStore();
+        StartBackups(enroll, selectedIdentity);
+    }
 
+    private void PrepareStore()
+    {
+        if (_paths.DataDirectoryIsConfigured || Settings.MirrorDirectory != null)
+            EnsureSourceRegistration();
+        RefreshVersionPolicy();
+    }
+
+    private void StartBackups(bool enroll = false, string? selectedIdentity = null)
+    {
+        if (_exitCommitted) return;
         // Reads the current values each time rather than capturing them, so a
         // relocation or a settings change does not leave the copy aimed at
         // where the data used to be.
-        _backups ??= new BackupRunner(
+        if (Settings.MirrorDirectory is { } target && Settings.MirrorId == null)
+        {
+            // A configured path alone is never authority to create a mirror.
+            if (enroll && selectedIdentity != null)
+                ChangeMirror(new AppSettings { MirrorDirectory = target, SelectedMirrorIdentity = selectedIdentity });
+            if (Settings.MirrorId == null)
+            {
+                BackupWarning = "Choose and confirm the second location in Backups before copying.";
+                return;
+            }
+        }
+        // A cold, disconnected startup can have neither registration ID.
+        // Wait for reconnection before capturing either one in a worker.
+        if (_backups != null || !_store.RootExists || Settings.StorageId == null || Settings.MirrorId == null) return;
+        _backups = new BackupRunner(
             () => _paths.DataDirectory,
-            () => _settings.Current.MirrorDirectory);
+            () => _store.RootExists && Settings.StorageId != null && Settings.MirrorId != null
+                ? Settings.MirrorDirectory : null,
+            destinationId: Settings.MirrorId, sourceId: Settings.StorageId, profile: _settings);
+        var runner = _backups;
+        runner.StatusChanged += _ => Dispatcher.UIThread.Post(() =>
+        {
+            if (_backups != runner) return;
+            RecordBackup(runner);
+        });
+        runner.RequestCopy();
+    }
+
+    private void RecordBackup(BackupRunner runner)
+    {
+        if (runner.LastSuccess == null && runner.LastError == null) return;
+        BackupWarning = runner.LastError == null ? null : $"Second copy failed. {runner.LastError}";
+        Settings.BackupError = BackupWarning;
+        if (runner.LastSuccess is { } time) Settings.LastBackupUtc = time;
+        SaveProfile();
     }
 
     /// <summary>Copies the store to its second location now. Used by the settings screen.</summary>
     public (bool Copied, string Message) BackUpNow()
     {
+        if (_exitCommitted) return (false, "Daybook is closing.");
         ApplyBackupPolicy();
-        return _backups!.CopyNow();
+        if (Settings.MirrorDirectory == null) return (false, "No second location is set.");
+        if (_backups == null || Settings.MirrorId == null)
+            return (false, BackupWarning ?? "Reconnect the original storage.");
+        var result = _backups.CopyNow();
+        RecordBackup(_backups);
+        return result;
     }
 
     /// <summary>Where previous versions of the stored files are kept.</summary>
@@ -1202,28 +1704,78 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     public void SaveWindowPlacement(Avalonia.Controls.Window window,
         Avalonia.Controls.WindowState? asState = null)
     {
+        if (_sessionDecisionStarted) return;
         WindowPlacementService.Capture(window, _settings.Current.Window, asState);
-        _settings.Save();
+        SaveProfile();
+    }
+
+    private AppMode? _unsavedSessionMode;
+    internal bool SessionSaveFailed => _unsavedSessionMode.HasValue;
+
+    private bool _sessionDecisionStarted;
+
+    // A second Close or a tray event cannot silently retry a failed write.
+    // Once the question is visible, only its Retry action can publish.
+    internal async Task ResolveSessionSaveAsync()
+    {
+        if (!_exitCommitted || _sessionDecisionStarted) return;
+        _sessionDecisionStarted = true;
+        while (SessionSaveFailed)
+        {
+            var prompt = new ConfirmViewModel("Session could not be saved",
+                "Daybook could not save your last session. The next launch may open a different folder or tracker. "
+                + "Check the settings location and retry, or exit with the previous session.",
+                "Exit anyway", isDestructive: true) { CancelLabel = "Retry" };
+            if (await ShowDialogAsync(prompt) is true) break;
+            SaveProfile();
+        }
+    }
+
+    private void SaveProfile()
+    {
+        if (_unsavedSessionMode is not { } mode)
+        {
+            _settings.Save();
+            return;
+        }
+
+        // The first close write may have failed before merging. Later
+        // placement or backup writes must discard positions after merging.
+        if (_settings.TrySave(afterMerge: _ =>
+        {
+            Settings.LastMode = (int)mode;
+            Settings.LastFolderIndex = Settings.LastTrackerIndex = -1;
+        })) _unsavedSessionMode = null;
     }
 
     public async Task<object?> ShowDialogAsync(DialogViewModelBase dialog)
     {
-        _dialogs.Push(dialog);
+        _dialogs.Add(dialog);
         Dialog = dialog;
 
         var result = await dialog.Completion;
 
-        _dialogs.Pop();
-        Dialog = _dialogs.Count > 0 ? _dialogs.Peek() : null;
+        _dialogs.Remove(dialog);
+        Dialog = _dialogs.Count > 0 ? _dialogs[^1] : null;
         return result;
     }
 
     /// <summary>Dismisses the top dialog. Wired to the Escape key and the overlay backdrop.</summary>
     public void CancelDialog() => Dialog?.Cancel();
 
+    // Relocation also checks this flag on the preparation worker.
+    private volatile bool _exitCommitted;
+    public bool ExitCommitted => _exitCommitted;
+    private readonly HashSet<string> _retiredTrackerWarnings = new(StringComparer.Ordinal);
+    private ConfirmViewModel? _trackerCloseNotice;
+    internal bool HasTrackerCloseNotice => _trackerCloseNotice is { Completion.IsCompleted: false };
+
     /// <summary>Saves session position, then saves and locks on window close.</summary>
-    public void OnApplicationExit()
+    public bool OnApplicationExit()
     {
+        if (_exitCommitted) return true;
+        // Once the transfer starts, let it publish or roll back before exit.
+        if (_settings.Paused || HasPendingSave || HasTrackerCloseNotice) return false;
         var closingMode = Mode;
         var folder = OpenFolder;
         var tracker = OpenTracker;
@@ -1232,27 +1784,77 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         // updates the folder's modified position in the visible list. Only
         // then is its numeric position stable enough to remember.
         folder?.CloseFolder();
+        if (HasPendingSave || OpenFolder != null) return false;
+        // A focused row can still have a draft. Lock even on failure and
+        // keep its specific refusal or recovery path visible until dismissed.
+        if (tracker?.SaveBeforeLeaving(draftsOnly: true) is { } failure)
+            _retiredTrackerWarnings.Add(failure);
+        if (_retiredTrackerWarnings.Count != 0)
+        {
+            if (tracker != null)
+            {
+                tracker.Dispose();
+                ShowTrackerList();
+            }
+            _trackerCloseNotice = new ConfirmViewModel("Tracker save needs attention",
+                string.Join("\n\n", _retiredTrackerWarnings), canCancel: false);
+            _retiredTrackerWarnings.Clear();
+            _ = ShowDialogAsync(_trackerCloseNotice);
+            return false;
+        }
 
-        _settings.Current.LastMode = (int)closingMode;
-        _settings.Current.LastFolderIndex = folder is null
-            ? -1
-            : _store.ListFolders().FindIndex(e =>
-                string.Equals(e.FilePath, folder.FilePath, StringComparison.Ordinal));
+        // The exit decision is final. Cancel pending and queued list actions
+        // before the final preferences write and backup flush.
+        _exitCommitted = true;
+        OnPropertyChanged(nameof(ExitCommitted));
+        (_notesScreen as StartupViewModel)?.Retire();
+        (_notesScreen as StorageUnavailableViewModel)?.Retire();
+        foreach (var dialog in _dialogs.OfType<SettingsViewModel>()) dialog.Cancel();
+        (_trackerScreen as TrackerListViewModel)?.Retire();
+        _clockTimer.Stop();
 
-        // Which tracker was open, on the same terms as the folder above: a
-        // numeric position in the visible list, so no tracker name is written
-        // into the preferences file. Read before disposal, which is what stops
-        // the timers.
-        _settings.Current.LastTrackerIndex = tracker is null
-            ? -1
-            : OpenTrackerStore(_paths).List().FindIndex(e =>
-                string.Equals(e.FilePath, tracker.FilePath, StringComparison.Ordinal));
-
-        // Tracker selections save when they change; disposal here stops its
-        // timers without firing CloseRequested and changing the mode being
-        // remembered while the window is already closing.
+        var trackerPath = tracker?.FilePath;
+        // A failed session write can bring even a hidden window back. Remove
+        // the editor from the visual and automation trees before that decision.
+        _trackerScreen = null;
+        OnPropertyChanged(nameof(OpenTracker));
+        if (Current is TrackerViewModel) Current = null;
         tracker?.Dispose();
-        _settings.Save();
+        // Apply any peer sort change before computing positions, under the
+        // same profile lease that publishes them. Persist no item names.
+        var sessionSaved = _settings.TrySave(afterMerge: leases =>
+        {
+            Settings.LastMode = (int)closingMode;
+            Settings.LastFolderIndex = Settings.LastTrackerIndex = -1;
+            if ((folder == null && trackerPath == null) || !_store.RootExists) return;
+
+            // Hold the current order stable through profile publication,
+            // including when the profile shares the data directory.
+            try
+            {
+                leases.Include(_store.RootDirectory);
+                if (!_store.RootExists) return;
+                ListOrderStore.AlwaysSortByRecent = Settings.AlwaysSortByRecent;
+                if (folder != null)
+                {
+                    _store.Order.Load();
+                    var folders = _store.ListFolders(out var complete);
+                    if (complete) Settings.LastFolderIndex = folders.FindIndex(e => e.FilePath == folder.FilePath);
+                }
+                if (trackerPath != null)
+                {
+                    var trackers = OpenTrackerStore(_paths).List(out var complete);
+                    if (complete) Settings.LastTrackerIndex = trackers.FindIndex(e => e.FilePath == trackerPath);
+                }
+            }
+            catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+            {
+                // A busy or unreadable store can safely reopen at the list.
+                Settings.LastFolderIndex = Settings.LastTrackerIndex = -1;
+            }
+        });
+
+        if (!sessionSaved) _unsavedSessionMode = closingMode;
 
         // The heartbeat, last. Without it the gap between the final tick and
         // the next launch reads as up to a minute of the machine being asleep,
@@ -1264,7 +1866,19 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         // After the close above, so the last edits are in the files being
         // copied. The throttle would otherwise leave a session's final changes
         // uncopied until the next launch.
-        _backups?.Flush();
+        if (_backups is { } final)
+        {
+            final.Flush();
+            final.Dispose();
+            _backups = null;
+            RecordBackup(final);
+        }
+        VaultFileIo.Saved -= OnFileSaved;
+        VaultFileIo.DeletedAt -= OnFileDeleted;
+        _settings.SaveFailed -= Warn;
+        _settings.VerificationChanged -= VerificationChanged;
+        _settings.PreferencesMerged -= RefreshPreferences;
+        return true;
     }
 
     partial void OnDialogChanged(DialogViewModelBase? value) => OnPropertyChanged(nameof(HasDialog));

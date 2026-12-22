@@ -136,8 +136,37 @@ public sealed partial class TrackerEntryViewModel : ViewModelBase
     /// Writes the edited remark back. Called when the field is left rather than
     /// on every keystroke, so a save is not queued per character.
     /// </summary>
-    public void CommitRemark() =>
-        _remarkChanged(_log, string.IsNullOrWhiteSpace(Remark) ? null : Remark.Trim());
+    public void CommitRemark()
+    {
+        _remarkChanged(_log, EditedRemark);
+        _remarkEdited = false;
+    }
+
+    private string? EditedRemark => string.IsNullOrWhiteSpace(Remark) ? null : Remark.Trim();
+    private bool _remarkEdited, _amountEdited;
+    partial void OnRemarkChanged(string value) => _remarkEdited = true;
+    partial void OnAmountChanged(decimal? value) => _amountEdited = true;
+
+    // On idle or shutdown LostFocus can arrive after the editor is gone.
+    // Fold only edited fields into the same revision as the closing save.
+    internal bool ApplyDraft()
+    {
+        var changed = false;
+        if (_remarkEdited && _log.Remark != EditedRemark)
+        {
+            _log.Remark = EditedRemark;
+            changed = true;
+        }
+        if (_amountEdited)
+        {
+            var amount = Amount is { } typed ? TrackerViewModel.Store((double)typed) : _log.Amount;
+            changed |= _log.Amount != amount;
+            _log.Amount = amount;
+            Amount = (decimal)_log.Value;
+        }
+        _remarkEdited = _amountEdited = false;
+        return changed;
+    }
 
     /// <summary>
     /// Writes the edited amount back, on leaving the field rather than per
@@ -153,6 +182,7 @@ public sealed partial class TrackerEntryViewModel : ViewModelBase
         if (Amount is null)
         {
             Amount = (decimal)_log.Value;
+            _amountEdited = false;
             return;
         }
 
@@ -162,6 +192,7 @@ public sealed partial class TrackerEntryViewModel : ViewModelBase
         // Re-read: the parent clamps, and the box must show what was stored
         // rather than what was typed.
         Amount = (decimal)_log.Value;
+        _amountEdited = false;
     }
 }
 
@@ -180,8 +211,9 @@ public partial class TrackerViewModel : ViewModelBase
 {
     private readonly TrackerStore _store;
     private readonly IDialogHost _host;
+    private readonly EditorSession _session = new();
     private readonly string _path;
-    private readonly VaultFile _file;
+    private VaultFile _file;
     private readonly TrackerData _data;
 
     /// <summary>Non-null when the tracker is password protected; cached so saves stay fast.</summary>
@@ -234,7 +266,7 @@ public partial class TrackerViewModel : ViewModelBase
 
     private void Report(string? message)
     {
-        StatusMessage = message;
+        StatusMessage = _saveError ?? message;
         _statusRevision++;
         OnPropertyChanged(nameof(StatusRevision));
     }
@@ -512,8 +544,18 @@ public partial class TrackerViewModel : ViewModelBase
     public static Task<TrackerViewModel?> OpenAsync(
         TrackerStore store, IDialogHost host, Func<DateTimeOffset>? clock = null)
     {
-        var (path, file, data) = store.OpenOrCreateDefault();
-        return OpenAsync(store, host, path, file, data, clock);
+        try
+        {
+            if (host is MainViewModel shell)
+                store = shell.DefaultEditorStore(store) ?? throw new System.IO.IOException("Storage changed.");
+            var (path, file, data) = store.OpenOrCreateDefault();
+            return OpenAsync(store, host, path, file, data, clock);
+        }
+        catch (System.IO.IOException ex)
+        {
+            host.Warn($"Could not open the default tracker. {ex.Message}");
+            return Task.FromResult<TrackerViewModel?>(null);
+        }
     }
 
     /// <summary>
@@ -522,21 +564,33 @@ public partial class TrackerViewModel : ViewModelBase
     /// list rather than showing an empty tracker.
     /// </summary>
     public static Task<TrackerViewModel?> OpenAsync(
-        TrackerStore store, IDialogHost host, TrackerEntry entry, Func<DateTimeOffset>? clock = null)
+        TrackerStore store, IDialogHost host, TrackerEntry entry, Func<DateTimeOffset>? clock = null) =>
+        OpenAsync(store, host, entry, clock, default);
+
+    internal static Task<TrackerViewModel?> OpenAsync(TrackerStore store, IDialogHost host, TrackerEntry entry,
+        Func<DateTimeOffset>? clock, System.Threading.CancellationToken lifetime)
     {
+        if (lifetime.IsCancellationRequested) return Task.FromResult<TrackerViewModel?>(null);
         var (file, data) = store.Open(entry.FilePath);
-        return OpenAsync(store, host, entry.FilePath, file, data, clock);
+        return OpenAsync(store, host, entry.FilePath, file, data, clock, lifetime);
     }
 
     private static async Task<TrackerViewModel?> OpenAsync(TrackerStore store, IDialogHost host,
-        string path, VaultFile file, TrackerData? data, Func<DateTimeOffset>? clock)
+        string path, VaultFile file, TrackerData? data, Func<DateTimeOffset>? clock,
+        System.Threading.CancellationToken lifetime = default)
     {
         // Asked before either branch: a tracker that has gone backwards is
         // worth mentioning whether or not it carries a password.
-        if (!await host.ConfirmFileIsCurrentAsync(file, "tracker")) return null;
+        if (!await EditorSession.ApprovedAsync(host, host.ConfirmFileIsCurrentAsync(file, "tracker"), lifetime)
+            || lifetime.IsCancellationRequested) return null;
 
         if (data is not null)
+        {
+            if (!await EditorSession.ApprovedAsync(host, host.ConfirmRecoveryAsync(file), lifetime)
+                || lifetime.IsCancellationRequested) return null;
+            host.Verified(file);
             return new TrackerViewModel(store, host, path, file, data, null, clock);
+        }
 
         SecretKey? key = null;
         TrackerData? unlocked = null;
@@ -545,16 +599,27 @@ public partial class TrackerViewModel : ViewModelBase
             $"Unlock “{file.Title}”",
             "This tracker is password protected.",
             file.Protection!.Hint,
-            password => store.TryOpenProtected(file, password, out key, out unlocked));
+            password => store.TryOpenProtected(file, password, out key, out unlocked),
+            discard: () => key?.Dispose());
 
-        var result = await host.ShowDialogAsync(dialog);
-        if (result is null || unlocked is null) return null;
-
-        return new TrackerViewModel(store, host, path, file, unlocked, key, clock);
+        using var cancellation = lifetime.Register(dialog.Cancel);
+        try
+        {
+            var result = await host.ShowDialogAsync(dialog);
+            if (lifetime.IsCancellationRequested || result is null || unlocked is null) return null;
+            if (!await EditorSession.ApprovedAsync(host, host.ConfirmRecoveryAsync(file), lifetime)
+                || lifetime.IsCancellationRequested) return null;
+            host.Verified(file);
+            var editor = new TrackerViewModel(store, host, path, file, unlocked, key, clock);
+            key = null; // The editor now owns the key.
+            return editor;
+        }
+        finally { key?.Dispose(); }
     }
 
     /// <summary>Where this tracker lives, so the shell can remember which one was open.</summary>
     public string FilePath => _path;
+    internal string? Revision => _file.Fingerprint;
 
     public bool IsProtected => _file.Protection is not null;
 
@@ -587,7 +652,7 @@ public partial class TrackerViewModel : ViewModelBase
     /// </summary>
     public void CheckIdle()
     {
-        if (IdleTimeout <= TimeSpan.Zero) return;
+        if (_session.Closed || IdleTimeout <= TimeSpan.Zero) return;
 
         if (DateTime.UtcNow - _lastActivity < IdleTimeout)
         {
@@ -598,7 +663,7 @@ public partial class TrackerViewModel : ViewModelBase
         if (_idleHandled) return;
         _idleHandled = true;
 
-        Save();
+        SaveBeforeLeaving();
 
         if (!IsProtected) return;
 
@@ -627,27 +692,24 @@ public partial class TrackerViewModel : ViewModelBase
     {
         NoteActivity();
 
-        var result = await _host.ShowDialogAsync(
+        var result = await _session.ShowAsync(_host,
             new SetPasswordViewModel("this tracker", IsProtected, _file.Protection?.Hint));
 
         if (result is not SetPasswordResult r) return;
 
-        _key?.Dispose();
-        if (r.Remove)
+        var oldKey = _key;
+        var oldHint = _hint;
+        _key = r.Remove ? null : SecretKey.Create(r.Password!);
+        _hint = r.Remove ? null : r.Hint ?? "";
+        if (!TrySave(changingPassword: true))
         {
-            _key = null;
-            _hint = null;
-            _file.Protection = null;
-            Report("Tracker password removed.");
+            _key?.Dispose();
+            _key = oldKey;
+            _hint = oldHint;
+            return;
         }
-        else
-        {
-            _key = SecretKey.Create(r.Password!);
-            _hint = r.Hint;
-            Report("Tracker password set.");
-        }
-
-        Save();
+        oldKey?.Dispose();
+        Report(r.Remove ? "Tracker password removed." : "Tracker password set.");
         OnPropertyChanged(nameof(IsProtected));
     }
 
@@ -665,8 +727,9 @@ public partial class TrackerViewModel : ViewModelBase
     [RelayCommand]
     private void LockTracker()
     {
+        if (_session.Closed) return;
         NoteActivity();
-        Save();
+        SaveBeforeLeaving();
 
         if (!IsProtected)
         {
@@ -694,6 +757,7 @@ public partial class TrackerViewModel : ViewModelBase
     /// </summary>
     public void Activate()
     {
+        if (_session.Closed) return;
         RollOverIfDayChanged();
         TickElapsed();
         _liveTimer.Start();
@@ -705,12 +769,78 @@ public partial class TrackerViewModel : ViewModelBase
     /// </summary>
     public void Deactivate() => _liveTimer.Stop();
 
+    // Hiding a window can fire LostFocus before Closing. Remember that row's
+    // outcome even if the close handler finds no further draft to collect.
+    private string? _draftSaveFailure;
+    private string? _refusedDraft;
+
+    private void SaveDraft()
+    {
+        if (TrySave()) return;
+        if (_lastSaveRecovered) _draftSaveFailure = _saveError;
+        else _refusedDraft = _saveError;
+    }
+
+    internal void AcknowledgeDraftWarning(string? warning)
+    {
+        if (_refusedDraft != null && warning?.Contains(_refusedDraft, StringComparison.Ordinal) == true)
+            _refusedDraft = null;
+    }
+
+    internal string? SaveBeforeLeaving(bool draftsOnly = false)
+    {
+        if (_session.Closed) return null;
+        var changed = ApplyTitleDraft();
+        var unitChanged = ApplyUnitDraft();
+        changed |= unitChanged;
+        foreach (var row in TodayLog) changed |= row.ApplyDraft();
+        if (changed) SaveDraft();
+        // A routine lock save can make a recovery durable, but a failure
+        // without a new draft must not invent another refused edit.
+        else if (!draftsOnly) TrySave();
+        if (unitChanged && !IsProtected && !draftsOnly)
+        {
+            NotifyActiveItemChanged();
+            RebuildAll();
+        }
+        else if (changed && !IsProtected && !draftsOnly) RefreshDerived();
+        // A later successful save includes recovered edits, but a refused
+        // edit was rolled back and cannot have been saved by that write.
+        return DraftWarning;
+    }
+
+    internal string? DraftWarning => _refusedDraft != null && _draftSaveFailure != null
+        ? _refusedDraft + "\n\n" + _draftSaveFailure : _refusedDraft ?? _draftSaveFailure;
+
     /// <summary>Stops every timer. Called when the tracker is closed for good.</summary>
     public void Dispose()
     {
+        if (_session.Closed) return;
+        _session.Revoke(close: true);
+        _key?.Dispose();
+        _key = null;
         _liveTimer.Stop();
         _dayTimer.Stop();
         _idleTimer.Stop();
+        if (IsProtected)
+        {
+            _adopting = true;
+            TodayLog.Clear();
+            AllTimeBars.Clear();
+            WeekdayGraphs.Clear();
+            MonthDays.Clear();
+            Items.Clear();
+            _data.Logs.Clear();
+            _data.Items.Clear();
+            ActiveItem = new TrackerItem();
+            // Adoption suppresses ordinary item changes. Reset the derived
+            // bindings explicitly without saving or recreating the graphs.
+            LoadGoalFrom(ActiveItem);
+            RefreshStats();
+            RefreshElapsed();
+            NotifyActiveItemChanged();
+            StatusMessage = null;
+        }
     }
 
     /// <summary>
@@ -775,20 +905,29 @@ public partial class TrackerViewModel : ViewModelBase
     /// picking up whatever sits in an amount box that, by definition, nobody is
     /// looking at.
     /// </summary>
-    internal void LogEntry(double amount)
+    internal bool LogEntry(double amount)
     {
+        if (_session.Closed) return false;
         NoteActivity();
 
-        _data.Logs.Add(new TrackerLog
+        if (_data.Logs.Count >= TrackerData.MaxLogs)
+        {
+            Report("This tracker has reached its entry limit.");
+            return false;
+        }
+        var entry = new TrackerLog
         {
             ItemId = ActiveItem.Id,
             Timestamp = Now,
             Amount = Store(amount),
-        });
-
-        Save();
+        };
+        _data.Logs.Add(entry);
+        var saved = TrySave(logging: true);
+        // A failed click must not be committed along with the retry.
+        if (!saved) _data.Logs.Remove(entry);
         RebuildAll();
         Report(null);
+        return saved;
     }
 
     /// <summary>
@@ -800,6 +939,7 @@ public partial class TrackerViewModel : ViewModelBase
     [RelayCommand]
     public void UndoLast()
     {
+        if (_session.Closed) return;
         var last = TrackerStats.LastEntry(ActiveLogs);
         if (last is null)
         {
@@ -816,17 +956,23 @@ public partial class TrackerViewModel : ViewModelBase
     [RelayCommand]
     private async Task AddItem()
     {
-        var name = await _host.ShowDialogAsync(
+        var name = await _session.ShowAsync(_host,
             new TextPromptViewModel("New item", "What are you tracking?", "", "", "Add")) as string;
 
         if (name is null) return;
 
+        if (_data.Items.Count >= TrackerData.MaxItems)
+        {
+            Report("This tracker has reached its item limit.");
+            return;
+        }
         var item = new TrackerItem { Name = name };
         _data.Items.Add(item);
         Items.Add(item);
 
-        ActiveItem = item;
+        SelectWithoutSaving(item);
         Save();
+        RebuildAll();
     }
 
     /// <summary>
@@ -838,7 +984,7 @@ public partial class TrackerViewModel : ViewModelBase
     [RelayCommand]
     private async Task RenameItem()
     {
-        var name = await _host.ShowDialogAsync(new TextPromptViewModel(
+        var name = await _session.ShowAsync(_host, new TextPromptViewModel(
             "Rename item", "What are you tracking?", ActiveItem.Name, "", "Rename")) as string;
 
         if (name is null || name == ActiveItem.Name) return;
@@ -869,7 +1015,7 @@ public partial class TrackerViewModel : ViewModelBase
         var doomed = ActiveItem;
         var entries = _data.LogsFor(doomed.Id).Count();
 
-        var confirmed = await _host.ShowDialogAsync(new ConfirmViewModel(
+        var confirmed = await _session.ShowAsync(_host, new ConfirmViewModel(
             $"Delete “{doomed.Name}”",
             entries == 0
                 ? $"Delete “{doomed.Name}”? Nothing has been logged against it."
@@ -883,7 +1029,7 @@ public partial class TrackerViewModel : ViewModelBase
         // collection. Removing the entry a drop-down currently has selected
         // makes it clear that selection, and the active item would be null for
         // as long as it took to assign a new one.
-        ActiveItem = _data.Items.First(i => i.Id != doomed.Id);
+        SelectWithoutSaving(_data.Items.First(i => i.Id != doomed.Id));
 
         _data.Logs.RemoveAll(l => l.ItemId == doomed.Id);
         _data.Items.Remove(doomed);
@@ -898,7 +1044,8 @@ public partial class TrackerViewModel : ViewModelBase
     [RelayCommand]
     private void Close()
     {
-        Save();
+        if (_session.Closed) return;
+        SaveBeforeLeaving();
         Dispose();
         CloseRequested?.Invoke();
     }
@@ -915,15 +1062,16 @@ public partial class TrackerViewModel : ViewModelBase
     [RelayCommand]
     private async Task Import()
     {
+        if (_session.Closed) return;
         var path = await FileDialogService.PickJsonSourceAsync("Import tracker data");
-        if (path is null) return;
+        if (_session.Closed || path is null) return;
 
         TrackerData imported;
         TrackerImportReport report;
 
         try
         {
-            (imported, report) = TrackerImport.Parse(await File.ReadAllTextAsync(path));
+            (imported, report) = await Task.Run(() => TrackerImport.Parse(PrivateFile.ReadText(path, 32 * 1024 * 1024)));
         }
         catch (TrackerImportException ex)
         {
@@ -938,7 +1086,7 @@ public partial class TrackerViewModel : ViewModelBase
 
         if (_data.Logs.Count > 0)
         {
-            var confirmed = await _host.ShowDialogAsync(new ConfirmViewModel(
+            var confirmed = await _session.ShowAsync(_host, new ConfirmViewModel(
                 "Replace this tracker's history",
                 $"Importing will replace the {Describe(_data.Logs.Count, "entry", "entries")} "
                 + $"already in this tracker with the {Describe(report.Logs, "entry", "entries")} "
@@ -948,7 +1096,7 @@ public partial class TrackerViewModel : ViewModelBase
             if (confirmed is not true) return;
         }
 
-        ApplyImport(imported, report);
+        if (!_session.Closed) ApplyImport(imported, report);
     }
 
     /// <summary>
@@ -961,8 +1109,17 @@ public partial class TrackerViewModel : ViewModelBase
     /// </summary>
     internal void ApplyImport(TrackerData imported, TrackerImportReport report)
     {
+        if (_session.Closed) return;
+        if (imported.Logs is { Count: 0 } && report.SkippedInvalid > 0)
+        {
+            Report("No valid entries were found. The existing history was kept.");
+            return;
+        }
+        try { imported.Validate(); }
+        catch (System.IO.InvalidDataException ex) { Report(ex.Message); return; }
+        // Commit the proposed replacement before discarding the live history.
+        if (!TrySave(imported: imported)) return;
         Adopt(imported);
-        Save();
         RebuildAll();
 
         Report(SummariseImport(report));
@@ -972,12 +1129,18 @@ public partial class TrackerViewModel : ViewModelBase
     [RelayCommand]
     private async Task ExportCsv()
     {
+        if (_session.Closed) return;
         var name = Sanitise(ActiveItem.Name);
-        var csv = TrackerCsv.Write(ActiveItem.Name, ActiveItem.Unit, ActiveLogs);
+        var item = ActiveItem;
+        var warning = new ConfirmViewModel("Export as plain text",
+            "The CSV contains readable entries. Daybook prefixes formula-like text with an apostrophe. Raw text may run as formulas in spreadsheets. File permissions depend on the destination.",
+            "Export") { OptionLabel = "Raw CSV for exact interchange (trusted data only)" };
+        if (await _session.ShowAsync(_host, warning) is not true || item != ActiveItem) return;
 
         try
         {
-            var saved = await FileDialogService.SaveCsvAsync($"{name}-entries.csv", csv);
+            var saved = await FileDialogService.SaveCsvAsync($"{name}-entries.csv", () =>
+                _session.Closed || item != ActiveItem ? null : TrackerCsv.Write(item.Name, item.Unit, ActiveLogs, warning.OptionSelected));
             Report(saved is null ? null : $"Exported to {saved}.");
         }
         catch (Exception ex)
@@ -1000,24 +1163,34 @@ public partial class TrackerViewModel : ViewModelBase
 
         Title = _data.Title;
 
-        Items.Clear();
-        foreach (var item in _data.Items) Items.Add(item);
-
-        // Guarded rather than assigned past the property: the change handler
-        // saves and rebuilds, and running it here would write a half-swapped
-        // tracker to disk. The caller saves and rebuilds once, afterwards.
         _adopting = true;
         try
         {
-            ActiveItem = _data.ActiveItem;
+            Items.Clear();
+            foreach (var item in _data.Items) Items.Add(item);
+            CountWindow = CountWindows.FirstOrDefault(o => o.Window == StatWindow.Parse(_data.Ui.CountWindow))
+                ?? CountWindows[0];
+            AverageWindow = AverageWindows.FirstOrDefault(o => o.Window.Days == _data.Ui.AverageWindowDays)
+                ?? AverageWindows[0];
+            IsDistributionCollapsed = _data.Ui.DistributionCollapsed;
+            IsHistoricalCollapsed = _data.Ui.HistoricalCollapsed;
         }
-        finally
-        {
-            _adopting = false;
-        }
+        finally { _adopting = false; }
+        SelectWithoutSaving(_data.ActiveItem);
+    }
 
+    // Structural edits publish once, after both the list and selection agree.
+    private void SelectWithoutSaving(TrackerItem item)
+    {
+        _adopting = true;
+        try
+        {
+            _data.ActiveItemId = item.Id;
+            ActiveItem = item;
+            LoadGoalFrom(item);
+        }
+        finally { _adopting = false; }
         NotifyActiveItemChanged();
-        LoadGoalFrom(ActiveItem);
     }
 
     private static string SummariseImport(TrackerImportReport report)
@@ -1057,10 +1230,16 @@ public partial class TrackerViewModel : ViewModelBase
     /// <summary>Writes the edited title back. Called when the field is left.</summary>
     public void CommitTitle()
     {
-        var trimmed = string.IsNullOrWhiteSpace(Title) ? TrackerData.DefaultTitle : Title.Trim();
-        Title = trimmed;
-        _data.Title = trimmed;
-        Save();
+        if (!_session.Closed && ApplyTitleDraft()) SaveDraft();
+    }
+
+    private bool ApplyTitleDraft()
+    {
+        if (Title == _data.Title) return false;
+        Title = string.IsNullOrWhiteSpace(Title) ? TrackerData.DefaultTitle : Title.Trim();
+        if (Title == _data.Title) return false;
+        _data.Title = Title;
+        return true;
     }
 
     /// <summary>
@@ -1073,6 +1252,7 @@ public partial class TrackerViewModel : ViewModelBase
     /// </summary>
     public void CommitItemName(string name)
     {
+        if (_session.Closed) return;
         ActiveItem.Name = string.IsNullOrWhiteSpace(name) ? TrackerData.DefaultItemName : name.Trim();
         Save();
         NotifyActiveItemChanged();
@@ -1147,25 +1327,24 @@ public partial class TrackerViewModel : ViewModelBase
     /// </summary>
     public void CommitUnit()
     {
+        if (_session.Closed || !ApplyUnitDraft()) return;
+        SaveDraft();
+        NotifyActiveItemChanged();
+        RebuildAll();
+    }
+
+    private bool ApplyUnitDraft()
+    {
+        if (_loadingItem || Unit == (ActiveItem.Unit ?? "")) return false;
         var trimmed = Unit.Trim();
         if (trimmed.Length > TrackerData.MaxUnitLength)
             trimmed = trimmed[..TrackerData.MaxUnitLength];
 
         var stored = trimmed.Length == 0 ? null : trimmed;
-        if (ActiveItem.Unit == stored)
-        {
-            // Still settle the box, so surrounding whitespace does not sit there
-            // looking like an unsaved edit.
-            Unit = trimmed;
-            return;
-        }
-
-        ActiveItem.Unit = stored;
         Unit = trimmed;
-
-        Save();
-        NotifyActiveItemChanged();
-        RebuildAll();
+        if (ActiveItem.Unit == stored) return false;
+        ActiveItem.Unit = stored;
+        return true;
     }
 
     private void SaveDailyGoal()
@@ -1289,6 +1468,7 @@ public partial class TrackerViewModel : ViewModelBase
 
     partial void OnCountWindowChanged(StatWindowOption value)
     {
+        if (_adopting) return;
         _data.Ui.CountWindow = value.Window.ToString();
         Save();
         RefreshStats();
@@ -1296,6 +1476,7 @@ public partial class TrackerViewModel : ViewModelBase
 
     partial void OnAverageWindowChanged(StatWindowOption value)
     {
+        if (_adopting) return;
         _data.Ui.AverageWindowDays = value.Window.Days;
         Save();
         RefreshStats();
@@ -1303,10 +1484,11 @@ public partial class TrackerViewModel : ViewModelBase
 
     private void OnRemarkChanged(TrackerLog log, string? remark)
     {
+        if (_session.Closed) return;
         if (log.Remark == remark) return;
 
         log.Remark = remark;
-        Save();
+        SaveDraft();
     }
 
     /// <summary>
@@ -1316,11 +1498,12 @@ public partial class TrackerViewModel : ViewModelBase
     /// </summary>
     private void OnAmountChanged(TrackerLog log, double? amount)
     {
+        if (_session.Closed) return;
         var stored = Store(amount);
         if (log.Amount.Equals(stored)) return;
 
         log.Amount = stored;
-        Save();
+        SaveDraft();
         RefreshDerived();
     }
 
@@ -1329,7 +1512,7 @@ public partial class TrackerViewModel : ViewModelBase
     /// is the implicit one, so an ordinary entry stays free of the field on
     /// disk exactly as it was before amounts existed.
     /// </summary>
-    private static double? Store(double? amount)
+    internal static double? Store(double? amount)
     {
         if (amount is not { } value) return null;
 
@@ -1608,10 +1791,12 @@ public partial class TrackerViewModel : ViewModelBase
     [RelayCommand]
     private async Task ShowDay(CalendarDay? day)
     {
+        if (_session.Closed) return;
         if (day?.Date is not { } date) return;
 
         IReadOnlyList<DayEntryData> LoadRows()
         {
+            if (_session.Closed) return [];
             var logs = ActiveLogs;
             return TrackerStats.WithGaps(TrackerStats.OnDay(logs, date), logs)
                 .Select(e => new DayEntryData(
@@ -1624,6 +1809,12 @@ public partial class TrackerViewModel : ViewModelBase
 
         void Add(int count, double amount, bool timeKnown, int hour, int minute)
         {
+            if (_session.Closed) return;
+            if (count > TrackerData.MaxLogs - _data.Logs.Count)
+            {
+                Report("Too many entries for this tracker.");
+                return;
+            }
             var local = date.ToDateTime(new TimeOnly(timeKnown ? hour : 12, timeKnown ? minute : 0));
             var at = new DateTimeOffset(local, TimeZoneInfo.Local.GetUtcOffset(local));
             var stored = Store(amount);
@@ -1651,6 +1842,7 @@ public partial class TrackerViewModel : ViewModelBase
 
         void Remove(string id)
         {
+            if (_session.Closed) return;
             if (_data.Logs.RemoveAll(l => l.Id == id) == 0) return;
             Save();
             RebuildAll();
@@ -1659,7 +1851,7 @@ public partial class TrackerViewModel : ViewModelBase
 
         var today = DateOnly.FromDateTime(Now.Date);
         var defaultKnown = date == today;
-        await _host.ShowDialogAsync(new DayEntriesViewModel(
+        await _session.ShowAsync(_host, new DayEntriesViewModel(
             date.ToString("dddd d MMMM yyyy"), LoadRows, Add, Remove,
             defaultKnown, defaultKnown ? Now.Hour : 12, defaultKnown ? Now.Minute : 0,
             ActiveItem.Unit));
@@ -1865,18 +2057,51 @@ public partial class TrackerViewModel : ViewModelBase
         return $"{span.Seconds}s";
     }
 
-    private void Save()
+    private string? _saveError;
+    private VaultFile? _recoveredRevision;
+    private bool _lastSaveRecovered;
+    private void Save() => TrySave();
+
+    private bool TrySave(bool changingPassword = false, TrackerData? imported = null, bool logging = false)
     {
+        if (_session.Closed) return false;
+        _lastSaveRecovered = false;
+        var next = _file.Copy();
+        bool prepared = false;
         try
         {
-            _store.ApplyData(_file, _data, _key, _hint);
-            _store.Save(_path, _file);
+            _store.ApplyData(next, imported ?? _data, _key, _hint);
+            prepared = true;
+            if (logging) _store.SaveLog(_path, next);
+            else _store.Save(_path, next);
+            _file = next;
+            _recoveredRevision = null;
+            _saveError = _draftSaveFailure = null;
+            return true;
         }
         catch (Exception ex)
         {
-            // Losing the window is worse than losing one write; the entry is
-            // still in memory and the next save will carry it.
-            Report($"Could not save: {ex.Message}");
+            var recovered = false;
+            _saveError = changingPassword ? $"Password change not saved. {ex.Message}"
+                : prepared && !logging ? VaultFileIo.Recovery(_path, next, ex, out recovered)
+                : $"Save failed. {ex.Message}";
+            // Imports are detached and failed log clicks roll back their own row.
+            // Other controls edit live data, so refuse a non-durable revision
+            // immediately, before a lock or exit could silently discard it.
+            if (!changingPassword && !logging && imported == null)
+            {
+                _lastSaveRecovered = recovered;
+                if (recovered) _recoveredRevision = next;
+                else
+                {
+                    Adopt(_store.RestoreRevision(_recoveredRevision ?? _file, _key));
+                    RebuildAll();
+                    _saveError = "Tracker change refused. The last saved state was restored. " + _saveError;
+                }
+            }
+            Report(_saveError);
+            _host.Warn(_saveError);
+            return false;
         }
     }
 }

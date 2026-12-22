@@ -20,8 +20,10 @@ public partial class PasswordGeneratorViewModel : DialogViewModelBase
 
     public PasswordRecipeViewModel Recipe { get; } = new();
 
-    public PasswordGeneratorViewModel()
+    public bool CanInsert { get; }
+    public PasswordGeneratorViewModel(bool canInsert = true)
     {
+        CanInsert = canInsert;
         Title = "Password generator";
         Recipe.PropertyChanged += (_, _) => Regenerate();
         Regenerate();
@@ -29,7 +31,7 @@ public partial class PasswordGeneratorViewModel : DialogViewModelBase
 
     public string StrengthText => Generated.Length == 0
         ? ""
-        : $"{PasswordGenerator.DescribeStrength(Generated)} · ~{PasswordGenerator.EstimateBits(Generated):F0} bits";
+        : PasswordGenerator.DescribeStrength(Generated) + " · rough estimate";
 
     [RelayCommand]
     private void Regenerate()
@@ -47,14 +49,14 @@ public partial class PasswordGeneratorViewModel : DialogViewModelBase
     }
 
     /// <summary>Hands the password back to the caller to insert into the editor.</summary>
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanInsert))]
     private void Insert() => Complete(new PasswordGeneratorResult(Generated, Copy: false));
 
     /// <summary>
     /// The common case: you are filling in a login form at the same time as
     /// recording the password here, so it wants to be on the clipboard too.
     /// </summary>
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanInsert))]
     private void CopyAndInsert() => Complete(new PasswordGeneratorResult(Generated, Copy: true));
 
     partial void OnGeneratedChanged(string value) => OnPropertyChanged(nameof(StrengthText));

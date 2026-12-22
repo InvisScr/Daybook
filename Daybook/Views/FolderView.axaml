@@ -126,7 +126,7 @@
                     <Button Content="Folder password" Classes="flat"
                             Command="{Binding ProtectFolderCommand}" />
                     <Button Content="Lock all" Classes="flat"
-                            ToolTip.Tip="Re-lock every protected tab and document now"
+                            ToolTip.Tip="Lock protected documents, tabs and the folder now"
                             Command="{Binding LockAllCommand}" />
                     <Button Content="Settings" Classes="flat"
                             Command="{Binding OpenSettingsCommand}" />

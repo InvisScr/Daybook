@@ -48,6 +48,10 @@ public sealed record RelocationPlan(
     bool MovesSettings,
     IReadOnlyList<string> Collisions)
 {
+    internal string? TargetIdentity { get; set; }
+    internal string? SettingsIdentity { get; set; }
+    internal string? SourceSettingsIdentity { get; init; }
+    internal string? SourceSettingsRevision { get; init; }
     public bool IsEmpty => Files.Count == 0 && !MovesSettings;
     public bool HasCollisions => Collisions.Count > 0;
 }
@@ -111,14 +115,23 @@ public static class StorageRelocator
         return new RelocationPlan(
             files.OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList(),
             movesSettings,
-            collisions);
+            collisions)
+        {
+            SourceSettingsIdentity = fromSettings == null ? null : PrivateFile.Identity(Path.GetDirectoryName(fromSettings)!),
+            SourceSettingsRevision = movesSettings ? PrivateFile.Digest(fromSettings!) : null,
+            TargetIdentity = PrivateFile.Identity(toDirectory),
+            SettingsIdentity = toSettings == null ? null : PrivateFile.Identity(Path.GetDirectoryName(toSettings)!),
+        };
     }
 
     /// <summary>
     /// Checks the move can actually be carried out, before anything is touched.
     /// Returns null when it can, or a sentence explaining why not.
     /// </summary>
-    public static string? Validate(RelocationPlan plan, string toDirectory, string? toSettings)
+    public static string? Validate(RelocationPlan plan, string toDirectory, string? toSettings) =>
+        Validate(plan, toDirectory, toSettings, () => false);
+
+    internal static string? Validate(RelocationPlan plan, string toDirectory, string? toSettings, Func<bool> cancelled)
     {
         // Refused rather than skipped-and-reported. Moving everything except the
         // colliding files would leave the user's folders split across two
@@ -130,16 +143,28 @@ public static class StorageRelocator
 
         try
         {
-            VaultStore.CreateRestrictedDirectory(toDirectory);
+            if (cancelled()) return "Move canceled.";
+            if (plan.TargetIdentity == null) VaultStore.CreateRestrictedDirectory(toDirectory);
+            plan.TargetIdentity ??= PrivateFile.Identity(toDirectory);
+            if (plan.TargetIdentity == null || plan.TargetIdentity != PrivateFile.Identity(toDirectory))
+                return "The selected destination changed. Choose it again.";
 
             if (toSettings is not null)
-                VaultStore.CreateRestrictedDirectory(Path.GetDirectoryName(toSettings)!);
+            {
+                var parent = Path.GetDirectoryName(toSettings)!;
+                if (cancelled()) return "Move canceled.";
+                if (plan.SettingsIdentity == null) VaultStore.CreateRestrictedDirectory(parent);
+                plan.SettingsIdentity ??= PrivateFile.Identity(parent);
+                if (plan.SettingsIdentity == null || plan.SettingsIdentity != PrivateFile.Identity(parent))
+                    return "The settings destination changed. Choose it again.";
+            }
         }
         catch (Exception ex)
         {
             return $"That location cannot be written to: {ex.Message}";
         }
 
+        if (cancelled()) return "Move canceled.";
         if (!AppPaths.IsWritableDirectory(toDirectory))
             return $"That location cannot be written to: {toDirectory}";
 
@@ -147,6 +172,7 @@ public static class StorageRelocator
         // nothing about a directory that already exists but cannot be written,
         // and finding that out during Move means rolling back every vault that
         // had already moved.
+        if (cancelled()) return "Move canceled.";
         if (toSettings is not null
             && !AppPaths.IsWritableDirectory(Path.GetDirectoryName(toSettings)!))
             return $"That location cannot be written to: {Path.GetDirectoryName(toSettings)}";
@@ -177,23 +203,81 @@ public static class StorageRelocator
     /// </param>
     /// <returns>Null on success, or a sentence describing what went wrong.</returns>
     public static string? Move(RelocationPlan plan, string fromDirectory, string toDirectory,
-        string? fromSettings = null, string? toSettings = null, Action? commit = null)
+        string? fromSettings = null, string? toSettings = null, Action? commit = null,
+        VaultStore? expectedStore = null, Action? verifyProfile = null)
     {
-        var done = new List<(string From, string To)>();
-        var vanished = 0;
+        var done = new List<(string From, string To, string FromId, string ToId, string? Revision)>();
+        var leases = new List<IDisposable>();
+
+        void Transfer(string source, string target, string? sourceId, string? targetId, string? revision = null)
+        {
+            if (sourceId == null || targetId == null
+                || PrivateFile.Identity(Path.GetDirectoryName(source)!) != sourceId
+                || PrivateFile.Identity(Path.GetDirectoryName(target)!) != targetId)
+                throw new IOException("A storage directory changed. Review the move again.");
+            if (revision != null && PrivateFile.Digest(source) != revision)
+                throw new IOException("The settings file changed. Review the move again.");
+            File.Move(source, target);
+            done.Add((source, target, sourceId, targetId, revision));
+        }
 
         try
         {
-            if (plan.Files.Count > 0) VaultStore.CreateRestrictedDirectory(toDirectory);
+            if (expectedStore != null && !expectedStore.RootExists)
+                throw new IOException("The original storage is unavailable.");
+            // Only a direct, unvalidated first-use plan may need a new directory.
+            // Never recreate a destination the user already approved.
+            if (plan.TargetIdentity == null && plan.Files.Count > 0)
+                VaultStore.CreateRestrictedDirectory(toDirectory);
+            var moving = !AppPaths.SamePath(fromDirectory, toDirectory);
+            var changing = fromSettings != null && toSettings != null && !AppPaths.SamePath(fromSettings, toSettings);
+            var sourceParent = fromSettings == null ? null : Path.GetDirectoryName(fromSettings);
+            var settingsTarget = changing ? Path.GetDirectoryName(toSettings!) : null;
+            if (settingsTarget != null && plan.SettingsIdentity == null)
+            {
+                VaultStore.CreateRestrictedDirectory(settingsTarget);
+                plan.SettingsIdentity = PrivateFile.Identity(settingsTarget);
+            }
+            // A portable layout can share parents. Hold each lease once,
+            // in stable order, through pointer commit and any rollback.
+            var parents = new[] { fromDirectory, toDirectory, sourceParent, settingsTarget };
+            foreach (var parent in parents.OfType<string>().Where(Directory.Exists)
+                         .OrderBy(AppPaths.Normalize, StringComparer.Ordinal).DistinctBy(PrivateFile.Identity))
+                if (PrivateFile.Lease(parent) is { } lease) leases.Add(lease);
+
+            void VerifySettings(bool transferred)
+            {
+                if (!changing) return;
+                if (PrivateFile.Identity(sourceParent!) != plan.SourceSettingsIdentity
+                    || PrivateFile.Identity(settingsTarget!) != plan.SettingsIdentity
+                    || File.Exists(fromSettings) != (plan.MovesSettings && !transferred)
+                    || File.Exists(toSettings) != (plan.MovesSettings && transferred)
+                    || plan.MovesSettings && PrivateFile.Digest(transferred ? toSettings! : fromSettings!) != plan.SourceSettingsRevision)
+                    throw new IOException("The settings location or file changed. Review the move again.");
+            }
+            verifyProfile?.Invoke();
+            VerifySettings(false);
+            if (expectedStore != null && (!expectedStore.RootExists
+                || !AppPaths.SamePath(fromDirectory, expectedStore.RootDirectory)))
+                throw new IOException("The original store changed. Reconnect it before moving.");
+            var sourceIdentity = PrivateFile.Identity(fromDirectory);
+            var targetIdentity = plan.TargetIdentity ?? PrivateFile.Identity(toDirectory);
+            if (targetIdentity == null || targetIdentity != PrivateFile.Identity(toDirectory))
+                throw new IOException("The selected destination changed. Review the move again.");
+            if (moving && !Plan(fromDirectory, toDirectory).Files
+                    .ToHashSet(StringComparer.Ordinal).SetEquals(plan.Files))
+                throw new IOException("The file list changed. Review the move again.");
+            if (plan.MovesSettings && (fromSettings == null || !File.Exists(fromSettings)))
+                throw new IOException("The settings file disappeared.");
 
             foreach (var name in plan.Files)
             {
                 var source = Path.Combine(fromDirectory, name);
                 var target = Path.Combine(toDirectory, name);
 
-                // A planned file that has since vanished is not a reason to
-                // fail the whole relocation — it is already not at the source.
-                if (!File.Exists(source)) { vanished++; continue; }
+                PrivateFile.Check(source);
+                PrivateFile.Check(target);
+                if (!File.Exists(source)) throw new IOException("A planned file is missing.");
 
                 // Validate already rejected collisions; anything appearing here
                 // arrived in the gap since, and overwriting it would destroy a
@@ -201,29 +285,27 @@ public static class StorageRelocator
                 if (File.Exists(target))
                     throw new IOException($"'{name}' already exists at the destination.");
 
-                File.Move(source, target);
-                done.Add((source, target));
+                Transfer(source, target, sourceIdentity, targetIdentity);
             }
 
-            if (plan.MovesSettings && fromSettings is not null && toSettings is not null
-                && File.Exists(fromSettings))
+            if (plan.MovesSettings)
             {
-                VaultStore.CreateRestrictedDirectory(Path.GetDirectoryName(toSettings)!);
-
-                if (File.Exists(toSettings))
-                    throw new IOException("A settings file already exists at the destination.");
-
-                File.Move(fromSettings, toSettings);
-                done.Add((fromSettings, toSettings));
+                VerifySettings(false);
+                PrivateFile.Check(fromSettings!);
+                PrivateFile.Check(toSettings!);
+                Transfer(fromSettings!, toSettings!, plan.SourceSettingsIdentity, plan.SettingsIdentity, plan.SourceSettingsRevision);
             }
+            VerifySettings(true);
+            if (!changing) verifyProfile?.Invoke();
 
-            // Every planned file gone and none moved means the source went out
-            // from under us — reporting success would tell the user their
-            // folders had moved while pointing the app at an empty directory.
-            if (vanished > 0 && done.Count == 0)
-                return $"Nothing was moved: {vanished} folder{(vanished == 1 ? "" : "s")} "
-                       + "could no longer be found at the old location.";
-
+            // The source marker travels with the vaults. Both directories
+            // must still be the ones leased before the first move.
+            if (sourceIdentity != PrivateFile.Identity(fromDirectory)
+                || targetIdentity != PrivateFile.Identity(toDirectory)
+                || (settingsTarget != null && plan.SettingsIdentity != null
+                    && plan.SettingsIdentity != PrivateFile.Identity(settingsTarget))
+                || !VaultFileIo.MatchesSource(toDirectory, expectedStore?.ExpectedId))
+                throw new IOException("Storage changed during the move.");
             commit?.Invoke();
 
             return null;
@@ -239,6 +321,10 @@ public static class StorageRelocator
                 : $"The move failed and could not be fully undone: {ex.Message}. "
                   + $"Some folders may still be in {toDirectory}.";
         }
+        finally
+        {
+            foreach (var lease in leases) lease.Dispose();
+        }
     }
 
     /// <summary>
@@ -248,7 +334,7 @@ public static class StorageRelocator
     /// originals are still free to move back into.
     /// </summary>
     /// <returns>True when everything was put back.</returns>
-    private static bool Rollback(List<(string From, string To)> done)
+    private static bool Rollback(List<(string From, string To, string FromId, string ToId, string? Revision)> done)
     {
         var complete = true;
 
@@ -262,7 +348,19 @@ public static class StorageRelocator
                 // would destroy whatever that is.
                 if (File.Exists(done[i].From)) { complete = false; continue; }
 
-                Directory.CreateDirectory(Path.GetDirectoryName(done[i].From)!);
+                if (PrivateFile.Identity(Path.GetDirectoryName(done[i].From)!) != done[i].FromId
+                    || PrivateFile.Identity(Path.GetDirectoryName(done[i].To)!) != done[i].ToId)
+                {
+                    complete = false;
+                    continue;
+                }
+                PrivateFile.Check(done[i].To);
+                PrivateFile.Check(done[i].From);
+                if (done[i].Revision is { } revision && PrivateFile.Digest(done[i].To) != revision)
+                {
+                    complete = false;
+                    continue;
+                }
                 File.Move(done[i].To, done[i].From);
             }
             catch (Exception)

@@ -89,6 +89,7 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
 
     /// <summary>Suppresses the write-through while the constructor seeds the editors.</summary>
     private bool _loading = true;
+    private bool Inactive => _loading || _alarms.IsDisposed;
 
     public Alarm Alarm { get; }
 
@@ -567,7 +568,7 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
     /// </summary>
     private void CommitRepeatNumbers()
     {
-        if (_loading) return;
+        if (Inactive) return;
 
         if (RepeatTimes is { } times)
             Alarm.Delivery.RepeatTimes = (int)Math.Clamp(decimal.Truncate(times), 1, SoundRepeat.MaxTimes);
@@ -615,7 +616,7 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
 
     partial void OnSnoozeOnChanged(bool value)
     {
-        if (_loading) return;
+        if (Inactive) return;
 
         Alarm.SnoozeOn = value;
         if (!value) AlarmScheduler.CallOffSnooze(Alarm, DateTimeOffset.Now);
@@ -641,7 +642,7 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
     /// </summary>
     private void CommitSnooze()
     {
-        if (_loading || SnoozeFor is not > 0 || SnoozeFor is not { } amount) return;
+        if (Inactive || SnoozeFor is not > 0 || SnoozeFor is not { } amount) return;
 
         var ms = Math.Round(amount * SoundRepeat.UnitMs(SnoozeUnitKey), 3);
         ms = Math.Clamp(ms, (decimal)Alarm.ShortestSnooze.TotalMilliseconds,
@@ -674,6 +675,7 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private void CancelSnooze()
     {
+        if (Inactive) return;
         AlarmScheduler.CallOffSnooze(Alarm, DateTimeOffset.Now);
         FollowSwitch();
         Commit();
@@ -824,7 +826,7 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
 
     partial void OnLabelChanged(string value)
     {
-        if (_loading) return;
+        if (Inactive) return;
 
         Alarm.Label = value;
         LabelDraft = value;
@@ -838,7 +840,7 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
 
     partial void OnIsEnabledChanged(bool value)
     {
-        if (_loading || _reverting) return;
+        if (Inactive || _reverting) return;
 
         // A day that has gone cannot be armed. The date picker is right here, so
         // saying which thing to change is the whole of the fix — the alternative
@@ -923,7 +925,7 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
 
     private void CommitDelivery(Action<AlarmDelivery> set)
     {
-        if (_loading) return;
+        if (Inactive) return;
 
         set(Alarm.Delivery);
         Commit();
@@ -943,7 +945,7 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
     /// </summary>
     private void Reschedule()
     {
-        if (_loading) return;
+        if (Inactive) return;
 
         // A picker cleared to null leaves the alarm where it was rather than
         // moving it to midnight or to today. Clearing a field is not a request
@@ -1129,17 +1131,21 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
 
     /// <summary>Back to the list. Everything is already saved, so there is nothing to accept.</summary>
     [RelayCommand]
-    private void Close() => CloseRequested?.Invoke(null);
+    private void Close()
+    {
+        if (!Inactive) CloseRequested?.Invoke(null);
+    }
 
     [RelayCommand]
     private async Task Delete()
     {
+        if (Inactive) return;
         var confirmed = await _host.ShowDialogAsync(new ConfirmViewModel(
             "Delete alarm",
             $"Delete the alarm “{Alarm.Label}”?",
             "Delete", isDestructive: true));
 
-        if (confirmed is not true) return;
+        if (Inactive || confirmed is not true) return;
 
         _alarms.Data.Alarms.Remove(Alarm);
         _alarms.Save();
@@ -1151,6 +1157,7 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private void DismissMissed()
     {
+        if (Inactive) return;
         Alarm.ClearMissedReport();
         Commit();
     }
@@ -1158,8 +1165,9 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private async Task ChooseSound()
     {
+        if (Inactive) return;
         var picked = await FileDialogService.PickSoundAsync();
-        if (picked is null) return;
+        if (Inactive || picked is null) return;
 
         Alarm.Delivery.SoundFile = picked;
 
@@ -1176,6 +1184,7 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private void ClearSound()
     {
+        if (Inactive) return;
         Alarm.Delivery.SoundFile = null;
         SoundProblem = null;
         Commit();
@@ -1214,6 +1223,7 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private void PreviewSound()
     {
+        if (Inactive) return;
         Listen();
 
         SoundProblem = SoundService.Play(Alarm.Delivery, problem => OnUiThread(() =>
@@ -1233,6 +1243,7 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private void StopPreview()
     {
+        if (Inactive) return;
         SoundService.Stop();
         Silence();
     }
@@ -1290,5 +1301,5 @@ public partial class AlarmViewModel : ViewModelBase, IDisposable
     }
 
     [RelayCommand]
-    private async Task OpenSettings() => await _host.ShowSettingsAsync();
+    private Task OpenSettings() => Inactive ? Task.CompletedTask : _host.ShowSettingsAsync();
 }

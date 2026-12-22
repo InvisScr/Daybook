@@ -59,17 +59,28 @@ public partial class StartupViewModel : ViewModelBase
         Refresh();
     }
 
+    private readonly EditorSession _actions = new();
+    private bool Inactive => _actions.Closed || _host is MainViewModel { HasPendingSave: true };
+    internal void Retire() => _actions.Revoke(close: true);
+
     public bool HasFolders => Folders.Count > 0;
+
+    [ObservableProperty] private bool _directoryUnavailable;
+    private bool _complete;
 
     /// <summary>Reopens a remembered numeric position without persisting its title.</summary>
     public Task OpenAtIndexAsync(int index) =>
-        index >= 0 && index < Folders.Count ? Open(Folders[index]) : Task.CompletedTask;
+        _complete && index >= 0 && index < Folders.Count ? Open(Folders[index]) : Task.CompletedTask;
 
     [RelayCommand]
     public void Refresh()
     {
+        if (_actions.Closed) return;
         Folders.Clear();
-        foreach (var entry in _store.ListFolders())
+        if (DirectoryUnavailable) _store.Order.Load();
+        var entries = _store.ListFolders(out _complete, out var unavailable);
+        DirectoryUnavailable = unavailable;
+        foreach (var entry in entries)
             Folders.Add(new FolderCardViewModel(entry));
 
         OnPropertyChanged(nameof(HasFolders));
@@ -103,6 +114,7 @@ public partial class StartupViewModel : ViewModelBase
     /// </summary>
     public bool MoveFolder(FolderCardViewModel card, int gap)
     {
+        if (Inactive) return false;
         if (!CanArrange)
         {
             StatusMessage = SortLockedMessage;
@@ -135,6 +147,7 @@ public partial class StartupViewModel : ViewModelBase
     [RelayCommand]
     private void SortByRecent()
     {
+        if (Inactive) return;
         var byRecent = Folders
             .OrderByDescending(f => f.Entry.Modified)
             .Select(f => f.Entry.FilePath)
@@ -148,37 +161,59 @@ public partial class StartupViewModel : ViewModelBase
             : "Sorted, but the new order could not be saved.";
     }
 
+    private string _retryFolderName = "";
+
     [RelayCommand]
     private async Task NewFolder()
     {
-        var name = await _host.ShowDialogAsync(
-            new TextPromptViewModel("New folder", "Folder name", "", "Passwords", "Create")) as string;
+        if (Inactive) return;
+        var name = await _actions.ShowAsync(_host,
+            new TextPromptViewModel("New folder", "Folder name", _retryFolderName, "Passwords", "Create")) as string;
 
-        if (name is null) return;
+        _retryFolderName = "";
+        if (Inactive || name is null) return;
 
-        var path = _store.CreateFolder(name);
+        string path;
+        try { path = _store.CreateFolder(name); }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            _retryFolderName = name;
+            Refresh();
+            StatusMessage = $"Could not create the folder. {ex.Message}";
+            return;
+        }
+
+        // Creation committed. Only retry opening it, never the creation.
         Refresh();
+        var created = Folders.FirstOrDefault(card => card.Entry.FilePath == path);
+        if (created == null)
+        {
+            StatusMessage = "Folder created. Check storage and refresh the list to open it.";
+            return;
+        }
 
-        var file = _store.ReadFile(path);
-        var entry = new FolderEntry(path, file.Title, file.Modified, false);
-        await Open(new FolderCardViewModel(entry));
+        await OpenCard(created, justCreated: true);
     }
 
     [RelayCommand]
-    private async Task Open(FolderCardViewModel? card)
+    private Task Open(FolderCardViewModel? card) => OpenCard(card, justCreated: false);
+
+    private async Task OpenCard(FolderCardViewModel? card, bool justCreated)
     {
-        if (card is null || IsBusy) return;
+        if (Inactive || card is null || IsBusy) return;
 
         IsBusy = true;
         try
         {
-            var folder = await FolderViewModel.OpenAsync(_store, _host, card.Entry);
-            if (folder is not null)
-                FolderOpened?.Invoke(folder);
+            var folder = await FolderViewModel.OpenAsync(_store, _host, card.Entry, _actions.Token);
+            if (folder == null) return;
+            if (Inactive) folder.DiscardUnshown();
+            else FolderOpened?.Invoke(folder);
         }
         catch (Exception ex)
         {
-            StatusMessage = $"Could not open “{card.Title}”: {ex.Message}";
+            if (justCreated) Refresh();
+            StatusMessage = (justCreated ? "Folder created. " : "") + $"Could not open “{card.Title}”: {ex.Message}";
         }
         finally
         {
@@ -197,21 +232,23 @@ public partial class StartupViewModel : ViewModelBase
     [RelayCommand]
     private async Task Rename(FolderCardViewModel? card)
     {
-        if (card is null) return;
+        if (Inactive || card is null) return;
 
-        var name = await _host.ShowDialogAsync(
+        var name = await _actions.ShowAsync(_host,
             new TextPromptViewModel("Rename folder", "Folder name", card.Title, "Passwords", "Rename")) as string;
 
-        if (name is null || name == card.Title) return;
+        if (Inactive || name is null || name == card.Title) return;
 
         try
         {
-            _store.RenameFolder(card.Entry.FilePath, name);
+            _store.RenameFolder(card.Entry.FilePath, name, card.Entry.Revision
+                ?? throw new System.IO.IOException("Refresh the list before renaming."));
             StatusMessage = $"Renamed to “{name}”.";
             Refresh();
         }
         catch (Exception ex)
         {
+            Refresh();
             StatusMessage = $"Could not rename: {ex.Message}";
         }
     }
@@ -219,23 +256,25 @@ public partial class StartupViewModel : ViewModelBase
     [RelayCommand]
     private async Task Delete(FolderCardViewModel? card)
     {
-        if (card is null) return;
+        if (Inactive || card is null) return;
 
-        var confirmed = await _host.ShowDialogAsync(new ConfirmViewModel(
+        var confirmed = await _actions.ShowAsync(_host, new ConfirmViewModel(
             "Delete folder",
             $"Permanently delete the folder “{card.Title}” and everything in it? This cannot be undone.",
             "Delete", isDestructive: true));
 
-        if (confirmed is not true) return;
+        if (Inactive || confirmed is not true) return;
 
         try
         {
-            _store.DeleteFolder(card.Entry.FilePath);
+            _store.DeleteFolder(card.Entry.FilePath, card.Entry.Revision
+                ?? throw new System.IO.IOException("Refresh the list before deleting."));
             StatusMessage = $"Deleted “{card.Title}”.";
             Refresh();
         }
         catch (Exception ex)
         {
+            Refresh();
             StatusMessage = $"Could not delete: {ex.Message}";
         }
     }
@@ -243,15 +282,10 @@ public partial class StartupViewModel : ViewModelBase
     [RelayCommand]
     private async Task GeneratePassword()
     {
-        var result = await _host.ShowDialogAsync(new PasswordGeneratorViewModel());
-        if (result is not PasswordGeneratorResult(var password, _)) return;
-
-        // No document is open here, so the clipboard is the only useful target.
-        StatusMessage = await ClipboardService.SetTextAsync(password)
-            ? "Password copied to clipboard."
-            : "Clipboard unavailable.";
+        if (Inactive) return;
+        await _actions.ShowAsync(_host, new PasswordGeneratorViewModel(canInsert: false));
     }
 
     [RelayCommand]
-    private async Task OpenSettings() => await _host.ShowSettingsAsync();
+    private Task OpenSettings() => _actions.Closed ? Task.CompletedTask : _host.ShowSettingsAsync();
 }

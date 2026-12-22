@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+using System.Linq;
 using Daybook.Models;
 
 namespace Daybook.Services;
@@ -30,6 +30,64 @@ namespace Daybook.Services;
 /// </summary>
 public static class RollbackGuard
 {
+    private static string Digest(string value) => PrivateFile.Hash(System.Text.Encoding.UTF8.GetBytes(value));
+
+    // A filename hash survives relocation without recording titles in preferences.
+    private static string Slot(VaultFile file) => Digest(System.IO.Path.GetFileName(file.SourcePath) ?? file.Id);
+    internal static bool KnownPath(AppSettings settings, string path) =>
+        settings.FileTrust.ContainsKey(Digest(System.IO.Path.GetFileName(path)));
+
+    private static string Identity(VaultFile file) => $"{Digest(file.Id)}:{file.Protection != null}:";
+    private static string Mark(VaultFile file) => Identity(file)
+        + Digest(file.Protection?.Data ?? file.Payload ?? "");
+
+    private static string Prefix(string id) => Digest(id) + ":";
+    private static bool Matches(string? mark, string prefix) =>
+        mark?.StartsWith(prefix, System.StringComparison.Ordinal) == true;
+
+    // Only this identity and filename matter. An unrelated save while a
+    // password prompt is open must not invalidate the decision.
+    internal static string Stamp(AppSettings settings, VaultFile file)
+    {
+        var slot = Slot(file);
+        var prefix = Prefix(file.Id);
+        var related = settings.FileTrust
+            .Where(pair => pair.Key == slot || Matches(pair.Value, prefix))
+            .OrderBy(pair => pair.Key, System.StringComparer.Ordinal);
+        var counter = settings.VaultCounters.TryGetValue(file.Id, out var value) ? (long?)value : null;
+        return Digest(System.Text.Json.JsonSerializer.Serialize(new { slot, counter, related }));
+    }
+
+    internal static bool References(System.Collections.Generic.Dictionary<string, string> trust, string id)
+    {
+        var prefix = Prefix(id);
+        return trust.Values.Any(value => Matches(value, prefix));
+    }
+
+    public static bool Changed(AppSettings settings, VaultFile file)
+    {
+        if (!settings.FileTrust.TryGetValue(Slot(file), out var mark))
+        {
+            // A different filename must not hide a protection downgrade.
+            mark = settings.FileTrust.Values.FirstOrDefault(value => Matches(value, Prefix(file.Id)));
+            if (mark == null) return false;
+        }
+        return !Matches(mark, Identity(file))
+            || (settings.VaultCounters.TryGetValue(file.Id, out var counter)
+                && counter == file.SaveCounter && mark != Mark(file));
+    }
+
+    public static void Remember(AppSettings settings, VaultFile file)
+    {
+        var slot = Slot(file);
+        var prefix = Prefix(file.Id);
+        if (settings.FileTrust.Any(pair => pair.Key != slot && Matches(pair.Value, prefix)))
+            Record(settings, file);
+        else
+            Accept(settings, file);
+        settings.FileTrust[slot] = Mark(file);
+    }
+
     /// <summary>
     /// True when <paramref name="file"/> is behind the highest version this
     /// installation has recorded for it.
@@ -88,6 +146,17 @@ public static class RollbackGuard
     /// away reads as a first sighting, which never warns. The one moment a file
     /// is certainly gone for good is when this application removes it.
     /// </summary>
+    internal static bool ForgetAt(AppSettings settings, string path, string fileId)
+    {
+        var slot = Digest(System.IO.Path.GetFileName(path));
+        var prefix = Prefix(fileId);
+        if (!settings.FileTrust.TryGetValue(slot, out var mark) || !Matches(mark, prefix)) return false;
+        settings.FileTrust.Remove(slot);
+        if (!settings.FileTrust.Values.Any(value => Matches(value, prefix)))
+            Forget(settings, fileId);
+        return true;
+    }
+
     public static bool Forget(AppSettings settings, string fileId) =>
         settings.VaultCounters.Remove(fileId);
 }

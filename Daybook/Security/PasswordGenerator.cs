@@ -86,6 +86,15 @@ public static class PasswordGenerator
     {
         if (string.IsNullOrEmpty(password)) return 0;
 
+        var lower = password.Trim().ToLowerInvariant();
+        if (lower.Length < 8 || lower.Distinct().Take(4).Count() < 4
+            || lower.StartsWith("password", StringComparison.Ordinal)
+            || lower.StartsWith("qwerty", StringComparison.Ordinal)
+            || lower.StartsWith("123456", StringComparison.Ordinal)
+            || lower.StartsWith("letmein", StringComparison.Ordinal)) return 10;
+        for (var width = 1; width <= lower.Length / 2 && width <= 24; width++)
+            if (lower.AsSpan(width).SequenceEqual(lower.AsSpan(0, lower.Length - width))) return 10;
+
         var space = 0;
         if (password.Any(char.IsLower)) space += 26;
         if (password.Any(char.IsUpper)) space += 26;

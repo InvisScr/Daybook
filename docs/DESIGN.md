@@ -78,6 +78,9 @@ folder needs all three passwords, peeled outermost-first.
 - **AES-256-GCM** for encryption, so a wrong password and a tampered file are
   both rejected rather than silently returning garbage.
 - Fresh 16-byte salt and 12-byte nonce; the nonce is regenerated on every save.
+- Key-derivation settings read from a file are bounded (1–8 lanes, 1–6 passes,
+  at most 128 MiB) before any work is done, so a hostile envelope is reported as
+  damage rather than exhausting memory. At most two derivations run at once.
 - Derived keys are cached in memory while an item is unlocked (Argon2id is
   deliberately slow, and re-deriving on every save would be felt) and zeroed the
   moment it re-locks.
@@ -1021,6 +1024,52 @@ half-written vault. The format is plain UTF-8 JSON (no BOM), with encrypted
 regions carried as base64 — easy to inspect and to recover by hand if you ever
 need to.
 
+### What guards a write
+
+Several copies of Daybook can share a data directory, and a drive can disappear
+while a file is open. Each write therefore goes through `PrivateFile` and
+`VaultFileIo.Save`, which refuse rather than guess:
+
+- **A lease per directory.** A writer takes a non-blocking `flock` on the
+  directory for the length of the write. If another copy holds it, the save is
+  refused and can be retried.
+- **The file must be the one that was read.** An editor remembers the hash of the
+  bytes it opened. If the file on disk differs, the save stops and asks for it to
+  be reopened, instead of overwriting someone else's change.
+- **The directory must be the original one.** Once storage is registered, a
+  hidden `.daybook-source` file carries its id, matched against `storageId` in the
+  settings. A different drive mounted at the same path is treated as unavailable.
+- **No symbolic links.** Every component of a storage path is checked, and a link
+  anywhere in it is refused — including one above your home directory. Use the
+  resolved path.
+
+When a save fails, Daybook tries to write a separate copy to `Recovery/` beside
+the *default* settings file, even for a portable install, and shows its path.
+That copy has the protection the edit had, so an unprotected folder leaves a
+readable one. If a protected folder cannot be saved as it closes, its encrypted
+changes wait in memory behind a **Retry save** banner; they do not survive a
+forced exit.
+
+`settings.json` also records a fingerprint of each file you have opened
+(`fileTrust`, beside the older `vaultCounters`), so a file that was replaced,
+rolled back or stripped of its password since is flagged when you open it. This
+is a warning, not a proof: anyone who can rewrite both the settings and the data
+can defeat it.
+
+### The second copy
+
+A mirror is registered, not just pointed at. **Settings → Backups → Choose…**
+writes `.daybook-mirror.json` into the chosen directory, and copying requires
+that manifest to match the ids in the settings. The directory must be empty or
+already be this store's registered mirror.
+
+> **A second location set up before 0.2.0 has no manifest, so copying to it stops**
+> until a location is confirmed again. Its existing files are left alone, which
+> also means the same non-empty directory is refused: choose a new, empty one.
+
+Files removed from the store move to `.daybook-recovery` in the mirror rather
+than being deleted. Setting a password does not protect copies made before it.
+
 > **Encryption is opt-in, and nothing is encrypted until you set a password.**
 > A folder with no folder, tab or document password stores its documents as
 > readable text inside the `.swv`. The `chmod 600` keeps other users out, but it
@@ -1101,7 +1150,10 @@ Relative paths resolve against the application directory, which is what keeps a
 portable install portable when you move the folder. Each key is independent —
 omit one and that path stays at its default. A missing, empty or malformed
 `paths.json` falls back to the defaults rather than guessing, and the reason is
-shown in the Storage section.
+shown in the Storage section. A `paths.json` that parses but names an unusable
+place is different: a settings file that collides with stored data, or a path
+through a symbolic link, stops Daybook at a repair message before it opens or
+writes anything.
 
 `~` and `$VAR` / `${VAR}` expand, on **every** read — including on values the
 app wrote itself. So paths chosen in the picker are stored with any `$` escaped
@@ -1194,7 +1246,7 @@ No vault or settings file is touched before you confirm.
 
 Available from the startup screen and the folder toolbar, and inline on every
 set-password dialog. Length 8–64, per-class toggles, optional "no look-alikes"
-(drops `0O1lI|` and friends), an entropy estimate, and Copy / Insert-at-caret.
+(drops `0O1lI|` and friends), an approximate strength estimate, and Copy / Insert-at-caret.
 Uses the OS CSPRNG and guarantees at least one character from every enabled
 class.
 
@@ -1334,6 +1386,11 @@ centred fit leaves the far corner showing the page colour.
 > their bodies in a ScrollViewer with the buttons pinned outside it, and the
 > modal overlay deliberately does **not** scroll the card, so the card is
 > constrained by the window and the measurement stays honest.
+
+The `*Checks.cs` files in both harnesses are regression tests from the December
+2026 security reviews, run from the end of each `Program.cs`. Their labels
+(`W03`, `AF02` and so on) match the findings in
+[SECURITY-REMEDIATION.md](../SECURITY-REMEDIATION.md).
 
 ## Project layout
 

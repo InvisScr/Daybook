@@ -2,6 +2,33 @@
 
 Each release's section below becomes its notes on GitHub.
 
+## [0.2.0] — storage and privacy fixes
+
+Download `daybook-0.2.0-linux-x64.tar.gz` and its matching `.sha256` file.
+Check the download with `sha256sum --check --strict daybook-0.2.0-linux-x64.tar.gz.sha256`
+before extracting it. Existing encrypted folders and trackers need no conversion.
+
+- **If you use a second backup copy, set it up again after updating.** Copying
+  to a location chosen in 0.1.0 stops until you do. Go to Settings → Backups →
+  **Choose…** and pick a new, empty directory. The old directory is refused
+  because it is not empty, and the files in it are left as they are.
+- Daybook checks the storage location again when you unlock a folder or tracker.
+  If a drive is unavailable, reconnect the original location and retry.
+- The first-run screen now explains that new folders start without a password.
+  Choose **Folder password** before adding private content.
+- Quick Log no longer creates a new unprotected tracker when an existing
+  tracker cannot be read. Open the Tracker list to check storage before retrying.
+- If the last session cannot be saved, Daybook hides private tracker details
+  and offers **Retry** or **Exit anyway**. Retry after restoring access to
+  avoid reopening a different item from the previous session.
+- Creating a folder now reports storage errors and distinguishes an opening
+  failure after the folder was saved. Refresh the list to open that folder.
+- Damaged manual orders no longer determine which item reopens. You can
+  still browse and open items explicitly.
+- Backup and relocation checks now account for settings changed by another
+  running copy. Verify the selected backup drive before registering an
+  existing mirror. Older backups retain their original protection.
+
 ## [0.1.0] — first release
 
 A desktop suite for Linux, built with C# and Avalonia. Three modes share one

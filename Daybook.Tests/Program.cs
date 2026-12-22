@@ -2445,7 +2445,7 @@ if (!OperatingSystem.IsWindows())
 
 // ---- Tracker store: round trip ----
 var trackerRoot = Path.Combine(root, "trackers");
-var trackers = new TrackerStore(trackerRoot);
+var trackers = new TrackerStore(trackerRoot) { LogTrust = new SettingsService(trackerRoot + ".json") };
 {
     var (path, file, data) = trackers.OpenOrCreateDefault();
     Check("first run creates a tracker", File.Exists(path) && data is not null);
@@ -2528,7 +2528,7 @@ var trackers = new TrackerStore(trackerRoot);
 {
     var legacyDir = Path.Combine(root, "legacy-tracker");
     Directory.CreateDirectory(legacyDir);
-    var legacy = new TrackerStore(legacyDir);
+    var legacy = new TrackerStore(legacyDir) { LogTrust = new SettingsService(legacyDir + ".json") };
 
     var (path, file, data) = legacy.OpenOrCreateDefault();
     data!.ActiveItem.Name = "Coffee";
@@ -2612,7 +2612,7 @@ var trackers = new TrackerStore(trackerRoot);
     var mixed = Path.Combine(root, "mixed");
     var mixedVaults = new VaultStore(mixed);
     mixedVaults.CreateFolder("Real folder");
-    var mixedTrackers = new TrackerStore(mixed);
+    var mixedTrackers = new TrackerStore(mixed) { LogTrust = new SettingsService(mixed + ".json") };
     mixedTrackers.OpenOrCreateDefault();
 
     Check("a tracker does not appear among the folders",
@@ -2627,7 +2627,7 @@ if (!OperatingSystem.IsWindows())
     var shared = Path.Combine(root, "shared-dir");
     var vaultsThere = new VaultStore(shared);
     vaultsThere.CreateFolder("Notes");
-    new TrackerStore(shared).OpenOrCreateDefault();
+    new TrackerStore(shared) { LogTrust = new SettingsService(shared + ".json") }.OpenOrCreateDefault();
 
     // Back to what an install created before the hardening existed looks like.
     File.SetUnixFileMode(shared,
@@ -3621,7 +3621,7 @@ if (!OperatingSystem.IsWindows())
 // ---- Quick log: the tray's one-click entry, with no UI in the way ----
 {
     var quickRoot = Path.Combine(root, "quick");
-    var quickStore = new TrackerStore(quickRoot);
+    var quickStore = new TrackerStore(quickRoot) { LogTrust = new SettingsService(quickRoot + ".json") };
 
     Check("there is no tracker yet",
         !File.Exists(Path.Combine(quickRoot, TrackerStore.DefaultFileName)));
@@ -3899,12 +3899,13 @@ if (!OperatingSystem.IsWindows())
     var vaults = new VaultStore(backupStore);
     vaults.CreateFolder("One");
     vaults.CreateFolder("Two");
-    new TrackerStore(backupStore).OpenOrCreateDefault();
+    new TrackerStore(backupStore) { LogTrust = new SettingsService(backupStore + ".json") }.OpenOrCreateDefault();
 
     // Something of the user's own, which is not ours to copy anywhere.
     File.WriteAllText(Path.Combine(backupStore, "their-notes.txt"), "not ours");
 
     var mirror = Path.Combine(root, "mirror-dst");
+    BackupService.EnrollMirror(backupStore, mirror);
     Check("mirroring copies the store", BackupService.Mirror(backupStore, mirror) == 3);
 
     Check("the folders arrived",
@@ -3951,7 +3952,7 @@ if (!OperatingSystem.IsWindows())
     Check("the archive is named for when it was taken",
         Path.GetFileName(zip) == "Daybook-20260501-1432.zip", Path.GetFileName(zip));
 
-    BackupService.WriteArchive(backupStore, zip);
+    BackupService.WriteArchive(vaults, zip);
     Check("the archive was written", File.Exists(zip));
 
     using (var opened = System.IO.Compression.ZipFile.OpenRead(zip))
@@ -3961,7 +3962,7 @@ if (!OperatingSystem.IsWindows())
     }
 
     // Taking one twice over must not fail on the existing file.
-    BackupService.WriteArchive(backupStore, zip);
+    BackupService.WriteArchive(vaults, zip);
     Check("archiving again replaces the previous one", File.Exists(zip));
 }
 
@@ -4288,11 +4289,12 @@ if (!OperatingSystem.IsWindows())
     Check("and did not stay behind", !File.Exists(Path.Combine(aFrom, "alarms.json")));
 
     var mirror = Path.Combine(root, "alarms-mirror");
+    BackupService.EnrollMirror(aTo, mirror);
     BackupService.Mirror(aTo, mirror);
     Check("the mirror copies the alarms too", File.Exists(Path.Combine(mirror, "alarms.json")));
 
     var zip = Path.Combine(root, "alarms-archive.zip");
-    BackupService.WriteArchive(aTo, zip);
+    BackupService.WriteArchive(new VaultStore(aTo, false), zip);
     using var archive = System.IO.Compression.ZipFile.OpenRead(zip);
     Check("and so does the archive",
         archive.Entries.Any(e => e.Name == "alarms.json"),
@@ -6691,6 +6693,8 @@ if (!OperatingSystem.IsWindows())
         File.Delete(sock);
     }
 }
+
+SecurityChecks.Run(root, (label, passed) => Check(label, passed));
 
 Directory.Delete(root, true);
 Console.WriteLine(failures == 0 ? "\nALL PASSED" : $"\n{failures} FAILURE(S)");

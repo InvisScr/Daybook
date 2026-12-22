@@ -18,6 +18,17 @@ namespace Daybook.Services;
 /// </summary>
 public static class TrayWindowBehaviour
 {
+    // Each posted step belongs to one minimize request. A later restore,
+    // canceled close or detachment invalidates both steps.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Window, object> Pending = new();
+
+    internal static void CancelPendingHide(Window window)
+    {
+        if (!Pending.Remove(window)) return;
+        window.ShowInTaskbar = true;
+        if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
+    }
+
     /// <summary>
     /// Starts sending <paramref name="window"/> to the tray on minimise.
     /// Dispose the result to stop.
@@ -29,8 +40,6 @@ public static class TrayWindowBehaviour
     /// </param>
     public static IDisposable Attach(Window window, Action<WindowState?> savePlacement)
     {
-        var hiding = false;
-
         // What the window was before it was minimised, for the placement. By
         // the time the hide runs the window reports Minimized, which has no
         // position worth recording.
@@ -40,9 +49,10 @@ public static class TrayWindowBehaviour
         {
             if (e.Property != Window.WindowStateProperty) return;
             if (window.WindowState != WindowState.Minimized) return;
-            if (hiding) return;
-
-            hiding = true;
+            var request = new object();
+            if (!Pending.TryAdd(window, request)) return;
+            bool Current() => Pending.TryGetValue(window, out var active) && active == request;
+            void Finish() { if (Current()) Pending.Remove(window); }
             if (e.OldValue is WindowState old && old != WindowState.Minimized) stateBefore = old;
 
             // Deferred rather than done inline. This runs from inside the
@@ -52,12 +62,13 @@ public static class TrayWindowBehaviour
             // windowing backend survives.
             Dispatcher.UIThread.Post(() =>
             {
+                if (!Current()) return;
                 try
                 {
                     // Before anything else: some Linux window managers briefly
                     // report Normal again during a task-bar minimise. Treating
                     // that bounce as a restore used to abandon this transition
-                    // with `hiding` still true, so every later minimise was
+                    // with the request still pending, so every later minimise was
                     // ignored and went to the task bar.
                     window.ShowInTaskbar = false;
 
@@ -75,10 +86,11 @@ public static class TrayWindowBehaviour
                     // X11Withdraw for why the window must not be un-minimised
                     // on the way. Hide() afterwards so Avalonia agrees it is
                     // hidden; its own unmap is a no-op by then.
+                    if (!Current()) return;
                     if (X11Withdraw.TryWithdraw(window))
                     {
                         window.Hide();
-                        hiding = false;
+                        Finish();
                         return;
                     }
 
@@ -92,28 +104,35 @@ public static class TrayWindowBehaviour
                     {
                         try
                         {
-                            window.Hide();
+                            if (Current()) window.Hide();
                         }
                         finally
                         {
-                            hiding = false;
+                            Finish();
                         }
                     }, DispatcherPriority.Background);
                 }
                 catch (Exception)
                 {
-                    hiding = false;
+                    Finish();
                 }
             }, DispatcherPriority.Background);
         }
 
         window.PropertyChanged += OnPropertyChanged;
-        return new Subscription(() => window.PropertyChanged -= OnPropertyChanged);
+        return new Subscription(() =>
+        {
+            window.PropertyChanged -= OnPropertyChanged;
+            Pending.Remove(window);
+        });
     }
 
     /// <summary>Brings a window back from the tray.</summary>
     public static void Restore(Window window)
     {
+        Pending.Remove(window);
+        // Tray and single-instance requests can drain between Closed and shutdown.
+        if (window.PlatformImpl == null) return;
         // A window withdrawn straight from minimised is still flagged
         // Minimized; Normal is set while it is hidden so it maps as a normal
         // window rather than coming back minimised.

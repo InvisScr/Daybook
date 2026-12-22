@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Threading.Tasks;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Daybook.Models;
@@ -20,7 +21,8 @@ namespace Daybook.ViewModels.Dialogs;
 public partial class SettingsViewModel : DialogViewModelBase
 {
     private readonly IDialogHost? _host;
-    private readonly Action<AppSettings>? _apply;
+    internal enum Setting { Theme, Font, Idle, History, Sort, Mirror }
+    internal Action<Setting, AppSettings>? ApplyChange { get; set; }
 
     /// <summary>
     /// Nullable because the ListBox it is bound to clears its own selection when
@@ -29,7 +31,25 @@ public partial class SettingsViewModel : DialogViewModelBase
     /// null does arrive here first.
     /// </summary>
     [ObservableProperty] private ThemePalette? _selectedTheme;
-    [ObservableProperty] private double _idleLockMinutes;
+    private double _idleLockMinutes;
+    [ObservableProperty] private bool _reviewIdle;
+
+    public double IdleLockMinutes
+    {
+        get => _idleLockMinutes;
+        set
+        {
+            if ((_refreshing || !ReviewIdle) && SetProperty(ref _idleLockMinutes, value))
+                OnIdleLockMinutesChanged();
+            // A two-way binding can ignore a rollback during its own setter.
+            // Publish the latest value again after the input event unwinds.
+            if (_idleLockMinutes != value)
+                Dispatcher.UIThread.Post(() => OnPropertyChanged(nameof(IdleLockMinutes)));
+        }
+    }
+
+    [RelayCommand]
+    private void AllowIdleChange() => ReviewIdle = false;
 
     /// <summary>
     /// When on, every list shows most recently changed first and cannot be
@@ -40,10 +60,36 @@ public partial class SettingsViewModel : DialogViewModelBase
     [ObservableProperty] private double _editorFontSize;
 
     /// <summary>How many previous versions of each stored file to keep.</summary>
-    [ObservableProperty] private double _backupVersions;
+    private double _backupVersions;
+    [ObservableProperty] private bool _reviewHistory;
+
+    public double BackupVersions
+    {
+        get => _backupVersions;
+        set
+        {
+            if ((_refreshing || !ReviewHistory) && SetProperty(ref _backupVersions, value))
+                OnBackupVersionsChanged();
+            // A two-way binding can ignore a rollback during its own setter.
+            // Publish the latest value again after the input event unwinds.
+            if (_backupVersions != value)
+                Dispatcher.UIThread.Post(() => OnPropertyChanged(nameof(BackupVersions)));
+        }
+    }
+
+    [RelayCommand]
+    private void AllowHistoryChange() => ReviewHistory = false;
 
     /// <summary>A second location the whole store is copied to, or empty for none.</summary>
-    [ObservableProperty] private string _mirrorDirectory = "";
+    private string _mirrorDirectory = "";
+    public string MirrorDirectory
+    {
+        get => _mirrorDirectory;
+        private set
+        {
+            if (SetProperty(ref _mirrorDirectory, value)) OnMirrorDirectoryChanged(value);
+        }
+    }
 
     /// <summary>Every theme on offer: the built-ins, then the user's own.</summary>
     public ObservableCollection<ThemePalette> Themes { get; } = new();
@@ -66,7 +112,7 @@ public partial class SettingsViewModel : DialogViewModelBase
     {
         Title = "Settings";
         _host = host;
-        _apply = apply;
+        if (apply != null) ApplyChange = (_, values) => apply(values);
         Storage = storage;
         _editorFontSize = settings.EditorFontSize;
         _idleLockMinutes = settings.IdleLockMinutes;
@@ -117,29 +163,69 @@ public partial class SettingsViewModel : DialogViewModelBase
 
     public bool HasMirror => !string.IsNullOrWhiteSpace(MirrorDirectory);
 
-    partial void OnBackupVersionsChanged(double value)
+    private void OnBackupVersionsChanged()
     {
         OnPropertyChanged(nameof(BackupVersionsAsInt));
         OnPropertyChanged(nameof(BackupVersionsLabel));
         OnPropertyChanged(nameof(BackupVersionsDescription));
         OnPropertyChanged(nameof(BackupCaptureDescription));
-        ApplyCurrent();
+        ApplyCurrent(Setting.History);
     }
 
-    partial void OnMirrorDirectoryChanged(string value)
+    private void OnMirrorDirectoryChanged(string value)
     {
         OnPropertyChanged(nameof(HasMirror));
-        ApplyCurrent();
+        if (_refreshing) return;
+        ApplyCurrent(Setting.Mirror);
+        if (ApplyChange != null && _host is MainViewModel shell)
+        {
+            var actual = shell.Settings.MirrorDirectory ?? "";
+            if (actual != value || value != "" && (shell.Settings.MirrorId == null || shell.BackupWarning != null))
+            {
+                _mirrorDirectory = actual;
+                OnPropertyChanged(nameof(MirrorDirectory));
+                OnPropertyChanged(nameof(HasMirror));
+                Storage?.ShowBackupStatus(shell.BackupWarning ?? "The second location did not change.", true);
+            }
+            else Storage?.ShowBackupStatus(actual == "" ? "Second copy disabled." : "Second location registered.", false);
+        }
     }
 
     /// <summary>Picks the second location, so it need not be typed by hand.</summary>
     [RelayCommand]
     private async Task ChooseMirror()
     {
+        if (Completion.IsCompleted) return;
         var chosen = await FileDialogService.PickFolderAsync(
             "Choose where to keep a second copy", MirrorDirectory);
 
-        if (chosen is not null) MirrorDirectory = chosen;
+        if (chosen != null) await ConfirmMirrorAsync(chosen);
+    }
+
+    private string? _selectedMirrorIdentity;
+
+    internal async Task ConfirmMirrorAsync(string chosen)
+    {
+        if (Completion.IsCompleted || !System.IO.Path.IsPathFullyQualified(chosen) || _host == null) return;
+        var identity = PrivateFile.Identity(chosen);
+        if (identity == null) { _host.Warn("The selected directory is unavailable."); return; }
+        if (await _host.ShowDialogAsync(new ConfirmViewModel("Use this second location?",
+            $"Daybook will maintain its own copies in {chosen}. Choose an empty directory or this store’s existing mirror. Removed copies are retained in .daybook-recovery.",
+            "Use directory")) is not true || Completion.IsCompleted) return;
+        if (PrivateFile.Identity(chosen) != identity)
+        {
+            _host.Warn("The selected directory changed. Choose the second location again.");
+            return;
+        }
+        _selectedMirrorIdentity = identity;
+        try
+        {
+            // The picker confirms a directory identity, even if a legacy
+            // profile already displays exactly this path.
+            if (MirrorDirectory == chosen) OnMirrorDirectoryChanged(chosen);
+            else MirrorDirectory = chosen;
+        }
+        finally { _selectedMirrorIdentity = null; }
     }
 
     [RelayCommand]
@@ -158,8 +244,9 @@ public partial class SettingsViewModel : DialogViewModelBase
         OnPropertyChanged(nameof(EditorFontSizeAsInt));
         OnPropertyChanged(nameof(EditorFontSizeLabel));
         OnPropertyChanged(nameof(EditorFontSizeDescription));
+        if (Completion.IsCompleted) return;
         TypographyManager.Apply(value);
-        ApplyCurrent();
+        ApplyCurrent(Setting.Font);
     }
 
     /// <summary>Editing and deleting only apply to the user's own themes.</summary>
@@ -170,24 +257,66 @@ public partial class SettingsViewModel : DialogViewModelBase
     public IReadOnlyList<CustomTheme> CustomThemes =>
         Themes.Where(t => t.IsCustom).Select(t => t.ToCustom()).ToList();
 
-    partial void OnIdleLockMinutesChanged(double value)
+    // A drag or key repeat can deliver more changes after the merge. Only a
+    // separate action can enable editing the conflicted setting again.
+    internal string? PointerPolicy { get; set; }
+    internal string? KeyboardPolicy { get; set; }
+
+    internal void OnPolicyReconciled(string property, bool conflict)
+    {
+        if (!conflict && PointerPolicy != property && KeyboardPolicy != property) return;
+        if (property == nameof(AppSettings.BackupVersions)) ReviewHistory = true;
+        if (property == nameof(AppSettings.IdleLockMinutes)) ReviewIdle = true;
+    }
+
+    private bool _refreshing;
+    private int _themeRevision;
+
+    internal void RefreshPreferences(AppSettings settings)
+    {
+        // An already open dialog must not undo a peer's change on the next
+        // unrelated slider adjustment. Updating bindings must not save again.
+        _refreshing = true;
+        try
+        {
+            IdleLockMinutes = settings.IdleLockMinutes;
+            BackupVersions = settings.BackupVersions;
+            AlwaysSortByRecent = settings.AlwaysSortByRecent;
+            EditorFontSize = settings.EditorFontSize;
+            MirrorDirectory = settings.MirrorDirectory ?? "";
+
+            var palettes = ThemeManager.BuiltIn.Concat(settings.CustomThemes.Select(ThemePalette.FromCustom)).ToList();
+            var selected = palettes.FirstOrDefault(t =>
+                string.Equals(t.Key, settings.Theme, StringComparison.OrdinalIgnoreCase)) ?? ThemeManager.Default;
+            if (!Themes.SequenceEqual(palettes) || !Equals(SelectedTheme, selected))
+            {
+                _themeRevision++;
+                Themes.Clear();
+                foreach (var palette in palettes) Themes.Add(palette);
+                SelectedTheme = selected;
+            }
+        }
+        finally { _refreshing = false; }
+    }
+
+    private void OnIdleLockMinutesChanged()
     {
         OnPropertyChanged(nameof(IdleLockMinutesAsInt));
         OnPropertyChanged(nameof(IdleLockLabel));
         OnPropertyChanged(nameof(IdleLockDescription));
-        ApplyCurrent();
+        ApplyCurrent(Setting.Idle);
     }
 
-    partial void OnAlwaysSortByRecentChanged(bool value) => ApplyCurrent();
+    partial void OnAlwaysSortByRecentChanged(bool value) => ApplyCurrent(Setting.Sort);
 
     /// <summary>Applying a theme immediately is the only honest way to preview it.</summary>
     partial void OnSelectedThemeChanged(ThemePalette? value)
     {
         OnPropertyChanged(nameof(CanEditSelected));
-        if (value is not null)
+        if (value is not null && !Completion.IsCompleted)
         {
             ThemeManager.ApplyPalette(value);
-            ApplyCurrent();
+            ApplyCurrent(Setting.Theme);
         }
     }
 
@@ -212,12 +341,20 @@ public partial class SettingsViewModel : DialogViewModelBase
 
     private async Task EditTheme(ThemePalette startingPoint, string? editingName)
     {
-        if (_host is null) return;
+        if (Completion.IsCompleted || _host is null) return;
 
         var editor = new ThemeEditorViewModel(startingPoint, editingName, NameTaken,
             restoreTo: SelectedTheme ?? ThemeManager.Default);
 
+        var revision = _themeRevision;
         var result = await _host.ShowDialogAsync(editor);
+        if (Completion.IsCompleted) return;
+        if (revision != _themeRevision)
+        {
+            ThemeManager.ApplyPalette(SelectedTheme ?? ThemeManager.Default);
+            if (result != null) _host.Warn("Themes changed elsewhere. Reopen the theme editor to apply your changes.");
+            return;
+        }
         if (result is not ThemeEditorResult saved) return;
 
         var palette = ThemePalette.FromCustom(saved.Theme);
@@ -235,27 +372,32 @@ public partial class SettingsViewModel : DialogViewModelBase
             Themes.Add(palette);
 
         SelectedTheme = palette;
-        ApplyCurrent();
+        ApplyCurrent(Setting.Theme);
     }
 
     [RelayCommand]
     private async Task DeleteSelectedTheme()
     {
-        if (_host is null || SelectedTheme is not { IsCustom: true } doomed) return;
+        if (Completion.IsCompleted || _host is null || SelectedTheme is not { IsCustom: true } doomed) return;
 
         var confirmed = await _host.ShowDialogAsync(new ConfirmViewModel(
             "Delete theme",
             $"Delete the theme “{doomed.Name}”? This cannot be undone.",
             "Delete", isDestructive: true));
 
-        if (confirmed is not true) return;
+        if (confirmed is not true || Completion.IsCompleted) return;
+        if (!ReferenceEquals(SelectedTheme, doomed))
+        {
+            _host.Warn("Themes changed elsewhere. Review the selected theme before deleting it.");
+            return;
+        }
 
         Themes.Remove(doomed);
 
         // Never leave nothing selected: fall back to the first built-in, which
         // is guaranteed to still be there.
         SelectedTheme = Themes.FirstOrDefault() ?? ThemeManager.Default;
-        ApplyCurrent();
+        ApplyCurrent(Setting.Theme);
     }
 
     // ---- Result ------------------------------------------------------------
@@ -272,13 +414,24 @@ public partial class SettingsViewModel : DialogViewModelBase
         // silently reset to its default when the settings are saved — which for
         // the second backup location would quietly switch backups off.
         BackupVersions = BackupVersionsAsInt,
-        MirrorDirectory = string.IsNullOrWhiteSpace(MirrorDirectory) ? null : MirrorDirectory.Trim(),
+        MirrorDirectory = string.IsNullOrWhiteSpace(MirrorDirectory) ? null : MirrorDirectory,
+        SelectedMirrorIdentity = _selectedMirrorIdentity,
     };
 
-    private void ApplyCurrent() => _apply?.Invoke(CurrentSettings());
+    private void ApplyCurrent(Setting field)
+    {
+        if (!_refreshing) ApplyChange?.Invoke(field, CurrentSettings());
+    }
 
     [RelayCommand]
-    private void Close() => Complete(null);
+    private void Close()
+    {
+        // Revoke synchronously. The dialog host removes this model later,
+        // after already queued dispatcher work may have run.
+        ApplyChange = null;
+        Storage?.Retire();
+        Complete(null);
+    }
 
     /// <summary>Escape and backdrop clicks mean Close now; there is nothing pending.</summary>
     public override void Cancel() => Close();

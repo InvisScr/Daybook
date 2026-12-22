@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Serialization;
 using CommunityToolkit.Mvvm.ComponentModel;
+using Daybook.Services;
 
 namespace Daybook.Models;
 
@@ -72,6 +73,47 @@ public sealed class TrackerData
 
     [JsonPropertyName("ui")] public TrackerUiState Ui { get; set; } = new();
 
+    internal const int MaxItems = 10000;
+    internal const int MaxLogs = 500000;
+
+    internal void Validate(int maxItems = MaxItems, int maxLogs = MaxLogs)
+    {
+        if (Items == null || Logs == null || Items.Count > maxItems || Logs.Count > maxLogs
+            || Items.Exists(item => item == null) || Logs.Exists(log => log == null))
+            throw new System.IO.InvalidDataException("Invalid tracker items or entries.");
+        if ((long)(Ui?.HiddenCards?.Count ?? 0) * Math.Max(1, Items.Count) > 1000000)
+            throw new System.IO.InvalidDataException("Too many legacy card settings.");
+    }
+
+    // Migration can repeat a single input string hundreds of thousands of
+    // times. Bound that work before concatenating, hashing or repairing rows.
+    internal void CheckExpansion(int limit) => PlanRepair(limit);
+
+    private (string[] Ids, HashSet<string> Valid) PlanRepair(int limit)
+    {
+        var ids = new string[Math.Max(1, Items.Count)];
+        var valid = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < ids.Length; i++)
+        {
+            var id = i < Items.Count ? Items[i].Id : null;
+            while (string.IsNullOrWhiteSpace(id) || !valid.Add(id))
+                id = Guid.NewGuid().ToString("n");
+            ids[i] = id;
+        }
+        long expanded = 0;
+        if (Ui.HiddenCards is { } hidden)
+            foreach (var name in hidden)
+                if (!string.IsNullOrWhiteSpace(name))
+                {
+                    expanded += (VaultFileIo.EscapedSize(name) + 3) * Math.Max(1, Items.Count);
+                    if (expanded > limit) throw new System.IO.InvalidDataException("Legacy card settings are too large.");
+                }
+        var orphans = Logs.Count(log => log.ItemId == null || !valid.Contains(log.ItemId));
+        if (expanded + VaultFileIo.EscapedSize(ids[0]) * orphans > limit)
+            throw new System.IO.InvalidDataException("Repaired tracker entries would exceed the file limit.");
+        return (ids, valid);
+    }
+
     public const string DefaultTitle = "Tracker";
     public const string DefaultItemName = "Main Item";
 
@@ -96,17 +138,27 @@ public sealed class TrackerData
     /// points at an item that exists, and <see cref="Logs"/> is ordered oldest
     /// first.
     /// </summary>
-    public TrackerData Normalize()
+    public TrackerData Normalize() => Normalize(null);
+
+    internal TrackerData Normalize(VaultFile? source)
     {
         Items ??= new List<TrackerItem>();
         Logs ??= new List<TrackerLog>();
         Ui ??= new TrackerUiState();
+        if (source?.Fingerprint != null)
+        {
+            Validate(MaxItems * 2, MaxLogs * 2);
+            source.LegacyItems = Items.Count;
+            source.LegacyLogs = Logs.Count;
+        }
+        else Validate();
 
         // Hidden cards were once one list for the whole tracker. Handed to
         // every item rather than dropped, so a card someone had switched off
         // stays off on each item instead of reappearing everywhere — and then
         // removed, so the old list cannot go on overriding choices made per
         // item afterwards.
+        var (ids, seen) = PlanRepair(PrivateFile.VaultLimit);
         var legacyHidden = Ui.HiddenCards;
         Ui.HiddenCards = null;
 
@@ -121,14 +173,10 @@ public sealed class TrackerData
         // Duplicate or blank ids would make item lookup return the wrong item
         // rather than fail, which is the kind of bug that quietly files entries
         // under the wrong heading for weeks.
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var item in Items)
+        for (int i = 0; i < Items.Count; i++)
         {
-            if (string.IsNullOrWhiteSpace(item.Id) || !seen.Add(item.Id))
-            {
-                item.Id = Guid.NewGuid().ToString("n");
-                seen.Add(item.Id);
-            }
+            var item = Items[i];
+            item.Id = ids[i];
 
             if (string.IsNullOrWhiteSpace(item.Name)) item.Name = DefaultItemName;
             item.GoalMinutes = Math.Clamp(item.GoalMinutes, 0, MaxGoalMinutes);
@@ -521,4 +569,7 @@ public static class ProjectionMethods
 }
 
 /// <summary>What a tracker file reports about itself without being opened.</summary>
-public sealed record TrackerEntry(string FilePath, string Title, DateTime Modified, bool IsProtected);
+public sealed record TrackerEntry(string FilePath, string Title, DateTime Modified, bool IsProtected)
+{
+    internal string? Revision { get; init; }
+}

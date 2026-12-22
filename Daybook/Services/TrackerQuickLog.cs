@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using Daybook.Models;
 
 namespace Daybook.Services;
@@ -34,7 +35,12 @@ public static class TrackerQuickLog
     /// explanation — the entry says why it cannot be used.
     /// </param>
     public sealed record Target(string FilePath, string Title, string? ItemName,
-        TimeSpan? GoalRemaining, bool IsProtected, string? Unit = null);
+        TimeSpan? GoalRemaining, bool IsProtected, string? Unit = null)
+    {
+        internal VaultStore? EmptyStore { get; init; }
+        internal string? Revision { get; init; }
+        internal string? ItemId { get; init; }
+    }
 
     /// <summary>
     /// How much a tray entry records. Always one, and never configurable.
@@ -65,8 +71,12 @@ public static class TrackerQuickLog
     {
         try
         {
-            var (path, file, data) = store.OpenOrCreateDefault();
-            return Append(store, path, file, data, now);
+            var path = store.DefaultPath;
+            if (File.Exists(path)) return AppendAt(store, path, now);
+            // Publish first use and the row together after the same trust
+            // and empty-store checks as the shell. Never seed a blank file.
+            var data = TrackerData.CreateDefault();
+            return Append(store, path, new VaultFile { Title = data.Title }, data, now);
         }
         catch (Exception ex)
         {
@@ -91,20 +101,25 @@ public static class TrackerQuickLog
         }
     }
 
-    private static Result Append(TrackerStore store, string path, VaultFile file,
+    internal static Result Append(TrackerStore store, string path, VaultFile file,
         TrackerData? data, DateTimeOffset now)
     {
+        if (file.NeedsRecovery) return new(false, "Open the large tracker for recovery first.", null);
         if (data is null)
             return new Result(false,
                 "That tracker is password protected — open it to log an entry.", null);
 
+        // Renaming a closed tracker only changes the envelope.
+        data.Title = file.Title;
         var item = data.ActiveItem;
 
         // No Amount written, which reads as one — see the note on the constant.
+        if (data.Logs.Count >= TrackerData.MaxLogs)
+            return new(false, "This tracker has reached its entry limit.", null);
         data.Logs.Add(new TrackerLog { ItemId = item.Id, Timestamp = now });
 
         store.ApplyData(file, data, null);
-        store.Save(path, file);
+        store.SaveLog(path, file);
 
         return new Result(true, $"Logged {Describe(item.Name, item.Unit)}.", item.Name);
     }
@@ -124,15 +139,20 @@ public static class TrackerQuickLog
     /// carries a title, an item name and a countdown, and a second progress
     /// figure would not fit or read.
     /// </param>
-    public sealed record Status(string? ItemName, TimeSpan? GoalRemaining, string? Unit = null);
+    public sealed record Status(string? ItemName, TimeSpan? GoalRemaining, string? Unit = null)
+    {
+        internal string? ItemId { get; init; }
+    }
 
     /// <summary>Reads the active item and its goal countdown, without a window.</summary>
     public static Status Read(TrackerStore store, DateTimeOffset now)
     {
         try
         {
-            var (_, _, data) = store.OpenOrCreateDefault();
-            return Describe(data, now);
+            if (!store.RootExists) return new Status(null, null);
+            return File.Exists(store.DefaultPath)
+                ? ReadAt(store, store.DefaultPath, now)
+                : Describe(TrackerData.CreateDefault(), now);
         }
         catch (Exception)
         {
@@ -162,7 +182,7 @@ public static class TrackerQuickLog
         return new Status(
             item.Name,
             TrackerStats.GoalRemaining(data.LogsFor(item.Id), item.GoalMinutes, now),
-            item.Unit);
+            item.Unit) { ItemId = item.Id };
     }
 
     /// <summary>

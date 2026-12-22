@@ -83,6 +83,11 @@ public sealed class AppSettings
     /// Worth pointing at another disk. A copy on the same disk as the original
     /// survives a mistake but not the drive it lives on.
     /// </summary>
+    [JsonPropertyName("storageId")] public string? StorageId { get; set; }
+    [JsonPropertyName("backupError")] public string? BackupError { get; set; }
+    [JsonPropertyName("lastBackupUtc")] public System.DateTimeOffset? LastBackupUtc { get; set; }
+    [JsonPropertyName("mirrorId")] public System.Guid? MirrorId { get; set; }
+    [JsonIgnore] internal string? SelectedMirrorIdentity { get; init; }
     [JsonPropertyName("mirrorDirectory")] public string? MirrorDirectory { get; set; }
 
     /// <summary>
@@ -129,6 +134,9 @@ public sealed class AppSettings
     /// </summary>
     [JsonPropertyName("vaultCounters")]
     public Dictionary<string, long> VaultCounters { get; set; } = new();
+
+    [JsonPropertyName("fileTrust")]
+    public Dictionary<string, string> FileTrust { get; set; } = new();
 
     /// <summary>
     /// Width of the document listing beside the editor, in pixels. The right

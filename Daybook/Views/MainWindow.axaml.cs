@@ -120,10 +120,49 @@ public partial class MainWindow : Window
         }
     }
 
+    private bool _awaitingSessionDecision;
+    private bool _sessionDecisionMade;
+
+    // Editors are already locked and workers stopped. Only retry the session
+    // write, never repeat editor shutdown or resume normal UI commands.
+    private async System.Threading.Tasks.Task ResolveSessionSaveAsync(MainViewModel host)
+    {
+        await host.ResolveSessionSaveAsync();
+        _sessionDecisionMade = true;
+        _awaitingSessionDecision = false;
+        Close();
+    }
+
     /// <summary>Quitting must behave like closing the folder: save, then lock.</summary>
     protected override void OnClosing(WindowClosingEventArgs e)
     {
-        Vm?.OnApplicationExit();
+        if (Vm is { } host && !host.OnApplicationExit())
+        {
+            e.Cancel = true;
+            Services.TrayWindowBehaviour.CancelPendingHide(this);
+            if (!IsVisible && host.HasTrackerCloseNotice)
+                Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                {
+                    if (!IsVisible && host.HasTrackerCloseNotice) Services.TrayWindowBehaviour.Restore(this);
+                });
+        }
+        // Placement runs in Closing and can recover a transient session
+        // failure. Check the result only after that last write has run.
         base.OnClosing(e);
+        if (e.Cancel || _sessionDecisionMade || Vm is not { } model) return;
+        if (!_awaitingSessionDecision && !model.SessionSaveFailed) return;
+
+        e.Cancel = true;
+        Services.TrayWindowBehaviour.CancelPendingHide(this);
+        if (!_awaitingSessionDecision)
+        {
+            _awaitingSessionDecision = true;
+            _ = ResolveSessionSaveAsync(model);
+        }
+        if (!IsVisible)
+            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (!IsVisible && _awaitingSessionDecision) Services.TrayWindowBehaviour.Restore(this);
+            });
     }
 }

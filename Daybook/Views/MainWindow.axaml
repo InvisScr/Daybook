@@ -39,7 +39,7 @@
     </Window.Styles>
 
     <Panel>
-        <Grid ColumnDefinitions="Auto,*">
+        <Grid ColumnDefinitions="Auto,*" IsEnabled="{Binding !HasDialog}" IsVisible="{Binding !ExitCommitted}">
             <!-- Mode switcher. Notes and the tracker are peers: leaving one
                  saves and closes everything it had open, so neither keeps
                  timers or decrypted material alive behind the other. -->
@@ -166,7 +166,7 @@
         </Grid>
 
         <!-- Modal overlay. Clicking the backdrop dismisses the dialog. -->
-        <Border IsVisible="{Binding HasDialog}" Background="#B3000000">
+        <Border ZIndex="1" IsVisible="{Binding HasDialog}" KeyboardNavigation.TabNavigation="Cycle" Background="#B3000000">
             <!-- MaxWidth caps the whole card, padding included, so a dialog's
                  own Width must stay 44 under it. Centred rather than stretched,
                  so raising the cap leaves narrower dialogs exactly as they were;
@@ -183,5 +183,29 @@
                 <ContentControl Content="{Binding Dialog}" />
             </Border>
         </Border>
+        <StackPanel VerticalAlignment="Bottom" Margin="12" IsEnabled="{Binding !HasDialog}">
+            <Border IsVisible="{Binding HasPendingSave}" Background="{DynamicResource AppSurfaceRaised}" Padding="12">
+                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                    <TextBlock Text="Folder locked. Unsaved encrypted changes are held in memory. Reconnect storage and retry before quitting." TextWrapping="Wrap" VerticalAlignment="Center"/>
+                    <Button Grid.Column="1" Content="Retry save" Command="{Binding RetryPendingSaveCommand}"/>
+                    <Button Grid.Column="2" Content="Discard…" Command="{Binding DiscardPendingSaveCommand}"/>
+                </Grid>
+            </Border>
+            <Border IsVisible="{Binding !!VerificationWarning}" Background="{DynamicResource AppSurfaceRaised}" Padding="12">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <TextBlock Text="{Binding VerificationWarning}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                    <Button Grid.Column="1" Content="Retry verification" Command="{Binding RetryVerificationCommand}"/>
+                </Grid>
+            </Border>
+            <Border IsVisible="{Binding !!StorageWarning}" Background="{DynamicResource AppSurfaceRaised}" Padding="12">
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Text="{Binding StorageWarning}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                    <Button Grid.Column="1" Content="Dismiss" Command="{Binding DismissStorageWarningCommand}"/>
+                </Grid>
+            </Border>
+            <Border IsVisible="{Binding !!BackupWarning}" Background="{DynamicResource AppSurfaceRaised}" Padding="12">
+                <TextBlock Text="{Binding BackupWarning}" TextWrapping="Wrap"/>
+            </Border>
+        </StackPanel>
     </Panel>
 </Window>

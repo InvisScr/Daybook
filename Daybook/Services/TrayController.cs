@@ -30,6 +30,8 @@ public sealed class TrayController
 
     private TrayIcon? _icon;
     private NativeMenuItem? _logItem;
+    private TrackerQuickLog.Target? _singleTarget;
+    private string? _feedback;
     private NativeMenuItem? _dismissItem;
     private NativeMenuItem? _snoozeItem;
     private IDisposable? _minimiseToTray;
@@ -97,7 +99,12 @@ public sealed class TrayController
 
         // The icon has to go when the application does, or it lingers in the
         // notification area pointing at a process that no longer exists.
-        _window.Closing += (_, _) => Hide();
+        _window.Closed += (_, _) =>
+        {
+            _minimiseToTray?.Dispose();
+            _labelTimer?.Stop();
+            Hide();
+        };
 
         // Closed, not Closing: by here the window is really gone rather than
         // merely asked to go, so this cannot end the application while a
@@ -112,7 +119,7 @@ public sealed class TrayController
         _window.Closed += (_, _) => Dispatcher.UIThread.Post(() => _lifetime.Shutdown());
 
         _labelTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
-        _labelTimer.Tick += (_, _) => RefreshLogLabel();
+        _labelTimer.Tick += (_, _) => { _feedback = null; RefreshLogLabel(); };
         _labelTimer.Start();
 
         // An alarm cannot wait out the minute timer. Waking on the change is
@@ -120,7 +127,7 @@ public sealed class TrayController
         // is the only moment they are any use.
         _model.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName == nameof(MainViewModel.RingingText)) RefreshLogLabel();
+            if (e.PropertyName is nameof(MainViewModel.RingingText) or nameof(MainViewModel.OpenTracker)) RefreshLogLabel();
         };
 
         RefreshLogLabel();
@@ -154,7 +161,7 @@ public sealed class TrayController
     private NativeMenu BuildMenu()
     {
         _logItem = new NativeMenuItem("Log entry");
-        _logItem.Click += (_, _) => Log();
+        _logItem.Click += (_, _) => Log(_singleTarget);
 
         // Both modes, not just the tracker. With only one of them here the icon
         // read as a tracker accessory rather than a way back into the
@@ -219,19 +226,11 @@ public sealed class TrayController
     /// Records an entry and reports the result in the icon's tooltip — the only
     /// surface available when there is no window on screen.
     /// </summary>
-    /// <param name="filePath">
-    /// Which tracker to log into, or null for the single-tracker case where the
-    /// menu offers one unlabelled action.
-    /// </param>
-    private void Log(string? filePath = null) => Dispatcher.UIThread.Post(() =>
+    private void Log(TrackerQuickLog.Target? target) => Dispatcher.UIThread.Post(() =>
     {
-        var result = _model.QuickLog(filePath);
-
-        if (_icon is not null)
-            _icon.ToolTipText = result.Logged
-                ? $"Daybook — {result.Message} at {DateTime.Now:h:mm tt}"
-                : $"Daybook — {result.Message}";
-
+        var result = target == null ? null : _model.LogTo(target.FilePath, target);
+        // Feedback survives the immediate refresh without retaining private labels.
+        _feedback = result?.Logged == true ? $"Entry logged at {DateTime.Now:h:mm tt}" : "Entry not saved. Open Daybook to check.";
         RefreshLogLabel();
     });
 
@@ -270,13 +269,14 @@ public sealed class TrayController
         if (_dismissItem is not null) _dismissItem.IsEnabled = ringing is not null;
         if (_snoozeItem is not null) _snoozeItem.IsEnabled = _model.CanSnoozeRinging;
 
-        if (_icon is not null && ringing is not null)
-            _icon.ToolTipText = $"Daybook — {ringing}";
+        if (_icon is not null)
+            _icon.ToolTipText = (ringing ?? _feedback) is { } message ? $"Daybook — {message}" : "Daybook";
 
         if (_logItem is null) return;
 
         var targets = _model.QuickLogTargets();
 
+        _singleTarget = targets.Count == 1 ? targets[0] : targets.Count == 0 ? _model.EmptyLogTarget() : null;
         if (targets.Count > 1)
         {
             _logItem.Header = "Log entry";
@@ -286,7 +286,9 @@ public sealed class TrayController
 
         _logItem.Menu = null;
 
-        var status = _model.QuickLogStatus();
+        var status = _singleTarget is { } single
+            ? new TrackerQuickLog.Status(single.ItemName, single.GoalRemaining, single.Unit)
+            : _model.QuickLogStatus();
         _logItem.Header = Describe(
             string.IsNullOrWhiteSpace(status.ItemName)
                 ? null
@@ -320,8 +322,7 @@ public sealed class TrayController
             }
             else
             {
-                var path = target.FilePath;
-                entry.Click += (_, _) => Log(path);
+                entry.Click += (_, _) => Log(target);
             }
 
             menu.Items.Add(entry);
@@ -369,19 +370,15 @@ public sealed class TrayController
     /// Quits from the tray, for when the window is tucked away and there is no
     /// close button to reach.
     /// </summary>
-    private void Quit()
+    internal void Quit()
     {
         // Only meaningful while the window is up; hidden, it has no position
         // worth recording and the last real one is already saved.
         if (_window.IsVisible) _savePlacement(null);
 
-        _minimiseToTray?.Dispose();
-        _minimiseToTray = null;
-
-        _labelTimer?.Stop();
-        _labelTimer = null;
-
-        Hide();
-        _lifetime.Shutdown();
+        // Use the same cancellable close as the title bar. A pending
+        // encrypted save must be resolvable even when the window was hidden.
+        _window.Close();
+        if (_model.HasPendingSave || _model.OpenFolder != null || _model.HasTrackerCloseNotice) Show();
     }
 }

@@ -1,5 +1,6 @@
 using System;
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using Avalonia.Threading;
@@ -22,25 +23,43 @@ public partial class App : Application
         AvaloniaXamlLoader.Load(this);
     }
 
+    internal static AppPaths ResolveStartupPaths(string? appDirectory = null)
+    {
+        var paths = AppPaths.Resolve(appDirectory);
+        if (paths.RequiresRepair) return paths;
+
+        // Migration can introduce a profile that was absent during preflight.
+        var moves = AppPaths.MigrateLegacyLocations(!paths.DataDirectoryIsConfigured, !paths.SettingsFileIsConfigured);
+        foreach (var move in moves)
+            Console.WriteLine(move.Error is null
+                ? $"Moved {move.From} to {move.To}."
+                : $"Could not move {move.From} to {move.To}: {move.Error}");
+        return moves.Count == 0 ? paths : AppPaths.Resolve(appDirectory);
+    }
+
     public override void OnFrameworkInitializationCompleted()
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            // Resolved once and handed down, so the settings file the theme is
-            // read from is the same one the Storage settings will report.
-            var paths = AppPaths.Resolve();
-
-            // Before the settings file is read, and only for the paths the
-            // pointer file left at their defaults — those are the only ones
-            // this can move anything into. On every launch after the first this
-            // finds nothing and does nothing.
-            foreach (var move in AppPaths.MigrateLegacyLocations(
-                         migrateData: !paths.DataDirectoryIsConfigured,
-                         migrateSettings: !paths.SettingsFileIsConfigured))
+            var paths = ResolveStartupPaths();
+            if (paths.RequiresRepair)
             {
-                Console.WriteLine(move.Error is null
-                    ? $"Moved {move.From} to {move.To}."
-                    : $"Could not move {move.From} to {move.To}: {move.Error}");
+                // No registration or alarm writes before the profile passes validation.
+                desktop.MainWindow = new Window
+                {
+                    Title = "Daybook — Storage settings",
+                    Width = 520, Height = 240,
+                    Content = new ScrollViewer
+                    {
+                        Content = new TextBlock
+                        {
+                            Margin = new Thickness(24), Text = paths.PointerError,
+                            TextWrapping = Avalonia.Media.TextWrapping.Wrap
+                        }
+                    }
+                };
+                base.OnFrameworkInitializationCompleted();
+                return;
             }
 
             var settings = new SettingsService(paths.SettingsFile);
@@ -72,14 +91,9 @@ public partial class App : Application
             // can safely put its unlock dialog on screen during restoration.
             window.Opened += async (_, _) =>
             {
+                // Catch up due alarms before a restored editor can ask for a password.
+                viewModel.StartAlarms();
                 await viewModel.RestoreSessionAsync();
-
-                // Started whatever mode the window opened in, because an alarm
-                // is not a feature of one screen: it has to be running while
-                // you are in notes. Starting also ticks immediately, which is
-                // what catches anything that came due while the application was
-                // closed or the machine asleep.
-                viewModel.Alarms.Start();
             };
 
             // After MainWindow is set: the tray menu's actions reach into the

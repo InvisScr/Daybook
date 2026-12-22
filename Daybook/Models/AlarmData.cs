@@ -638,6 +638,9 @@ public sealed class Alarm
 /// <summary>The whole alarms file.</summary>
 public sealed class AlarmData
 {
+    [JsonPropertyName("recoveryFile"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RecoveryFile { get; set; }
+
     [JsonPropertyName("alarms")] public List<Alarm> Alarms { get; set; } = new();
 
     /// <summary>

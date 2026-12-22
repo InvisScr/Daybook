@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using Daybook.Models;
 
@@ -44,6 +45,7 @@ public sealed class ListOrderStore
     /// <summary>Which of the two lists a call is about.</summary>
     public enum Kind { Folders, Trackers }
 
+    private readonly Func<bool>? _available;
     public string FilePath { get; }
 
     public ListOrder Current { get; private set; } = new();
@@ -52,8 +54,9 @@ public sealed class ListOrderStore
     /// Where the vaults live. Injected rather than resolved so the harnesses can
     /// point it at a temp directory, matching every other store.
     /// </param>
-    public ListOrderStore(string? directory = null)
+    public ListOrderStore(string? directory = null, Func<bool>? available = null)
     {
+        _available = available;
         FilePath = Path.Combine(directory ?? AppPaths.DefaultDataDirectory, FileName);
         Load();
     }
@@ -61,27 +64,54 @@ public sealed class ListOrderStore
     /// <summary>Registered in <see cref="VaultFileIo"/> so it counts as a file this app manages.</summary>
     public const string FileName = VaultFileIo.OrderFileName;
 
+    private bool _foldersReadable, _trackersReadable;
+
+    internal bool IsReadable(Kind kind) => kind == Kind.Folders ? _foldersReadable : _trackersReadable;
+
+    private static string DecodeOrder(ReadOnlySpan<byte> bytes)
+    {
+        // A replacement character in a filename changes its sort position.
+        // Match UTF-32 first because its little-endian BOM starts like UTF-16.
+        Encoding encoding = bytes.StartsWith(Encoding.UTF32.Preamble) ? new UTF32Encoding(false, true, true)
+            : bytes.StartsWith(new byte[] { 0, 0, 0xfe, 0xff }) ? new UTF32Encoding(true, true, true)
+            : bytes.StartsWith(Encoding.Unicode.Preamble) ? new UnicodeEncoding(false, true, true)
+            : bytes.StartsWith(Encoding.BigEndianUnicode.Preamble) ? new UnicodeEncoding(true, true, true)
+            : new UTF8Encoding(false, true);
+        return encoding.GetString(bytes).TrimStart('\uFEFF');
+    }
+
+    private ListOrder ReadOrder()
+    {
+        PrivateFile.Check(FilePath);
+        if (!File.Exists(FilePath)) return new ListOrder();
+        var text = DecodeOrder(PrivateFile.Read(FilePath, 8 * 1024 * 1024));
+        return JsonSerializer.Deserialize<ListOrder>(text, Json)
+            ?? throw new InvalidDataException("Empty list order.");
+    }
+
     public void Load()
     {
-        if (!File.Exists(FilePath))
-        {
-            Current = new ListOrder();
-            return;
-        }
-
-        try
-        {
-            Current = JsonSerializer.Deserialize<ListOrder>(File.ReadAllText(FilePath), Json)
-                      ?? new ListOrder();
-        }
+        try { Adopt(ReadOrder()); }
         catch (Exception)
         {
-            // An unreadable order costs an arrangement, not any content.
             Current = new ListOrder();
+            _foldersReadable = _trackersReadable = false;
         }
+    }
 
-        Current.Folders ??= new List<string>();
-        Current.Trackers ??= new List<string>();
+    private void Adopt(ListOrder order)
+    {
+        // Normalize for browsing only. Missing properties have initialized
+        // empty lists, whereas an explicit null invalidates that position.
+        bool Valid(List<string>? names) => order.Version == ListOrder.CurrentVersion
+            && names != null && !names.Any(string.IsNullOrWhiteSpace);
+        _foldersReadable = Valid(order.Folders);
+        _trackersReadable = Valid(order.Trackers);
+        order.Folders ??= [];
+        order.Trackers ??= [];
+        order.Trackers.RemoveAll(string.IsNullOrWhiteSpace);
+        order.Folders.RemoveAll(string.IsNullOrWhiteSpace);
+        Current = order;
     }
 
     /// <summary>The stored order for one of the two lists.</summary>
@@ -98,16 +128,26 @@ public sealed class ListOrderStore
     /// </summary>
     public bool Remember(Kind kind, IEnumerable<string> fileNames)
     {
-        Load();
-
-        var names = fileNames.Select(Path.GetFileName).OfType<string>().ToList();
-
-        if (kind == Kind.Folders) Current.Folders = names;
-        else Current.Trackers = names;
-
-        Current.Version = ListOrder.CurrentVersion;
-
-        return Write();
+        try
+        {
+            var directory = Path.GetDirectoryName(FilePath)!;
+            if (_available?.Invoke() == false) return false;
+            VaultFileIo.CreateRestrictedDirectory(directory);
+            using var lease = PrivateFile.Lease(directory);
+            // Keep the other list exactly as decoded, including nulls and
+            // blank entries. Do not replace unreadable or newer records.
+            var order = ReadOrder();
+            if (order.Version != ListOrder.CurrentVersion) return false;
+            var names = fileNames.Select(Path.GetFileName).OfType<string>().ToList();
+            if (kind == Kind.Folders) order.Folders = names;
+            else order.Trackers = names;
+            PrivateFile.Write(FilePath, JsonSerializer.Serialize(order, Json));
+            Adopt(order);
+            VaultFileIo.NotifyChange(FilePath);
+            VaultFileIo.TryRestrictDirectory(directory);
+            return true;
+        }
+        catch (Exception) { return false; }
     }
 
     /// <summary>
@@ -149,31 +189,5 @@ public sealed class ListOrderStore
         return fresh.OrderByDescending(modifiedOf)
             .Concat(placed.OrderBy(p => p.At).Select(p => p.Entry))
             .ToList();
-    }
-
-    /// <summary>Writes via a temp file and an atomic replace, the way every store here does.</summary>
-    private bool Write()
-    {
-        try
-        {
-            var directory = Path.GetDirectoryName(FilePath)!;
-            VaultFileIo.CreateRestrictedDirectory(directory);
-
-            var tmp = FilePath + ".tmp";
-
-            // 0600 like everything else in this directory. The names in it are
-            // the user's own words, slugged.
-            VaultFileIo.WriteRestricted(tmp, JsonSerializer.Serialize(Current, Json));
-
-            if (File.Exists(FilePath)) File.Replace(tmp, FilePath, null);
-            else File.Move(tmp, FilePath);
-
-            VaultFileIo.TryRestrictDirectory(directory);
-            return true;
-        }
-        catch (Exception)
-        {
-            return false;
-        }
     }
 }

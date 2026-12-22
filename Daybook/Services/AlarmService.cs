@@ -50,6 +50,9 @@ public sealed class AlarmService : IDisposable
 
     /// <summary>Raised for every alarm that has just been announced, in the order found.</summary>
     public event Action? Changed;
+    public event Action? SaveFailed;
+    internal bool Running => _timer.IsEnabled;
+    internal void Pause() => _timer.Stop();
 
     /// <param name="wakeGrace">
     /// Read through a delegate rather than captured, so changing the setting
@@ -76,6 +79,13 @@ public sealed class AlarmService : IDisposable
 
     /// <summary>What the alarms file had to say about itself, if anything went wrong reading it.</summary>
     public string? LoadError => _store.LoadError;
+    internal bool IsDisposed => _disposed;
+    internal bool CanAcknowledgeRecovery => !_disposed && _store.CanAcknowledgeRecovery;
+    internal void AcknowledgeRecovery()
+    {
+        if (_disposed) return;
+        if (!_store.AcknowledgeRecovery()) SaveFailed?.Invoke();
+    }
 
     /// <summary>
     /// Starts ticking, beginning with one right now.
@@ -176,7 +186,7 @@ public sealed class AlarmService : IDisposable
             // is in exactly the same position, and goes off the same way. Asked
             // from the occurrence and not from now, so an alarm caught up after
             // a week away does not depend on how long the week was.
-            if (!alarm.Schedule.Repeats || AlarmOccurrence.Next(alarm.Schedule, due) is null)
+            if (!alarm.Schedule.Repeats || AlarmOccurrence.HasEnded(alarm.Schedule, due))
                 alarm.IsEnabled = false;
 
             touched = true;
@@ -222,7 +232,7 @@ public sealed class AlarmService : IDisposable
         // Before delivering, not after. An alarm that has been announced but
         // whose outcome never reached the disk would announce itself all over
         // again on the next launch.
-        _store.Save();
+        if (!_store.Save()) SaveFailed?.Invoke();
 
         foreach (var (alarm, late) in rang)
             _delivery.Deliver(alarm, late);
@@ -260,6 +270,7 @@ public sealed class AlarmService : IDisposable
     /// <summary>Notes an edit from the UI: writes it out and re-aims the timer.</summary>
     public bool Save()
     {
+        if (_disposed) return false;
         var saved = _store.Save();
         Reschedule(Clock());
         return saved;
@@ -306,7 +317,7 @@ public sealed class AlarmService : IDisposable
         if (_disposed) return;
 
         _store.Current.LastSeen = Clock();
-        _store.Save();
+        if (!_store.Save()) SaveFailed?.Invoke();
     }
 
     public void Dispose()

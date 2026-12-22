@@ -19,6 +19,7 @@ namespace Daybook.ViewModels.Dialogs;
 /// </summary>
 public partial class StorageSettingsViewModel : ViewModelBase
 {
+    private readonly IDialogHost? _host;
     private readonly Func<AppPaths> _paths;
     private readonly Func<string, string, Task<RelocationResult>> _relocate;
 
@@ -31,6 +32,8 @@ public partial class StorageSettingsViewModel : ViewModelBase
     /// UI thread on every binding evaluation.
     /// </summary>
     private bool? _canWritePointer;
+    private bool _retired;
+    internal void Retire() => _retired = true;
 
     /// <summary>Set after an action, and cleared when the next one starts.</summary>
     [ObservableProperty]
@@ -51,8 +54,9 @@ public partial class StorageSettingsViewModel : ViewModelBase
     /// </param>
     public StorageSettingsViewModel(Func<AppPaths> paths,
         Func<string, string, Task<RelocationResult>> relocate,
-        Func<(bool Copied, string Message)>? copyNow = null)
+        Func<(bool Copied, string Message)>? copyNow = null, IDialogHost? host = null)
     {
+        _host = host;
         _paths = paths;
         _relocate = relocate;
         _copyNow = copyNow;
@@ -61,6 +65,9 @@ public partial class StorageSettingsViewModel : ViewModelBase
     /// <summary>Whether the backup actions have anything behind them.</summary>
     public bool CanBackUp => _copyNow is not null;
 
+    public string? LastCopy => _host is MainViewModel model && model.Settings.LastBackupUtc is { } time
+        ? $"Last successful copy {time.ToLocalTime():g}" : null;
+
     /// <summary>
     /// Copies the store to its second location now, rather than waiting for the
     /// background copy to come round.
@@ -68,10 +75,16 @@ public partial class StorageSettingsViewModel : ViewModelBase
     [RelayCommand]
     private void CopyNow()
     {
-        if (_copyNow is null) return;
+        if (_retired || _copyNow is null) return;
 
         var (copied, message) = _copyNow();
-        StatusIsWarning = !copied;
+        ShowBackupStatus(message, !copied);
+    }
+
+    internal void ShowBackupStatus(string message, bool warning)
+    {
+        OnPropertyChanged(nameof(LastCopy));
+        StatusIsWarning = warning;
         Status = message;
     }
 
@@ -85,17 +98,32 @@ public partial class StorageSettingsViewModel : ViewModelBase
     [RelayCommand]
     private async Task ArchiveNow()
     {
+        if (_retired) return;
         Status = null;
 
+        if (_host is not MainViewModel shell || shell.ArchiveSource is not { } source)
+        {
+            StatusIsWarning = true;
+            Status = "Reconnect the original storage before archiving.";
+            return;
+        }
+        if (await _host.ShowDialogAsync(new ConfirmViewModel("Save a backup archive",
+            "The ZIP adds no encryption. Alarms and unprotected content remain readable. Choose a private location. Portable drives may ignore file permissions.", "Save archive")) is not true || _retired) return;
+        if (shell.ArchiveSource != source)
+        {
+            StatusIsWarning = true;
+            Status = "Storage changed. Choose the archive again.";
+            return;
+        }
         var suggested = BackupService.ArchiveName(DateTimeOffset.Now);
         var destination = await FileDialogService.PickArchiveDestinationAsync(
             "Save a backup archive", suggested);
 
-        if (destination is null) return;
+        if (_retired || destination is null) return;
 
         try
         {
-            BackupService.WriteArchive(Paths.DataDirectory, destination);
+            BackupService.WriteArchive(source, destination, () => shell.ArchiveSource == source);
             StatusIsWarning = false;
             Status = $"Saved a backup to {destination}.";
         }
@@ -129,7 +157,7 @@ public partial class StorageSettingsViewModel : ViewModelBase
 
     public bool IsPortable => Paths.IsPortable;
 
-    public bool CanWritePointer => _canWritePointer ??= AppPaths.CanWritePointer(AppDirectory);
+    public bool CanWritePointer => !_retired && (_canWritePointer ??= AppPaths.CanWritePointer(AppDirectory));
 
     /// <summary>Warns rather than letting a choice silently fail to stick.</summary>
     public string? PointerWarning
@@ -157,8 +185,22 @@ public partial class StorageSettingsViewModel : ViewModelBase
     // ---- Actions -----------------------------------------------------------
 
     [RelayCommand]
+    private void ReviewVersions()
+    {
+        if (_retired) return;
+        var versions = BackupService.VersionsDirectoryFor(DataDirectory);
+        if (!Directory.Exists(versions))
+        {
+            Status = "There are no previous versions at this location.";
+            return;
+        }
+        Status = ShellService.OpenInFileManager(versions) ? null : $"Open {versions} to review previous copies.";
+    }
+
+    [RelayCommand]
     private async Task CopyDataPath()
     {
+        if (_retired) return;
         await ClipboardService.SetTextAsync(DataDirectory);
         Status = "Folder location copied.";
     }
@@ -166,21 +208,27 @@ public partial class StorageSettingsViewModel : ViewModelBase
     [RelayCommand]
     private async Task CopySettingsPath()
     {
+        if (_retired) return;
         await ClipboardService.SetTextAsync(SettingsFile);
         Status = "Settings location copied.";
     }
 
     [RelayCommand]
-    private void OpenDataFolder() =>
-        Status = ShellService.OpenInFileManager(DataDirectory) ? null : "Could not open a file manager.";
+    private void OpenDataFolder()
+    {
+        if (!_retired) Status = ShellService.OpenInFileManager(DataDirectory) ? null : "Could not open a file manager.";
+    }
 
     [RelayCommand]
-    private void OpenSettingsFolder() =>
-        Status = ShellService.OpenInFileManager(SettingsFile) ? null : "Could not open a file manager.";
+    private void OpenSettingsFolder()
+    {
+        if (!_retired) Status = ShellService.OpenInFileManager(SettingsFile) ? null : "Could not open a file manager.";
+    }
 
     [RelayCommand]
     private async Task ChangeDataDirectory()
     {
+        if (_retired) return;
         var picked = await FileDialogService.PickFolderAsync("Choose where to keep your folders", DataDirectory);
         if (picked is null) return;
 
@@ -190,6 +238,7 @@ public partial class StorageSettingsViewModel : ViewModelBase
     [RelayCommand]
     private async Task ChangeSettingsFile()
     {
+        if (_retired) return;
         var picked = await FileDialogService.PickJsonDestinationAsync(
             "Choose where to keep your settings", Path.GetFileName(SettingsFile));
         if (picked is null) return;
@@ -209,6 +258,7 @@ public partial class StorageSettingsViewModel : ViewModelBase
 
     private async Task ApplyAsync(string dataDirectory, string settingsFile)
     {
+        if (_retired) return;
         Status = null;
         StatusIsWarning = false;
 
@@ -217,6 +267,7 @@ public partial class StorageSettingsViewModel : ViewModelBase
         try
         {
             result = await _relocate(dataDirectory, settingsFile);
+            if (_retired) return;
         }
         catch (Exception ex)
         {
