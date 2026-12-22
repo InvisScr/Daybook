@@ -84,7 +84,7 @@
         "type": "Direct",
         "requested": "[10.0.13, )",
         "resolved": "10.0.13",
-        "contentHash": "EasWS8Q1XPCpGQpH0VTs/vI1s/pworiz+wiS6yDWuGHO1FvGun7cVZBIfFv2sFtG9M63wRhepMswIKDae8XgQg=="
+        "contentHash": "40yrBMsLEcjixBR4G+FiUaBPvxXIPSKJ2OgSrbOZcmSDBda4Sb0k7BWrfDpIvn3IvvDzwOL/tEPa6gDQfh6aRw=="
       },
       "Avalonia.Angle.Windows.Natives": {
         "type": "Transitive",
