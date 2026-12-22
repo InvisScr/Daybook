@@ -372,6 +372,11 @@ foreach (var asset in new[]
 Check("the folder list is painted with the home background",
     PaintsHomeBackground<Daybook.Views.StartupView>(main, "AppStartupBackground"));
 
+// At the pointer, a tooltip near the window's bottom edge covers its own button.
+Check("tooltips open beside their control, not under the pointer",
+    main.GetVisualDescendants().OfType<Button>().Where(b => ToolTip.GetTip(b) != null).ToList()
+        is { Count: > 0 } tipped && tipped.All(b => ToolTip.GetPlacement(b) == PlacementMode.Top));
+
 Check("first use explains that folder encryption requires setting a password",
     main.GetVisualDescendants().OfType<TextBlock>().Any(label => label.IsEffectivelyVisible
         && label.Text?.Contains("without a password") == true

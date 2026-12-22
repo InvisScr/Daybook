@@ -49,6 +49,14 @@
              editor's swatches render as unstyled boxes. -->
         <StyleInclude Source="avares://Avalonia.Controls.ColorPicker/Themes/Fluent/Fluent.xaml" />
 
+        <!-- Beside the control rather than at the pointer. Tooltips are part of
+             the window (see Program), so one kept inside its bottom edge ended
+             up under the pointer, covering the button and taking the click. -->
+        <Style Selector=":is(Control)">
+            <Setter Property="ToolTip.Placement" Value="Top" />
+            <Setter Property="ToolTip.VerticalOffset" Value="-4" />
+        </Style>
+
         <!-- Base typography -->
         <Style Selector="TextBlock">
             <Setter Property="Foreground" Value="{DynamicResource AppText}" />

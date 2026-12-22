@@ -28,6 +28,12 @@ sealed class Program
     public static AppBuilder BuildAvaloniaApp()
         => AppBuilder.Configure<App>()
             .UsePlatformDetect()
+            // Menus and tooltips are drawn inside the window rather than as
+            // windows of their own. Avalonia keeps a separate popup within the
+            // desktop's reported work area, and KDE's XWayland reports that
+            // too small when the display is scaled, so anything opened near
+            // the bottom of the screen was pushed well away from the pointer.
+            .With(new X11PlatformOptions { OverlayPopups = true })
 #if DEBUG
             .WithDeveloperTools()
 #endif
