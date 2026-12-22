@@ -377,6 +377,43 @@ Check("tooltips open beside their control, not under the pointer",
     main.GetVisualDescendants().OfType<Button>().Where(b => ToolTip.GetTip(b) != null).ToList()
         is { Count: > 0 } tipped && tipped.All(b => ToolTip.GetPlacement(b) == PlacementMode.Top));
 
+// 1.34375 is Xft.dpi 129, a real desktop's scale. At it, 170 rounds up to a width
+// that rounding can push up again, and the dropdown's frame grew a pixel past the
+// control that clips it, losing its right border. The names matter: it depends on
+// how wide the text is, so "Hit" lost the border and "Cig" got it back.
+{
+    var names = new[] { "Cig", "Hit" };
+    var box = new ComboBox { MinWidth = 170, ItemsSource = names, SelectedIndex = 0 };
+    var scaled = new Window
+    {
+        Width = 600, Height = 300,
+        Content = new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Children = { box } },
+    };
+    scaled.SetRenderScaling(1.34375);
+    scaled.Show();
+    Pump();
+
+    var clipped = new List<string>();
+    foreach (var index in new[] { 1, 0, 1 })
+    {
+        box.SelectedIndex = index;
+        Pump();
+        var frame = box.GetVisualDescendants().OfType<Border>().First(b => b.Name == "Background");
+        var right = frame.TranslatePoint(new Point(frame.Bounds.Width, 0), box)!.Value.X;
+        if (Math.Abs(right - box.Bounds.Width) > 0.01)
+            clipped.Add($"{names[index]}: frame ends at {right:0.###}, control at {box.Bounds.Width:0.###}");
+    }
+    Check("a dropdown keeps its right border at a fractional scale",
+        clipped.Count == 0, string.Join("; ", clipped));
+
+    box.IsDropDownOpen = true;
+    Pump();
+    Check("and its open list still lands on whole pixels",
+        box.ContainerFromIndex(0) is { UseLayoutRounding: true });
+    scaled.Close();
+    Pump();
+}
+
 Check("first use explains that folder encryption requires setting a password",
     main.GetVisualDescendants().OfType<TextBlock>().Any(label => label.IsEffectivelyVisible
         && label.Text?.Contains("without a password") == true

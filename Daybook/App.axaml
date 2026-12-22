@@ -57,6 +57,18 @@
             <Setter Property="ToolTip.VerticalOffset" Value="-4" />
         </Style>
 
+        <!-- A dropdown's frame gets rounded up to whole pixels again inside a
+             control that already was. At some scales (1.34375 is one) that
+             makes it a pixel too wide, and its right border is clipped off.
+             It fills the control exactly without the second rounding. The
+             open list is a popup of its own, so it keeps rounding. -->
+        <Style Selector="ComboBox /template/ DataValidationErrors">
+            <Setter Property="UseLayoutRounding" Value="False" />
+        </Style>
+        <Style Selector="ComboBox /template/ Border#PopupBorder">
+            <Setter Property="UseLayoutRounding" Value="True" />
+        </Style>
+
         <!-- Base typography -->
         <Style Selector="TextBlock">
             <Setter Property="Foreground" Value="{DynamicResource AppText}" />
