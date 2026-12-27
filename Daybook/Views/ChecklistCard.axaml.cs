@@ -14,6 +14,10 @@ namespace Daybook.Views;
 /// </summary>
 public partial class ChecklistCard : UserControl
 {
+    /// <summary>What a line's counts are, in the order they are shown.</summary>
+    public static Avalonia.Data.Converters.FuncValueConverter<bool, string> CountsTip { get; } =
+        new(late => late ? "Times met / late / not met" : "Times met / not met");
+
     public ChecklistCard() => InitializeComponent();
 
     private ChecklistViewModel? Model => DataContext as ChecklistViewModel;

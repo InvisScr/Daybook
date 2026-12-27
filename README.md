@@ -106,7 +106,15 @@ as you like. A **Routine**'s ticks clear at midnight; a **To-do**'s stay until y
 clear them (switch between the two from the card's **⋯** menu). Finishing
 everything on it can be a goal too: **today**, **by a set time**, or **before the
 next few logs**, which counts down as you log. You choose whether finishing late
-still counts. A checklist is one goal, met only when all of it is ticked, and an
+still counts. A Routine can also repeat **at
+intervals**, starting when the goal is turned on: finish it within each interval
+and it stays met until the next begins, when the ticks clear. A line left
+unticked is not met; if finishing late counts, it is late first, and can still be
+ticked during the next interval. A late tick clears after a couple of seconds, so
+the line can be ticked again for the interval already running. Each line counts its own: **1 / 3 / 2** is once
+met, three times late and twice not met. **⋯ → Reset interval** begins again from
+now, with the counts at zero.
+A checklist is one goal, met only when all of it is ticked, and an
 empty one is always met.
 
 The Tracker rail button opens a list of trackers, the way Notes opens a list of

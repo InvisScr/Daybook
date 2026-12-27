@@ -983,6 +983,25 @@ where finishing late still counts. Late is drawn in the warning colour rather
 than red because it can still be met. A To-do finished on an earlier day is in
 time today, and does not pulse again.
 
+**At intervals, the clock runs by itself** from when the goal is switched on, and
+midnight has no say. Only the interval last written down is stored: when it
+began, and for each line its counts so far and whether it was left over from the
+one before (`owed`). `Checklist.TallyAt` works out the rest. That holds because
+`Checklist.Settle` runs before every change to the list or its goal, so stored
+ticks always belong to the stored interval, and each one since then went by
+untouched. Skipping `Settle` would count a change as having been so all along.
+
+**Each interval ends one way for each line**: met, late or not met. A line that
+is owed counts as nothing until it is ticked, which is late, or the next interval
+goes by without it too, which is not met. So no interval is counted twice.
+A late tick is for the interval before, so it clears two seconds after it was made
+and leaves the line free for the one running. That too is worked out from the
+time of the tick rather than done by a timer.
+
+Switched off, it stands still and misses nothing. Changing the length starts a
+new interval, or a shorter one could already have gone by. To-dos are done once
+and are not offered this.
+
 An empty checklist is always met: there is nothing left to do. It never pulses.
 
 Turning a Routine into a To-do first drops the ticks midnight had already

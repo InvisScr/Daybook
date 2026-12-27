@@ -43,12 +43,22 @@ public sealed partial class ChecklistItemViewModel : ViewModelBase
     [ObservableProperty] private bool _isDone;
 
     /// <summary>Shows a tick without that counting as someone ticking it.</summary>
-    internal void Show(bool done)
+    internal void Show(ChecklistTally tally, bool counts, bool late)
     {
         _quiet = true;
-        IsDone = done;
+        IsDone = tally.Ticked;
         _quiet = false;
+        ShowsCounts = counts;
+        ShowsLateCount = counts && late;
+        (MetCount, LateCount, UnmetCount) = (tally.MetShown, tally.LateShown, tally.Unmet);
     }
+
+    // At intervals: how often this line was met, late and not met.
+    [ObservableProperty] private bool _showsCounts;
+    [ObservableProperty] private bool _showsLateCount;
+    [ObservableProperty] private int _metCount;
+    [ObservableProperty] private int _lateCount;
+    [ObservableProperty] private int _unmetCount;
 
     partial void OnIsDoneChanged(bool value)
     {
@@ -126,13 +136,21 @@ public sealed partial class ChecklistViewModel : ViewModelBase, IGoalRings
     internal void Tick(ChecklistItemViewModel row, bool done)
     {
         if (!_owner.Owns(this)) return;
+        SettleRound();
         row.Model.Done = done ? _owner.CurrentTime : null;
         _owner.SaveChecklists();
+    }
+
+    /// <summary>Before any change: the intervals gone by are counted as things stood.</summary>
+    private void SettleRound()
+    {
+        if (Model.Repeats) Model.Settle(_owner.CurrentTime);
     }
 
     internal void Remove(ChecklistItemViewModel row)
     {
         if (!_owner.Owns(this)) return;
+        SettleRound();
         Model.Items.Remove(row.Model);
         Items.Remove(row);
         _owner.SaveChecklists();
@@ -155,6 +173,7 @@ public sealed partial class ChecklistViewModel : ViewModelBase, IGoalRings
             return false;
         }
 
+        SettleRound();
         var item = new ChecklistItem { Text = text };
         Model.Items.Add(item);
         Items.Add(new(this, item));
@@ -196,6 +215,7 @@ public sealed partial class ChecklistViewModel : ViewModelBase, IGoalRings
     private void ClearTicks()
     {
         if (!_owner.Owns(this)) return;
+        SettleRound();
         foreach (var item in Model.Items) item.Done = null;
         _owner.SaveChecklists();
     }
@@ -209,10 +229,18 @@ public sealed partial class ChecklistViewModel : ViewModelBase, IGoalRings
     {
         if (!_owner.Owns(this)) return;
         var now = _owner.CurrentTime;
-        foreach (var item in Model.Items)
-            if (!Model.IsDone(item, now)) item.Done = null;
+        Model.Settle(now);
         Model.IsTodo = !Model.IsTodo;
-        if (Model.Goal is { } goal) goal.LogsFrom = now;
+        if (Model.Goal is { } goal)
+        {
+            goal.LogsFrom = now;
+            // A to-do is done once, so it has no next round.
+            if (Model.IsTodo && goal.Deadline == ChecklistDeadline.Interval) goal.When = null;
+            Model.ClearTallies();
+        }
+        // The choices first: replacing them empties the box, and loading fills it.
+        OnPropertyChanged(nameof(Deadlines));
+        LoadGoal();
         _owner.SaveChecklists();
         RefreshText();
     }
@@ -222,7 +250,9 @@ public sealed partial class ChecklistViewModel : ViewModelBase, IGoalRings
 
     // ---- Its goal -------------------------------------------------------
 
-    public IReadOnlyList<ChecklistDeadlineOption> Deadlines { get; } =
+    public IReadOnlyList<ChecklistDeadlineOption> Deadlines => Model.IsTodo ? TodoDeadlines : RoutineDeadlines;
+
+    private static readonly IReadOnlyList<ChecklistDeadlineOption> TodoDeadlines =
     [
         new("No goal", null),
         new("Today", ChecklistDeadline.Today),
@@ -230,11 +260,15 @@ public sealed partial class ChecklistViewModel : ViewModelBase, IGoalRings
         new("Before next logs", ChecklistDeadline.Logs),
     ];
 
+    private static readonly IReadOnlyList<ChecklistDeadlineOption> RoutineDeadlines =
+        [.. TodoDeadlines, new("At intervals", ChecklistDeadline.Interval)];
+
     [ObservableProperty] private ChecklistDeadlineOption _deadline;
 
     // Nullable to match TimePicker.SelectedTime and NumericUpDown.Value.
     [ObservableProperty] private TimeSpan? _by;
     [ObservableProperty] private decimal? _logs;
+    [ObservableProperty] private decimal? _every;
     [ObservableProperty] private bool _lateCounts;
     [ObservableProperty] private bool _isOn = true;
 
@@ -255,11 +289,7 @@ public sealed partial class ChecklistViewModel : ViewModelBase, IGoalRings
             IsHiddenOnCard = value is null;
             IsOn = value != false;
             _quiet = false;
-            Change(g =>
-            {
-                g.On = IsOn;
-                g.Hidden = IsOn && IsHiddenOnCard;
-            });
+            Change(StoreSwitch);
         }
     }
 
@@ -281,10 +311,12 @@ public sealed partial class ChecklistViewModel : ViewModelBase, IGoalRings
     [ObservableProperty] private bool _isCelebrated;
 
     public decimal LogsMaximum => ChecklistGoal.MaxLogs;
+    public decimal EveryMaximum => ChecklistGoal.MaxEvery;
     public bool HasGoal => Model.Goal is not null;
     public bool IsByTime => Model.Goal?.Deadline == ChecklistDeadline.Time;
     public bool IsByLogs => Model.Goal?.Deadline == ChecklistDeadline.Logs;
-    public bool HasDeadline => IsByTime || IsByLogs;
+    public bool IsByInterval => Model.Goal?.Deadline == ChecklistDeadline.Interval;
+    public bool HasDeadline => IsByTime || IsByLogs || IsByInterval;
 
     /// <summary>A routine's count starts over every midnight; a to-do's only when asked.</summary>
     public bool CanRestartCount => IsByLogs && Model.IsTodo;
@@ -301,11 +333,18 @@ public sealed partial class ChecklistViewModel : ViewModelBase, IGoalRings
             1 => "Before next log",
             var left => $"Before next {left} logs",
         },
+        { Deadline: ChecklistDeadline.Interval, Every: { } every } =>
+            $"Every {GoalViewModel.DescribeLength(every)}" + (_state.Round is not { } round || !IsOn ? ""
+                : $" · {(_state.Met ? "next" : "by")} {DescribeMoment(round.End)}"),
         _ => "Today",
     };
 
+    /// <summary>To the second, since an interval starts at any second. With its date once a time alone could be mistaken.</summary>
+    private string DescribeMoment(DateTimeOffset moment) =>
+        moment.LocalDateTime.ToString((moment - _owner.CurrentTime).Duration() < TimeSpan.FromDays(1) ? "h:mm:ss tt" : "ddd, MMM d, h:mm:ss tt");
+
     public string StateText => !HasGoal ? "" : !IsOn ? "Off"
-        : IsMet ? "Met" : IsMissed ? "Missed" : IsLate ? "Late" : "Not met";
+        : IsMet ? _state.MetLate ? "Met late" : "Met" : IsMissed ? "Missed" : IsLate ? "Late" : "Not met";
 
     public bool ShowRing => IsCelebrated && Pulses && !_owner.IsAcknowledged(CardKey);
     public bool ShowLateRing => IsLate && Pulses && !_owner.IsAcknowledged(CardKey);
@@ -323,6 +362,17 @@ public sealed partial class ChecklistViewModel : ViewModelBase, IGoalRings
         _owner.SaveChecklists();
     }
 
+    /// <summary>The whole of it from now: ticks, lateness, every line's counts and the interval.</summary>
+    [RelayCommand]
+    private void ResetInterval()
+    {
+        if (!_owner.Owns(this) || !Model.Repeats) return;
+        foreach (var item in Model.Items) item.Done = null;
+        Model.ClearTallies();
+        Model.StartRound(_owner.CurrentTime);
+        _owner.SaveChecklists();
+    }
+
     /// <summary>Puts the stored figures back into boxes that were left empty.</summary>
     public void SettleGoal() => LoadGoal();
 
@@ -333,6 +383,7 @@ public sealed partial class ChecklistViewModel : ViewModelBase, IGoalRings
         Deadline = Deadlines.First(d => d.Deadline == goal?.Deadline);
         By = goal?.By is { } by ? TimeSpan.FromMinutes(by) : null;
         Logs = goal?.Logs;
+        Every = goal?.Every;
         LateCounts = goal?.LateCounts ?? false;
         IsOn = goal?.On ?? true;
         IsHiddenOnCard = goal?.Hidden ?? false;
@@ -343,6 +394,7 @@ public sealed partial class ChecklistViewModel : ViewModelBase, IGoalRings
     private void Change(Action<ChecklistGoal> change)
     {
         if (_quiet || !_owner.Owns(this) || Model.Goal is not { } goal) return;
+        SettleRound();
         change(goal);
         _owner.SaveChecklists();
         RefreshText();
@@ -351,6 +403,9 @@ public sealed partial class ChecklistViewModel : ViewModelBase, IGoalRings
     partial void OnDeadlineChanged(ChecklistDeadlineOption value)
     {
         if (_quiet || value is null || !_owner.Owns(this)) return;
+        // Each choice lets go of ticks by its own rule. What this one has let go
+        // of must not come back under the next.
+        Model.Settle(_owner.CurrentTime);
         if (value.Deadline is not { } deadline) Model.Goal = null;
         else
         {
@@ -362,6 +417,9 @@ public sealed partial class ChecklistViewModel : ViewModelBase, IGoalRings
                 goal.Logs ??= 1;
                 goal.LogsFrom = _owner.CurrentTime;
             }
+            Model.ClearTallies();
+            Model.StartRound(_owner.CurrentTime);
+            if (deadline == ChecklistDeadline.Interval) goal.Every ??= 120;
             IsListed = true;
         }
         LoadGoal();
@@ -386,8 +444,44 @@ public sealed partial class ChecklistViewModel : ViewModelBase, IGoalRings
         });
     }
 
-    partial void OnLateCountsChanged(bool value) => Change(g => g.LateCounts = value);
-    partial void OnIsOnChanged(bool value) => Change(g => g.On = value);
+    partial void OnEveryChanged(decimal? value)
+    {
+        if (value is not { } typed) return;
+        var every = (int)Math.Clamp(decimal.Truncate(typed), 1, ChecklistGoal.MaxEvery);
+        if (every != typed) Every = every;
+        else Change(g =>
+        {
+            // From now, or a shorter one could already have gone by.
+            g.Every = every;
+            Model.StartRound(_owner.CurrentTime);
+        });
+    }
+
+    partial void OnLateCountsChanged(bool value) => Change(g =>
+    {
+        g.LateCounts = value;
+        if (value) return;
+        // Nothing can be late any more, so what was still owed was not met.
+        foreach (var item in Model.Items)
+        {
+            if (item is { Owed: true, Done: null }) item.UnmetCount++;
+            else if (item.Owed)
+            {
+                item.LateCount++;
+                item.Done = null;
+            }
+            item.Owed = false;
+        }
+    });
+    partial void OnIsOnChanged(bool value) => Change(StoreSwitch);
+
+    private void StoreSwitch(ChecklistGoal goal)
+    {
+        // Being switched on is what starts the clock.
+        if (IsOn && !goal.On) Model.StartRound(_owner.CurrentTime);
+        goal.On = IsOn;
+        goal.Hidden = IsOn && IsHiddenOnCard;
+    }
 
     partial void OnPulsesChanged(bool value)
     {
@@ -404,7 +498,7 @@ public sealed partial class ChecklistViewModel : ViewModelBase, IGoalRings
     /// <summary>Brings the ticks and the goal up to a moment: every second, and after any change.</summary>
     internal void Refresh(IReadOnlyList<TrackerLog> logs, DateTimeOffset now)
     {
-        foreach (var item in Items) item.Show(Model.IsDone(item.Model, now));
+        foreach (var item in Items) item.Show(Model.TallyAt(item.Model, now), Model.Repeats, Model.Goal?.LateCounts == true);
 
         _state = ChecklistState.At(Model, logs, now);
         var counts = Model.Goal is { On: true };
@@ -425,6 +519,7 @@ public sealed partial class ChecklistViewModel : ViewModelBase, IGoalRings
         OnPropertyChanged(nameof(HasGoal));
         OnPropertyChanged(nameof(IsByTime));
         OnPropertyChanged(nameof(IsByLogs));
+        OnPropertyChanged(nameof(IsByInterval));
         OnPropertyChanged(nameof(HasDeadline));
         OnPropertyChanged(nameof(CanRestartCount));
         OnPropertyChanged(nameof(LineText));

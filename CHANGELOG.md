@@ -19,7 +19,8 @@ Each release's section below becomes its notes on GitHub.
   copied, and the warning names the one that was not.
 - **Checklists.** Add Routine and To-do cards to an item from **Cards ▾**. A
   Routine's ticks clear at midnight and a To-do's stay. Finishing one can count
-  toward your goals: today, by a set time, or before the next few logs.
+  toward your goals: today, by a set time, or before the next few logs. A
+  Routine can also repeat at intervals, and each line counts how often it was met, late and not met.
 - **Goals can be hidden on their card.** A goal's On box has a middle setting,
   **On (hidden)**: it still counts and pulses, but the card shows only
   whether it is met. A goal that is off shows just "Off".

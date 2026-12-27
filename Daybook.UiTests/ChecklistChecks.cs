@@ -169,6 +169,16 @@ internal static class ChecklistChecks
         var bar = scroll.GetVisualDescendants().OfType<ScrollBar>().First(b => b.TemplatedParent == scroll
             && b.Orientation == Avalonia.Layout.Orientation.Vertical);
         Check("past what fits, a scrollbar shows", scroll.Extent.Height > scroll.Viewport.Height && bar.IsEffectivelyVisible);
+        // The same room either side, with the bar showing and without.
+        void Aligned(string when)
+        {
+            var frame = Part<Border>(card, "CardFrame");
+            var cross = Part<Button>(card, "RemoveButton").GetVisualDescendants().OfType<TextBlock>().First();
+            var left = Part<CheckBox>(card, "DoneBox").TranslatePoint(default, frame)!.Value.X;
+            var right = frame.Bounds.Width - cross.TranslatePoint(new Point(cross.Bounds.Width, 0), frame)!.Value.X;
+            Check($"a ✕ is as far in as its tick box, {when}", Math.Abs(left - right) <= 1, $"{left:F1} and {right:F1}");
+        }
+        Aligned("with a scroll bar");
         Check("the card keeps its size", Part<Border>(card, "CardFrame").Bounds.Height == 336);
         Check("and it is scrolled to what was just added",
             Math.Abs(scroll.Offset.Y - (scroll.Extent.Height - scroll.Viewport.Height)) < 1);
@@ -185,6 +195,8 @@ internal static class ChecklistChecks
             && Disk().Checklists![0].Items[^1].Text == "Item 8");
         while (morning.Items.Count > 2) morning.Items[^1].RemoveCommand.Execute(null);
         Pump();
+
+        Aligned("without one");
 
         // ---- The goal ----
         var goalButton = Part<Button>(card, "GoalButton");
@@ -281,6 +293,169 @@ internal static class ChecklistChecks
         Check("an emptied count goes back to what it was", logsBox.Value == 2 && !DataValidationErrors.GetHasErrors(logsBox));
         goalFlyout.Hide();
         Pump();
+
+        // ---- At intervals ----
+        var ticksBefore = morning.Items.Select(i => i.Model.Done).ToList();
+        foreach (var row in morning.Items) row.IsDone = false;
+        At(noon.AddHours(1));
+        goalFlyout.ShowAt(goalButton);
+        Pump();
+        Deadline().SelectedIndex = 4;
+        Pump();
+        // As drawn: only the numbers on show, in order.
+        string Counts(int row) => string.Concat(Part<StackPanel>(card, "Counts", row).GetVisualDescendants()
+            .OfType<TextBlock>().Where(t => t.IsEffectivelyVisible).Select(t => t.Text));
+        var everyBox = Part<NumericUpDown>(editor, "EveryBox");
+        Check("at intervals: the length, finishing late and Reset are all offered",
+            everyBox is { IsVisible: true, Value: 120 } && Part<CheckBox>(editor, "LateBox").IsVisible
+            && Part<Button>(editor, "ResetButton").IsVisible && Part<TextBlock>(editor, "IntervalText").IsVisible && !Part<NumericUpDown>(editor, "LogsBox").IsVisible);
+        Check("the clock starts by itself, with nothing ticked",
+            State().Text == "Not met" && morning.LineText == "Every 2h · by 3:00:00 PM", morning.LineText);
+        At(noon.AddMinutes(70));
+        everyBox.Value = 90;
+        Pump();
+        Check("changing the length starts it from now",
+            Disk().Checklists![0].Goal is { Every: 90, When: "interval" } && morning.LineText == "Every 1h 30m · by 2:40:00 PM", morning.LineText);
+        everyBox.Value = null;
+        Pump();
+        morning.SettleGoal();
+        Pump();
+        Check("an emptied one goes back to what it was", everyBox.Value == 90 && !DataValidationErrors.GetHasErrors(everyBox));
+
+        var onBox = Part<CheckBox>(editor, "OnBox");
+        onBox.IsChecked = false;
+        At(noon.AddMinutes(600));
+        Check("off, nothing runs", State().Text == "Off" && Counts(0) == "0 / 0");
+        onBox.IsChecked = true;
+        Pump();
+        Check("turning it on starts the clock", morning.LineText == "Every 1h 30m · by 11:30:00 PM" && State().Text == "Not met", morning.LineText);
+        At(noon.AddMinutes(610));
+        onBox.IsChecked = null;
+        Pump();
+        Check("hiding the goal does not", morning.LineText == "Every 1h 30m · by 11:30:00 PM", morning.LineText);
+        At(noon);
+        Part<Button>(editor, "ResetButton").Command!.Execute(null);
+        onBox.IsChecked = true;
+        Pump();
+        At(noon.AddSeconds(17));
+        Part<Button>(editor, "ResetButton").Command!.Execute(null);
+        Pump();
+        Check("the time is given to the second, on the card and in its popup",
+            Part<TextBlock>(card, "GoalText").Text == "Every 1h 30m · by 1:30:17 PM"
+            && Part<TextBlock>(editor, "IntervalText").Text == "Every 1h 30m · by 1:30:17 PM", morning.LineText);
+        capture(window, "checklist-interval-editor");
+        At(noon);
+        Part<Button>(editor, "ResetButton").Command!.Execute(null);
+        Pump();
+        goalFlyout.Hide();
+
+        // From noon, every 90 minutes: 1:30, 3:00, 4:30, 6:00.
+        foreach (var row in morning.Items) row.IsDone = true;
+        Pump();
+        Check("finished in time is met, in green",
+            State().Text == "Met" && Same(State().Foreground, "AppGood") && morning.LineText == "Every 1h 30m · next 1:30:00 PM", morning.LineText);
+        Check("each line counts it, with no place for late while that is off",
+            Counts(0) == "1 / 0" && Counts(1) == "1 / 0", Counts(0));
+        At(noon.AddMinutes(90));
+        Check("the next one clears it, and keeps the counts",
+            State().Text == "Not met" && morning.Items.All(i => !i.IsDone) && Counts(0) == "1 / 0");
+        now = noon.AddMinutes(100);
+        Click(Part<CheckBox>(card, "DoneBox"));
+        At(noon.AddMinutes(180));
+        Check("without finishing late, a line not done is counted and nothing is late",
+            State().Text == "Not met" && morning.Items.All(i => !i.IsDone) && !Part<Border>(card, "LatePulse").IsVisible
+            && Counts(0) == "2 / 0" && Counts(1) == "1 / 1", $"{Counts(0)}, {Counts(1)}");
+
+        goalFlyout.ShowAt(goalButton);
+        Pump();
+        Part<CheckBox>(editor, "LateBox").IsChecked = true;
+        Pump();
+        goalFlyout.Hide();
+        Check("allowing it adds its place, and does not make the one running late",
+            State().Text == "Not met" && Counts(1) == "1 / 0 / 1", Counts(1));
+        now = noon.AddMinutes(190);
+        Click(Part<CheckBox>(card, "DoneBox"));
+        At(noon.AddMinutes(270));
+        Check("with it, a line not done is late, in amber, and the other starts afresh",
+            State().Text == "Late" && Same(State().Foreground, "AppWarn") && Part<Border>(card, "LatePulse").IsVisible
+            && morning.Items.All(i => !i.IsDone) && Counts(0) == "3 / 0 / 0" && Counts(1) == "1 / 0 / 1"
+            && tracker.GoalRemainingText == "Checklist", $"{Counts(0)}, {Counts(1)}");
+        Check("each number in its colour",
+            Same(Part<TextBlock>(card, "MetCount").Foreground, "AppGood") && Same(Part<TextBlock>(card, "LateCount").Foreground, "AppWarn")
+            && Same(Part<TextBlock>(card, "UnmetCount").Foreground, "AppDanger"));
+        capture(window, "checklist-interval-late");
+        morning.Items[1].IsDone = true;
+        Pump();
+        Check("ticking the late line alone counts it and stops the amber pulse at once",
+            Counts(1) == "1 / 1 / 1" && !Part<Border>(card, "LatePulse").IsVisible && !Part<Border>(card, "MetPulse").IsVisible
+            && State().Text == "Not met", $"{Counts(1)} {State().Text}");
+        morning.Items[1].IsDone = false;
+        Pump();
+        Check("unticking a slip before it clears takes that back",
+            Counts(1) == "1 / 0 / 1" && State().Text == "Late" && Part<Border>(card, "LatePulse").IsVisible);
+        foreach (var row in morning.Items) row.IsDone = true;
+        Pump();
+        Check("a late tick counts as late, with no pulse",
+            State().Text == "Met late" && Counts(0) == "4 / 0 / 0" && Counts(1) == "1 / 1 / 1"
+            && !Part<Border>(card, "MetPulse").IsVisible && !Part<Border>(card, "LatePulse").IsVisible && !tracker.ShowGoalRing,
+            $"{Counts(0)}, {Counts(1)}");
+        At(noon.AddMinutes(270).AddSeconds(2));
+        Check("two seconds on it clears, and only it, ready for the interval running",
+            morning.Items[0].IsDone && !morning.Items[1].IsDone && State().Text == "Not met"
+            && Counts(1) == "1 / 1 / 1" && morning.LineText == "Every 1h 30m · by 6:00:00 PM", morning.LineText);
+        Click(Part<CheckBox>(card, "DoneBox", 1));
+        Check("ticked again, it is met in time, and pulses",
+            State().Text == "Met" && Counts(1) == "2 / 1 / 1" && Part<Border>(card, "MetPulse").IsVisible && tracker.ShowGoalRing, Counts(1));
+        At(noon.AddMinutes(275));
+        Check("and stays ticked", morning.Items.All(i => i.IsDone) && State().Text == "Met");
+        At(noon.AddMinutes(360));
+        Check("the one after starts clean", State().Text == "Not met" && Counts(1) == "2 / 1 / 1");
+        At(noon.AddMinutes(540));
+        Check("late, then late again: one is given up as not met", State().Text == "Late" && Counts(1) == "2 / 1 / 2", Counts(1));
+
+        morning.NewItemText = "Added while late";
+        morning.CommitNewItem();
+        Pump();
+        Check("one added then has nothing against it",
+            morning.Items.Count == 3 && Counts(2) == "0 / 0 / 0" && Counts(1) == "2 / 1 / 2" && morning.Items.All(i => !i.IsDone));
+        morning.Items[^1].RemoveCommand.Execute(null);
+        morning.LateCounts = false;
+        Pump();
+        Check("no longer allowing it turns what is owed to not met",
+            State().Text == "Not met" && Counts(1) == "2 / 3", Counts(1));
+        morning.LateCounts = true;
+        morning.Items[0].IsDone = true;
+        At(noon.AddMinutes(550));
+        morning.ResetIntervalCommand.Execute(null);
+        Pump();
+        Check("reset: a full interval from now, on time, nothing ticked or counted",
+            State().Text == "Not met" && morning.Items.All(i => !i.IsDone) && Counts(0) == "0 / 0 / 0" && Counts(1) == "0 / 0 / 0"
+            && morning.LineText == "Every 1h 30m · by 10:40:00 PM"
+            && Disk().Checklists![0].Items.All(i => i is { MetCount: 0, LateCount: 0, UnmetCount: 0, Owed: false }), morning.LineText);
+        foreach (var row in morning.Items) row.IsDone = true;
+        Pump();
+        Check("so it can still be met", State().Text == "Met" && tracker.GoalMetText == "1 of 1");
+
+        At(noon.AddMinutes(700));
+        morning.SwitchKindCommand.Execute(null);
+        Pump();
+        Check("a to-do is not offered intervals, and falls back to today",
+            morning.Deadlines.Count == 4 && morning.Deadline.Deadline == ChecklistDeadline.Today && morning.LineText == "Today"
+            && morning.Items.All(i => !i.IsDone && !i.ShowsCounts));
+        goalFlyout.ShowAt(goalButton);
+        Pump();
+        Check("and its box says so", Deadline().SelectedIndex == 1 && Deadline().ItemCount == 4);
+        goalFlyout.Hide();
+        morning.SwitchKindCommand.Execute(null);
+
+        // Back to where the logs left it.
+        At(noon.AddMinutes(1));
+        morning.Deadline = morning.Deadlines[3];
+        morning.LateCounts = false;
+        morning.Logs = 2;
+        morning.Model.Goal!.LogsFrom = noon;
+        for (int i = 0; i < ticksBefore.Count; i++) morning.Items[i].Model.Done = ticksBefore[i];
+        At(noon.AddMinutes(1));
 
         // ---- Midnight, with the tracker left open ----
         morning.Items[1].IsDone = true;

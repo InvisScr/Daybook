@@ -290,7 +290,7 @@ public sealed partial class GoalViewModel : ViewModelBase, IGoalRings
         return _owner.ActiveUnit is { } unit ? $"{number} {unit}" : number;
     }
 
-    private static string DescribeLength(int minutes)
+    internal static string DescribeLength(int minutes)
     {
         var parts = new List<string>();
         if (minutes / (24 * 60) is > 0 and var days) parts.Add($"{days}d");

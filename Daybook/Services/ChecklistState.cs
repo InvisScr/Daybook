@@ -9,11 +9,14 @@ namespace Daybook.Services;
 /// <param name="Met">Everything is ticked, in time or with lateness allowed. Always so when empty.</param>
 /// <param name="Missed">The deadline went by, and finishing late does not count.</param>
 /// <param name="Late">The deadline went by unfinished, but finishing still counts.</param>
-/// <param name="Celebrates">Met by something ticked today, rather than by being empty or left over.</param>
+/// <param name="Celebrates">Met by something ticked today, rather than by being empty, left over, or late for its interval.</param>
 /// <param name="LogsLeft">How many more entries until the deadline, when that is what sets it.</param>
+/// <param name="Round">The interval running, for a routine that goes by one.</param>
+/// <param name="MetLate">Everything is ticked, but a late line's tick is about to clear for the interval running.</param>
 public sealed record ChecklistState(int Ticked, int Total, bool Met, bool Missed, bool Late,
-    bool Celebrates, int? LogsLeft)
+    bool Celebrates, int? LogsLeft, ChecklistRound? Round = null, bool MetLate = false)
 {
+
     /// <param name="logs">The owning item's entries, oldest first.</param>
     public static ChecklistState At(Checklist list, IReadOnlyList<TrackerLog> logs, DateTimeOffset at)
     {
@@ -35,10 +38,21 @@ public sealed record ChecklistState(int Ticked, int Total, bool Met, bool Missed
             if (logsLeft == 0) lastLog = counted[^1].Timestamp;
         }
 
-        if (total == 0) return new(0, 0, true, false, false, false, logsLeft);
+        var round = list.RoundAt(at);
+        if (total == 0) return new(0, 0, true, false, false, false, logsLeft, round);
 
         var complete = ticked.Count == total;
         DateTimeOffset? finished = complete ? ticked.Max() : null;
+
+        // Each interval is asked afresh, line by line, so there is always
+        // something still to be met. Late is a line left over from the last one.
+        if (round is not null)
+        {
+            var owed = list.Items.Where(i => list.TallyAt(i, at).Owed).ToList();
+            return new(ticked.Count, total, complete, false, owed.Exists(i => !list.IsDone(i, at)),
+                // A late tick is for the last interval, and about to clear.
+                finished?.Date == at.Date && owed.Count == 0, null, round, complete && owed.Count > 0);
+        }
 
         // Each day asks afresh, so a to-do finished before today is in time today.
         var carried = finished is { } earlier && earlier.Date < at.Date;

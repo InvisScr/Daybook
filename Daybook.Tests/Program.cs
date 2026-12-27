@@ -3229,10 +3229,87 @@ if (!OperatingSystem.IsWindows())
     // Midnight.
     Check("a routine finished yesterday is unticked today",
         State(List(Today(), yesterday, yesterday), noon) is { Ticked: 0, Met: false });
+    Check("and drawn that way too, as a to-do's is not",
+        !List(Today(), yesterday).TallyAt(new ChecklistItem { Done = yesterday }, noon).Ticked
+        && Todo(Today(), yesterday).TallyAt(new ChecklistItem { Done = yesterday }, noon).Ticked);
     Check("a to-do finished yesterday is still met, without pulsing again",
         State(Todo(Today(), yesterday), noon) is { Ticked: 1, Met: true, Celebrates: false });
     Check("even one finished late yesterday",
         State(Todo(By(8), yesterday), yesterday.AddHours(1)).Missed && State(Todo(By(8), yesterday), noon).Met);
+
+    // At intervals, on a clock that runs from when the goal was turned on.
+    ChecklistGoal Every(int minutes, DateTimeOffset from, bool late = false) =>
+        new() { When = "interval", Every = minutes, EveryFrom = from, LateCounts = late };
+    string Tally(Checklist list, DateTimeOffset now, int item = 0)
+    {
+        var tally = list.TallyAt(list.Items[item], now);
+        return $"{tally.MetShown}/{tally.LateShown}/{tally.Unmet}";
+    }
+    var inTime = List(Every(120, nine), ten, ten);
+    Check("at intervals: finished in time is met until the next one starts, not later",
+        State(inTime, eleven.AddSeconds(-1)) is { Met: true, MetLate: false, Celebrates: true }
+        && State(inTime, eleven) is { Met: false, Ticked: 0, Late: false } fresh
+        && fresh.Round!.Start == eleven && fresh.Round.End == eleven.AddHours(2));
+    Check("a tick is counted as met when it is made, and once",
+        Tally(inTime, ten) == "1/0/0" && Tally(inTime, eleven) == "1/0/0");
+    var half = List(Every(120, nine), ten, null);
+    Check("unfinished within the first is just not met",
+        State(half, eleven.AddSeconds(-1)) is { Met: false, Late: false, Ticked: 1 } && Tally(half, eleven.AddSeconds(-1), 1) == "0/0/0");
+    Check("gone by, all of it clears, and each line is counted for itself",
+        State(half, eleven) is { Met: false, Late: false, Missed: false, Ticked: 0 }
+        && Tally(half, eleven) == "1/0/0" && Tally(half, eleven, 1) == "0/0/1");
+    Check("every one that goes by is counted, with the app closed or not",
+        Tally(List(Every(60, nine), [null]), noon.AddMinutes(30)) == "0/0/3"
+        && Tally(List(Every(60, nine), ten.AddMinutes(-30)), noon.AddMinutes(30)) == "1/0/2");
+
+    var lately = List(Every(120, nine, late: true), ten, null);
+    Check("where late counts, only the line left over is late, and counted as nothing yet",
+        State(lately, eleven) is { Met: false, Late: true, Ticked: 0 }
+        && Tally(lately, eleven) == "1/0/0" && Tally(lately, eleven, 1) == "0/0/0" && lately.TallyAt(lately.Items[1], eleven).Owed);
+    Check("left undone for another, it becomes not met",
+        Tally(lately, eleven.AddMinutes(120), 1) == "0/0/1" && Tally(lately, eleven.AddMinutes(120)) == "1/0/0"
+        && Tally(lately, eleven.AddMinutes(360), 1) == "0/0/3");
+    var tickedAt = eleven.AddMinutes(5);
+    lately.Settle(tickedAt);
+    Check("settling changes nothing that shows",
+        State(lately, tickedAt) is { Late: true, Ticked: 0 }
+        && Tally(lately, tickedAt) == "1/0/0" && Tally(lately, eleven.AddMinutes(120), 1) == "0/0/1");
+    lately.Items[1].Done = tickedAt;
+    Check("a late tick counts as late when it is made",
+        State(lately, tickedAt) is { Late: false, Met: false, Ticked: 1 } && Tally(lately, tickedAt, 1) == "0/1/0");
+    Check("and clears by itself two seconds later, counted once and no longer late",
+        State(lately, tickedAt.AddSeconds(1.9)).Ticked == 1
+        && State(lately, tickedAt.AddSeconds(2)) is { Late: false, Ticked: 0 } && Tally(lately, tickedAt.AddSeconds(2), 1) == "0/1/0");
+    Check("the interval running is still to be done, and can be missed",
+        Tally(lately, eleven.AddMinutes(120), 1) == "0/1/0" && State(lately, eleven.AddMinutes(120)).Late
+        && Tally(lately, eleven.AddMinutes(240), 1) == "0/1/1");
+    lately.Items[0].Done = tickedAt.AddSeconds(1);
+    Check("all ticked, one of them late, is met without a pulse while that shows",
+        State(lately, tickedAt.AddSeconds(1)) is { Met: true, MetLate: true, Celebrates: false }
+        && !State(lately, tickedAt.AddSeconds(2)).Met);
+    lately.Settle(tickedAt.AddMinutes(1));
+    lately.Items[1].Done = tickedAt.AddMinutes(1);
+    Check("ticked again, it is met in time, until the next one",
+        State(lately, eleven.AddMinutes(119)) is { Met: true, MetLate: false, Celebrates: true }
+        && Tally(lately, eleven.AddMinutes(120)) == "2/0/0" && Tally(lately, eleven.AddMinutes(120), 1) == "1/1/0"
+        && State(lately, eleven.AddMinutes(120)) is { Met: false, Late: false, Ticked: 0 });
+
+    var overnight = List(Every(120, When(2026, 4, 15, 23, 0)), When(2026, 4, 15, 23, 30));
+    Check("midnight does not end one, or pulse it again",
+        State(overnight, When(2026, 4, 16, 0, 59)) is { Met: true, Celebrates: false }
+        && !State(overnight, When(2026, 4, 16, 1, 0)).Met);
+    var stopped = Every(60, nine);
+    stopped.On = false;
+    Check("switched off, it stands still and misses nothing",
+        State(List(stopped, ten, null), noon.AddDays(2)) is { Ticked: 1, Late: false }
+        && Tally(List(stopped, ten, null), noon.AddDays(2), 1) == "0/0/0");
+    Check("an empty one is simply met", State(List(Every(60, nine)), noon) is { Met: true, MetLate: false, Late: false });
+    Check("one gone by can still be met today",
+        Ask(noon, false, [], [List(Every(60, nine), [null])]).Outlook == GoalOutlook.NeedsChecklist);
+    var twoHours = new CardGoal { Measure = "sinceLast", Compare = "atLeast", Target = 120 };
+    Check("a wait is not promised past the end of the interval",
+        Ask(noon, false, [twoHours], [List(Every(300, nine), nine)], At(eleven)).Remaining == TimeSpan.FromHours(1)
+        && Ask(noon, false, [twoHours], [List(Every(210, nine), nine)], At(eleven)).Remaining is null);
 
     // With a wait, which may run past midnight.
     var gap = new CardGoal { Measure = "sinceLast", Compare = "atLeast", Target = 180 };
@@ -3252,6 +3329,14 @@ if (!OperatingSystem.IsWindows())
     TrackerItem Load(string item) => JsonSerializer.Deserialize<TrackerData>(
         $"{{\"v\":5,\"items\":[{{\"id\":\"a\",\"name\":\"X\"{item}}}]}}")!.Normalize().Items[0];
     string Save(TrackerItem item) => JsonSerializer.Serialize(item, VaultFileIo.Json);
+    ChecklistGoal Reload(Checklist list) =>
+        Load($",\"checklists\":{JsonSerializer.Serialize(new[] { list }, VaultFileIo.Json)}").Checklists![0].Goal!;
+    Check("an interval comes back as it was saved, within a week",
+        Reload(List(Every(90, ten), ten)) is { Deadline: ChecklistDeadline.Interval, Every: 90 } saved && saved.EveryFrom == ten
+        && Reload(List(Every(999999, ten), ten)).Every == ChecklistGoal.MaxEvery && Reload(List(Every(-5, ten), ten)).Every == 1);
+    Check("without a figure, or on a to-do, it is not one",
+        Reload(List(new ChecklistGoal { When = "interval", EveryFrom = ten }, ten)).Deadline == ChecklistDeadline.Today
+        && Reload(Todo(Every(90, ten), ten)).Deadline == ChecklistDeadline.Today);
     Check("an item without checklists writes nothing about them", !Save(Load("")).Contains("checklist"));
     var kept = Load($",\"checklists\":{JsonSerializer.Serialize(new[] { Todo(Before(3, yesterday, late: true), ten, null) }, VaultFileIo.Json)}");
     Check("a checklist comes back as it was saved",

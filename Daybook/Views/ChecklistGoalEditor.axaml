@@ -30,6 +30,14 @@
                            FormatString="0" Increment="1" ParsingNumberStyle="Integer"
                            Padding="4,4" Width="60" MinWidth="0" VerticalAlignment="Top"
                            ToolTip.Tip="Finish before this many more entries are logged" />
+            <NumericUpDown Name="EveryBox" IsVisible="{Binding IsByInterval}"
+                           Value="{Binding Every, Mode=TwoWay}"
+                           Minimum="1" Maximum="{Binding EveryMaximum}"
+                           ShowButtonSpinner="False" LostFocus="OnLogsLostFocus"
+                           FormatString="0" Increment="15" ParsingNumberStyle="Integer"
+                           Padding="4,4" Width="60" MinWidth="0" VerticalAlignment="Top"
+                           ToolTip.Tip="Finish once within each interval. It starts when the goal is turned on, or when this changes." />
+            <TextBlock Text="minutes" VerticalAlignment="Center" IsVisible="{Binding IsByInterval}" />
         </StackPanel>
 
         <TimePicker Name="ByBox" IsVisible="{Binding IsByTime}"
@@ -39,7 +47,15 @@
                 IsVisible="{Binding CanRestartCount}" Command="{Binding RestartCountCommand}"
                 ToolTip.Tip="Count from now again" />
 
+        <TextBlock Name="IntervalText" Classes="muted" Text="{Binding LineText}"
+                   IsVisible="{Binding IsByInterval}" />
+
+        <Button Name="ResetButton" Content="Reset" IsVisible="{Binding IsByInterval}"
+                Command="{Binding ResetIntervalCommand}"
+                ToolTip.Tip="Start over from now: clears the ticks, lateness and every count, and begins a full interval" />
+
         <CheckBox Name="LateBox" Content="Finishing late still counts"
+                  ToolTip.Tip="A late line can still be ticked"
                   IsVisible="{Binding HasDeadline}"
                   IsChecked="{Binding LateCounts, Mode=TwoWay}" />
 
