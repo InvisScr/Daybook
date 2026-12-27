@@ -82,9 +82,19 @@ files keep their original protection.
 ## Tracker
 
 Pick an item, press the button, and it is logged with a timestamp — plus an undo
-and an optional remark. Seven stat cards, today's log, hour-of-day and
-weekday distributions, and a month grid whose days open a detail view. Exports
-CSV; imports from Tracker Bro.
+and an optional remark. Stat cards, today's log, hour-of-day and weekday
+distributions, and a month grid whose days open a detail view. Exports CSV;
+imports from Tracker Bro.
+
+Any total, average, forecast or the time since the last entry can have a
+**goal**: click **Set goal** on its card and choose Under, At most, At least or
+(for totals) Exactly. "Midnight, usual, under 9" stops being met when an entry
+pushes the forecast to 9, and is met again once enough of the day has passed. The
+**All goals** card says how many are met, and whether all or any one is enough;
+**Goal remaining** and the tray menu count down when waiting is all it takes.
+Only a goal's **On** switch decides whether it counts. Hiding its card does not,
+and the list of goals never shows a current number, so you can keep a goal
+without watching the figure.
 
 The Tracker rail button opens a list of trackers, the way Notes opens a list of
 folders: one tracker per thing you are keeping count of, each with its own

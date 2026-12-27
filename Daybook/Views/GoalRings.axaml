@@ -1,0 +1,19 @@
+<!-- What a card draws over itself when its goal is met, or a limit is passed.
+     Laid over the card rather than inside it so the halo can spread past the
+     card's edge, and never in the way of a click meant for the card.
+
+     Two pairs rather than one whose colour changes: they answer to different
+     flags, and only one can be up at a time. -->
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Daybook.ViewModels"
+             x:Class="Daybook.Views.GoalRings"
+             x:DataType="vm:GoalViewModel"
+             IsHitTestVisible="False" ClipToBounds="False">
+    <Panel ClipToBounds="False">
+        <Border Name="MetHalo" Classes="goalHalo" IsVisible="{Binding ShowRing}" />
+        <Border Name="MetPulse" Classes="goalPulse" IsVisible="{Binding ShowRing}" />
+        <Border Name="OverHalo" Classes="goalHalo danger" IsVisible="{Binding ShowOverRing}" />
+        <Border Name="OverPulse" Classes="goalPulse danger" IsVisible="{Binding ShowOverRing}" />
+    </Panel>
+</UserControl>

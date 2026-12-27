@@ -353,17 +353,8 @@ public partial class TrackerView : UserControl
     /// <summary>Commits the tracker title when the box is left.</summary>
     private void OnTitleLostFocus(object? sender, RoutedEventArgs e) => Model?.CommitTitle();
 
-    /// <summary>
-    /// Settles an emptied goal box to zero once it is left.
-    ///
-    /// Only on the way out: clearing the field is the ordinary first step of
-    /// typing a new number, and refilling it with a zero under the cursor would
-    /// make it impossible to type into.
-    /// </summary>
-    private void OnGoalLostFocus(object? sender, RoutedEventArgs e) => Model?.CommitGoal();
-
-    /// <summary>Settles an emptied daily-goal box to zero — no goal — once it is left.</summary>
-    private void OnDailyGoalLostFocus(object? sender, RoutedEventArgs e) => Model?.CommitDailyGoal();
+    /// <summary>Lists the goals that are set, as they stand when the list opens.</summary>
+    private void OnGoalListOpening(object? sender, EventArgs e) => Model?.RefreshGoalList();
 
     /// <summary>Settles an emptied amount box back to one once it is left.</summary>
     private void OnEntryAmountLostFocus(object? sender, RoutedEventArgs e) =>

@@ -27,7 +27,15 @@ Environment.SetEnvironmentVariable("XDG_DATA_HOME", dataHome);
 // preferences and custom themes.
 Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", Path.Combine(dataHome, "config"));
 
-var outDir = Path.Combine(AppContext.BaseDirectory, "shots");
+// The two halves share nothing, so they can run side by side in two processes:
+// "--screens" for everything in this file, "--security" for the *Checks files,
+// or "--security-1" to "--security-3" for a third of those. With none of them,
+// everything runs, one after the other.
+var screensOnly = args.Contains("--screens");
+var securityPart = Enumerable.Range(1, 3).FirstOrDefault(n => args.Contains($"--security-{n}"));
+var securityOnly = securityPart > 0 || args.Contains("--security");
+
+var outDir = Path.Combine(AppContext.BaseDirectory, securityOnly ? $"shots-security-{securityPart}" : "shots");
 Directory.CreateDirectory(outDir);
 
 // Wipe the previous run's PNGs. Shots are numbered in the order they are taken,
@@ -46,6 +54,23 @@ AppBuilder.Configure<App>()
 
 var errors = new List<string>();
 var shot = 0;
+
+int Report()
+{
+    Directory.Delete(dataHome, true);
+
+    Console.WriteLine(errors.Count == 0
+        ? $"\nALL PASSED — {shot} screenshots in {outDir}"
+        : $"\n{errors.Count} FAILURE(S): {string.Join(", ", errors)}");
+
+    return errors.Count == 0 ? 0 : 1;
+}
+
+if (securityOnly)
+{
+    SecurityChecks.Run(dataHome, (label, passed) => Check(label, passed), securityPart);
+    return Report();
+}
 
 void Pump()
 {
@@ -4394,8 +4419,39 @@ if (entry is not null)
 
     Check("an empty tracker shows no entries today", !tracker.HasEntriesToday);
     Check("and nothing to count", tracker.CountValue == 0);
-    Check("and the whole goal remaining", tracker.GoalRemainingText == "1h 0m 0s",
-        tracker.GoalRemainingText);
+    Check("and no goal nobody set",
+        tracker.GoalRemainingText == "No goals" && tracker.GoalMetText == "No goals"
+        && tracker.Goals.All(g => !g.HasGoal && g.LineText == "Set goal"), tracker.GoalRemainingText);
+
+    // The rings drawn for one goal, found by the goal they are bound to.
+    Border? GoalRing(GoalViewModel goal, string name) => trackerWindow.GetVisualDescendants()
+        .OfType<Daybook.Views.GoalRings>().Where(v => ReferenceEquals(v.DataContext, goal))
+        .SelectMany(v => v.GetVisualDescendants().OfType<Border>()).FirstOrDefault(b => b.Name == name);
+
+    // The goal line at the foot of the card showing a goal.
+    Daybook.Views.GoalLine GoalLineOf(GoalViewModel goal) => trackerWindow.GetVisualDescendants()
+        .OfType<Daybook.Views.GoalLine>().First(v => ReferenceEquals(v.DataContext, goal));
+
+    // Opens a goal's popup from its card, the way a click does. The contents
+    // only resolve their bindings once shown.
+    (Flyout Popup, Control Editor) OpenGoal(GoalViewModel goal)
+    {
+        var button = GoalLineOf(goal).GetVisualDescendants().OfType<Button>().First(b => b.Name == "GoalButton");
+        var popup = (Flyout)button.Flyout!;
+        popup.ShowAt(button);
+        Pump();
+        return (popup, (Control)popup.Content!);
+    }
+
+    T Part<T>(Control editor, string name) where T : Control =>
+        editor.GetVisualDescendants().OfType<T>().First(c => c.Name == name);
+
+    var todayGoal = tracker.GoalFor("total:today");
+    var gapGoal = tracker.SinceLastGoal;
+    gapGoal.Hours = 1;
+    Pump();
+    Check("an interval goal starts with the whole of it remaining",
+        tracker.GoalRemainingText == "1h 0m 0s", tracker.GoalRemainingText);
 
     // ---- Logging, through the real button ----
     var logButton = trackerWindow.GetVisualDescendants().OfType<Button>()
@@ -4582,35 +4638,33 @@ if (entry is not null)
             tracker.CountText == "2 L", tracker.CountText);
 
         // ---- Two goals, two rings, neither driving the other ----
-        var dailyPulse = trackerWindow.GetVisualDescendants().OfType<Border>()
-            .FirstOrDefault(b => b.Name == "DailyGoalPulse");
-        var intervalPulse = trackerWindow.GetVisualDescendants().OfType<Border>()
-            .FirstOrDefault(b => b.Name == "GoalPulse");
+        var dailyPulse = GoalRing(todayGoal, "MetPulse");
+        var intervalPulse = GoalRing(gapGoal, "MetPulse");
 
         Check("both goal rings exist", dailyPulse is not null && intervalPulse is not null);
-        Check("no daily goal, no ring", tracker.IsDailyGoalReached == false);
-        Check("and the card says so", tracker.DailyProgressText == "No daily goal",
-            tracker.DailyProgressText);
+        Check("no daily goal, no ring", todayGoal.IsCelebrated == false);
+        Check("and the card says so", todayGoal.LineText == "Set goal", todayGoal.LineText);
 
         // Today holds 2 so far. A goal of 10 is out of reach; 2 is met.
-        tracker.DailyGoal = 10m;
+        todayGoal.Target = 10m;
         Pump();
-        Check("a daily goal out of reach does not ring", !tracker.IsDailyGoalReached);
-        Check("and the card shows the progress toward it",
-            tracker.DailyProgressText == "2 of 10 today", tracker.DailyProgressText);
+        Check("a daily goal out of reach does not ring", !todayGoal.IsCelebrated);
+        Check("and the card shows the goal, in the item's unit, and that it is not met",
+            todayGoal.LineText == "At least 10 L" && todayGoal.StateText == "Not met",
+            $"{todayGoal.LineText} / {todayGoal.StateText}");
         Check("its ring is hidden", dailyPulse?.IsVisible == false);
 
         // Set an interval goal far in the future, so the two flags are being
         // driven from genuinely different places.
-        tracker.GoalDays = 5;
+        gapGoal.Days = 5;
         Pump();
-        Check("a fresh interval goal is not reached", !tracker.IsGoalReached);
+        Check("a fresh interval goal is not reached", !gapGoal.IsMet);
 
-        tracker.DailyGoal = 2m;
+        todayGoal.Target = 2m;
         Pump();
-        Check("a daily goal that is met rings", tracker.IsDailyGoalReached);
+        Check("a daily goal that is met rings", todayGoal.IsCelebrated);
         Check("and its ring is shown", dailyPulse?.IsVisible == true);
-        Check("without touching the interval goal", !tracker.IsGoalReached);
+        Check("without touching the interval goal", !gapGoal.IsMet);
         Check("whose ring stays hidden", intervalPulse?.IsVisible == false);
         cardScroll?.SetCurrentValue(ScrollViewer.OffsetProperty, new Vector(0, 0));
         Pump();
@@ -4618,13 +4672,13 @@ if (entry is not null)
 
         // And the other direction: an elapsed interval goal must not light the
         // daily card.
-        tracker.DailyGoal = 100m;
-        tracker.GoalDays = 0;
-        tracker.GoalHours = 0;
-        tracker.GoalMinutes = 0;
+        todayGoal.Target = 100m;
+        gapGoal.Days = 0;
+        gapGoal.Hours = 0;
+        gapGoal.Minutes = 0;
         Pump();
-        Check("clearing the interval goal leaves no interval ring", !tracker.IsGoalReached);
-        Check("and the unreachable daily goal is dark again", !tracker.IsDailyGoalReached);
+        Check("clearing the interval goal leaves no interval ring", !gapGoal.IsMet);
+        Check("and the unreachable daily goal is dark again", !todayGoal.IsCelebrated);
 
         // ---- A unit is not required to have a daily goal ----
         tracker.Unit = "";
@@ -4636,112 +4690,103 @@ if (entry is not null)
         Check("and the rows drop their amount column",
             tracker.TodayLog.All(r => !r.HasUnit));
 
-        tracker.DailyGoal = 2m;
+        todayGoal.Target = 2m;
         Pump();
         Check("an item that only counts can still reach a daily goal",
-            tracker.IsDailyGoalReached);
+            todayGoal.IsCelebrated);
         Check("counting its entries as one apiece",
-            tracker.DailyProgressText == "2 of 2 today", tracker.DailyProgressText);
+            todayGoal.LineText == "At least 2" && todayGoal.StateText == "Met", todayGoal.LineText);
 
         // ---- The three readings of a daily goal ----
         //
         // Two entries are logged, so a goal of 2 sits exactly on the boundary
         // and every reading has something different to say about it.
         {
-            var overPulse = trackerWindow.GetVisualDescendants().OfType<Border>()
-                .FirstOrDefault(b => b.Name == "DailyGoalOverPulse");
+            var overPulse = GoalRing(todayGoal, "OverPulse");
             Check("the warning ring exists", overPulse is not null);
 
-            DailyGoalKindOption Reading(DailyGoalKind k) =>
-                tracker.DailyGoalKinds.Single(o => o.Kind == k);
+            GoalComparisonOption Reading(GoalComparison k) =>
+                todayGoal.Comparisons.Single(o => o.Comparison == k);
 
-            Check("the picker offers all three readings", tracker.DailyGoalKinds.Count == 3);
-            Check("and starts on at least",
-                tracker.DailyGoalReading.Kind == DailyGoalKind.AtLeast);
+            Check("a total offers all four comparisons", todayGoal.Comparisons.Count == 4);
+            Check("and the others leave out exactly",
+                tracker.Goals.Where(g => g.Measure.Kind != GoalMeasureKind.Total)
+                    .All(g => g.Comparisons.Count == 3));
+            Check("and starts on at least", todayGoal.Comparison.Comparison == GoalComparison.AtLeast);
 
             // At least 2, with 2 logged: met, and no ceiling to break.
-            tracker.DailyGoal = 2m;
+            todayGoal.Target = 2m;
             Pump();
-            Check("at least: the boundary counts as reached", tracker.IsDailyGoalReached);
-            Check("and nothing is exceeded", !tracker.IsDailyGoalExceeded);
+            Check("at least: the boundary counts as reached", todayGoal.IsCelebrated);
+            Check("and nothing is exceeded", !todayGoal.IsExceeded);
             Check("so the warning ring stays dark", overPulse?.IsVisible == false);
 
             // At most 2, with 2 logged: within, so neither ring.
-            tracker.DailyGoalReading = Reading(DailyGoalKind.AtMost);
+            todayGoal.Comparison = Reading(GoalComparison.AtMost);
             Pump();
-            Check("at most: sitting on the limit is not an achievement",
-                !tracker.IsDailyGoalReached);
-            Check("nor a breach", !tracker.IsDailyGoalExceeded);
+            Check("at most: sitting on the limit is met, but not an achievement",
+                todayGoal.IsMet && !todayGoal.IsCelebrated);
+            Check("nor a breach", !todayGoal.IsExceeded);
             Check("so neither ring shows",
                 dailyPulse?.IsVisible == false && overPulse?.IsVisible == false);
             Check("and the choice reached the item",
-                tracker.ActiveItem.DailyGoalReading == DailyGoalKind.AtMost);
+                tracker.ActiveItem.Goals!.Single(g => g.Measure == "total:today").Comparison == GoalComparison.AtMost);
 
             // One more entry puts it over.
             tracker.LogCommand.Execute(null);
             Pump();
-            Check("at most: going past the limit is a breach", tracker.IsDailyGoalExceeded);
-            Check("but never an achievement", !tracker.IsDailyGoalReached);
+            Check("at most: going past the limit is a breach", todayGoal.IsExceeded);
+            Check("but never an achievement", !todayGoal.IsCelebrated);
             Check("the warning ring shows", overPulse?.IsVisible == true);
             Check("and the celebratory one does not", dailyPulse?.IsVisible == false);
             Capture(trackerWindow, "tracker-daily-limit-exceeded");
 
-            // The card is a fixed 94px and this one now stacks a drop-down, a
-            // spinner and a caption. The caption is the thing that falls off the
-            // bottom, and it does so silently — the WrapPanel clips rather than
-            // growing, so nothing else on screen looks wrong.
-            var goalBox = trackerWindow.GetVisualDescendants().OfType<NumericUpDown>()
-                .FirstOrDefault(n => n.Name == "DailyGoalBox");
-            var goalCard = goalBox?.GetVisualAncestors().OfType<Border>()
-                .FirstOrDefault(b => b.Classes.Contains("card"));
-            var progress = trackerWindow.GetVisualDescendants().OfType<TextBlock>()
-                .FirstOrDefault(t => t.Text == tracker.DailyProgressText);
-
-            Check("the goal card and its caption are findable",
-                goalCard is not null && progress is not null);
-
-            if (goalCard is not null && progress is not null)
-            {
-                var origin = progress.TranslatePoint(default, goalCard) ?? default;
-                var captionBottom = origin.Y + progress.Bounds.Height;
-                Check("the progress caption fits inside its card",
-                    captionBottom <= goalCard.Bounds.Height,
-                    $"caption ends at {captionBottom:F0} of {goalCard.Bounds.Height:F0}");
-            }
+            // The fullest card there is: a drop-down, the number, the goal and
+            // whether it is met. Cards clip rather than grow, so a last line
+            // that does not fit is lost without anything else looking wrong.
+            var state = GoalLineOf(todayGoal).GetVisualDescendants().OfType<TextBlock>()
+                .First(t => t.Name == "GoalState");
+            var goalCard = state.GetVisualAncestors().OfType<Border>()
+                .First(b => b.Classes.Contains("stat"));
+            var stateBottom = state.TranslatePoint(new Point(0, state.Bounds.Height), goalCard)?.Y ?? 999;
+            Check("the last line of the fullest card sits inside its padding",
+                state.Text == "Not met" && stateBottom <= goalCard.Bounds.Height - goalCard.Padding.Bottom + 0.5,
+                $"\"{state.Text}\" ends at {stateBottom:F1} of {goalCard.Bounds.Height:F0}, padding {goalCard.Padding.Bottom}");
+            Check("and the card's text is the size it always was",
+                state.FontSize == 12
+                && goalCard.GetVisualDescendants().OfType<TextBlock>().First(t => t.Classes.Contains("stat")).FontSize == 24);
 
             // Exactly 3, now that three are logged.
-            tracker.DailyGoalReading = Reading(DailyGoalKind.Exactly);
-            tracker.DailyGoal = 3m;
+            todayGoal.Comparison = Reading(GoalComparison.Exactly);
+            todayGoal.Target = 3m;
             Pump();
-            Check("exactly: landing on the figure is met", tracker.IsDailyGoalReached);
-            Check("and is not an overshoot", !tracker.IsDailyGoalExceeded);
+            Check("exactly: landing on the figure is met", todayGoal.IsCelebrated);
+            Check("and is not an overshoot", !todayGoal.IsExceeded);
 
-            tracker.DailyGoal = 2m;
+            todayGoal.Target = 2m;
             Pump();
-            Check("exactly: past the figure is no longer met", !tracker.IsDailyGoalReached);
-            Check("and counts as an overshoot", tracker.IsDailyGoalExceeded);
+            Check("exactly: past the figure is no longer met", !todayGoal.IsCelebrated);
+            Check("and counts as an overshoot", todayGoal.IsExceeded);
 
             // The reading survives a reload from disk.
             var goalStore = new TrackerStore(trackerDir);
             var goalReloaded = goalStore.OpenUnprotected(goalStore.ReadFile(tracker.FilePath));
             Check("the reading reached the file",
-                goalReloaded.ActiveItem.DailyGoalReading == DailyGoalKind.Exactly);
+                goalReloaded.ActiveItem.Goals!.Single(g => g.Measure == "total:today").Comparison == GoalComparison.Exactly);
 
             // ---- Acknowledging the daily card ----
             //
             // Entered with three logged against "exactly 2", so the warning ring
             // is up and the card has something to silence.
             Check("the warning ring is up to be acknowledged", overPulse?.IsVisible == true);
-            Check("and the menu is live", tracker.CanAcknowledgeDaily);
+            Check("and the menu is live", todayGoal.CanAcknowledge);
 
             // The menu itself, not just the command behind it — a mistyped
             // binding path fails silently and leaves a menu item that does
             // nothing. Opened rather than inspected in place: a flyout's items
             // only get a data context, and therefore only resolve their
             // bindings, once it is shown.
-            var goalCardBorder = trackerWindow.GetVisualDescendants().OfType<NumericUpDown>()
-                .FirstOrDefault(n => n.Name == "DailyGoalBox")
-                ?.GetVisualAncestors().OfType<Border>()
+            var goalCardBorder = GoalLineOf(todayGoal).GetVisualAncestors().OfType<Border>()
                 .FirstOrDefault(b => b.ContextFlyout is not null);
             var dailyFlyout = goalCardBorder?.ContextFlyout as MenuFlyout;
             var dailyMenu = dailyFlyout?.Items.OfType<MenuItem>().FirstOrDefault();
@@ -4754,66 +4799,66 @@ if (entry is not null)
                 dailyFlyout.ShowAt(goalCardBorder);
                 Pump();
                 Check("whose bindings resolve when it opens",
-                    ReferenceEquals(dailyMenu?.Command, tracker.AcknowledgeDailyGoalCommand));
+                    ReferenceEquals(dailyMenu?.Command, todayGoal.AcknowledgeCommand));
                 Check("and which offers itself while there is a ring to silence",
                     dailyMenu?.IsEnabled == true);
                 dailyFlyout.Hide();
                 Pump();
             }
 
-            tracker.AcknowledgeDailyGoalCommand.Execute(null);
+            todayGoal.AcknowledgeCommand.Execute(null);
             Pump();
             Check("acknowledging puts the warning ring away", overPulse?.IsVisible == false);
-            Check("and greys the menu out", !tracker.CanAcknowledgeDaily);
+            Check("and greys the menu out", !todayGoal.CanAcknowledge);
 
             // The point of keeping the state and the ring apart: the tracker
             // must not start claiming the limit is fine because it was dismissed.
-            Check("but the limit is still exceeded", tracker.IsDailyGoalExceeded);
+            Check("but the limit is still exceeded", todayGoal.IsExceeded);
             Check("and the caption still says so",
-                tracker.DailyProgressText == "3 of 2 today", tracker.DailyProgressText);
+                todayGoal.StateText == "Not met", todayGoal.StateText);
 
             // A dismissal covers the episode, not the day. Move the total off
             // the breach and back onto it: the ring has to come back.
-            tracker.DailyGoal = 5m;
+            todayGoal.Target = 5m;
             Pump();
             Check("dropping below the limit clears the dismissal too",
-                !tracker.IsDailyGoalExceeded && !tracker.CanAcknowledgeDaily);
+                !todayGoal.IsExceeded && !todayGoal.CanAcknowledge);
 
-            tracker.DailyGoal = 2m;
+            todayGoal.Target = 2m;
             Pump();
             Check("and going over again rings a second time",
-                tracker.IsDailyGoalExceeded && overPulse?.IsVisible == true);
+                todayGoal.IsExceeded && overPulse?.IsVisible == true);
 
             // The two rings share one dismissal, which is only safe because a
             // card cannot show both. Silence the blue one, then overshoot: the
             // met flag passes through false on the way, dropping the dismissal,
             // so the red one is not swallowed with it.
-            tracker.DailyGoal = 3m;
+            todayGoal.Target = 3m;
             Pump();
-            Check("landing on exactly three is met", tracker.IsDailyGoalReached);
+            Check("landing on exactly three is met", todayGoal.IsCelebrated);
 
-            tracker.AcknowledgeDailyGoalCommand.Execute(null);
+            todayGoal.AcknowledgeCommand.Execute(null);
             Pump();
             Check("which can be acknowledged as well", dailyPulse?.IsVisible == false);
 
             tracker.LogCommand.Execute(null);
             Pump();
             Check("overshooting an acknowledged goal still warns",
-                tracker.IsDailyGoalExceeded && overPulse?.IsVisible == true);
+                todayGoal.IsExceeded && overPulse?.IsVisible == true);
 
             // Put the fixture back: undo both entries and return to at least.
             tracker.UndoLastCommand.Execute(null);
             tracker.UndoLastCommand.Execute(null);
-            tracker.DailyGoalReading = Reading(DailyGoalKind.AtLeast);
+            todayGoal.Comparison = Reading(GoalComparison.AtLeast);
             Pump();
             Check("back to two entries", tracker.CountValue == 2, tracker.CountValue.ToString());
         }
 
-        tracker.DailyGoal = 0m;
+        todayGoal.Target = null;
         Pump();
         Check("clearing the daily goal puts the card back",
-            !tracker.IsDailyGoalReached && tracker.DailyProgressText == "No daily goal");
-        Check("and clears the warning too", !tracker.IsDailyGoalExceeded);
+            !todayGoal.IsCelebrated && todayGoal.LineText == "Set goal");
+        Check("and clears the warning too", !todayGoal.IsExceeded);
 
         // The amount box keeps its value while hidden, so an item with no unit
         // must ignore it rather than log whatever was last typed against a
@@ -4886,8 +4931,8 @@ if (entry is not null)
         tracker.ActiveItem.Name == "Tea", tracker.ActiveItem.Name);
     Check("the log button follows the new active item",
         tracker.LogButtonText == "Log Tea", tracker.LogButtonText);
-    Check("import loads the new item's goal", tracker.GoalHours == 1 && tracker.GoalMinutes == 30,
-        $"{tracker.GoalHours}h {tracker.GoalMinutes}m");
+    Check("import loads the new item's goal", gapGoal.Hours == 1 && gapGoal.Minutes == 30,
+        $"{gapGoal.Hours}h {gapGoal.Minutes}m");
 
     // The entry logged a moment ago is gone; only the imported history remains.
     // Checked against the total across every item, not the active item's count:
@@ -4921,8 +4966,8 @@ if (entry is not null)
     Pump();
     Check("switching items shows only that item's entries",
         tracker.CountValue == 0, tracker.CountValue.ToString());
-    Check("and its own goal", tracker.GoalMinutes == 45,
-        $"{tracker.GoalHours}h {tracker.GoalMinutes}m");
+    Check("and its own goal", gapGoal.Minutes == 45,
+        $"{gapGoal.Hours}h {gapGoal.Minutes}m");
     Check("all-time count is per item",
         TrackerStats.Total(afterImport.LogsFor(tracker.ActiveItem.Id), StatWindow.AllTime,
             DateTimeOffset.Now) == 1);
@@ -5100,13 +5145,13 @@ if (entry is not null)
         Check("another item still shows the card hidden on the first",
             tracker.ShowSinceLastCard && sinceLast.IsShown);
 
-        var dailyCard = tracker.Cards.First(c => c.Key == "dailyGoal");
-        dailyCard.IsShown = false;
+        var projectionTick = tracker.Cards.First(c => c.Key == "projection");
+        projectionTick.IsShown = false;
         Pump();
         Check("hiding a card on the second item hides it there",
-            !tracker.ShowDailyGoalCard);
+            !tracker.ShowProjectionCard);
         Check("and only there",
-            HiddenOnDisk(otherItem.Id)?.SequenceEqual(new[] { "dailyGoal" }) == true
+            HiddenOnDisk(otherItem.Id)?.SequenceEqual(new[] { "projection" }) == true
             && HiddenOnDisk(cardsItem.Id)?.SequenceEqual(new[] { "sinceLast" }) == true,
             $"{string.Join(",", HiddenOnDisk(otherItem.Id) ?? new List<string>())} | "
             + string.Join(",", HiddenOnDisk(cardsItem.Id) ?? new List<string>()));
@@ -5114,9 +5159,9 @@ if (entry is not null)
         tracker.ActiveItem = cardsItem;
         Pump();
         Check("coming back finds the first item's choice as it was",
-            !tracker.ShowSinceLastCard && tracker.ShowDailyGoalCard);
+            !tracker.ShowSinceLastCard && tracker.ShowProjectionCard);
         Check("and the picker's ticks follow the item",
-            !sinceLast.IsShown && dailyCard.IsShown);
+            !sinceLast.IsShown && projectionTick.IsShown);
 
         // The drawn card, not just the property: a notification that was never
         // raised leaves the binding showing the previous item's state.
@@ -5128,7 +5173,7 @@ if (entry is not null)
         tracker.ActiveItem = otherItem;
         Pump();
         Check("and flips back with the item", sinceLastDrawn?.IsEffectivelyVisible == true);
-        dailyCard.IsShown = true;
+        projectionTick.IsShown = true;
         Pump();
         Check("showing it again leaves the item with no field at all",
             HiddenOnDisk(otherItem.Id) is null);
@@ -5530,20 +5575,19 @@ if (entry is not null)
 
     // ---- Clearing a goal box, which is how you start retyping one ----
     {
-        // Selected by name, not by being "the NumericUpDowns on screen": the
-        // amount box and the daily-goal box are spinners too, and shape-matching
-        // silently picked them up the moment they existed.
+        var (gapPopup, gapEditor) = OpenGoal(gapGoal);
+        double Stored() => tracker.ActiveItem.Goals?.FirstOrDefault(g => g.Measure == "sinceLast")?.Target ?? 0;
         var goalBoxNames = new[] { "GoalDaysBox", "GoalHoursBox", "GoalMinutesBox" };
-        var goalBoxes = trackerWindow.GetVisualDescendants().OfType<NumericUpDown>()
+        var goalBoxes = gapEditor.GetVisualDescendants().OfType<NumericUpDown>()
             .Where(n => n.Name is not null && goalBoxNames.Contains(n.Name))
             .ToList();
         Check("all three goal fields are present", goalBoxes.Count == 3, $"{goalBoxes.Count}");
 
-        tracker.GoalHours = 2;
-        tracker.GoalMinutes = 15;
+        gapGoal.Hours = 2;
+        gapGoal.Minutes = 15;
         Pump();
         Check("the goal reads back from the fields",
-            tracker.ActiveItem.GoalMinutes == 135, tracker.ActiveItem.GoalMinutes.ToString());
+            Stored() == 135, Stored().ToString());
 
         // Driven through the control, not the view model. Emptying the box sets
         // NumericUpDown.Value to null, and the failure is in *converting* that
@@ -5562,22 +5606,22 @@ if (entry is not null)
         Check("clearing the hours field does not raise a binding error",
             goalBoxes.All(b => !DataValidationErrors.GetHasErrors(b)));
         Check("and an empty field counts as zero",
-            tracker.ActiveItem.GoalMinutes == 15, tracker.ActiveItem.GoalMinutes.ToString());
+            Stored() == 15, Stored().ToString());
         Check("while the box itself stays empty to type into",
-            hoursBox.Value is null && tracker.GoalHours is null);
+            hoursBox.Value is null && gapGoal.Hours is null);
 
         minutesBox.Value = null;
         Pump();
         Check("clearing both raises no error either",
             !DataValidationErrors.GetHasErrors(minutesBox));
-        Check("clearing both leaves no goal at all", tracker.ActiveItem.GoalMinutes == 0);
+        Check("clearing both leaves no goal at all", Stored() == 0);
 
         // Leaving the field settles it, so it does not sit blank afterwards.
-        tracker.CommitGoal();
+        gapGoal.SettleTime();
         Pump();
         Check("leaving an empty field settles it to zero",
-            tracker.GoalDays == 0 && tracker.GoalHours == 0 && tracker.GoalMinutes == 0,
-            $"{tracker.GoalDays} / {tracker.GoalHours} / {tracker.GoalMinutes}");
+            gapGoal.Days == 0 && gapGoal.Hours == 0 && gapGoal.Minutes == 0,
+            $"{gapGoal.Days} / {gapGoal.Hours} / {gapGoal.Minutes}");
         Check("and the boxes show the zero too",
             daysBox.Value == 0 && hoursBox.Value == 0 && minutesBox.Value == 0);
 
@@ -5587,14 +5631,14 @@ if (entry is not null)
         hoursBox.Value = 2.5m;
         Pump();
         Check("a fractional hour is corrected rather than silently truncated",
-            hoursBox.Value == 2 && tracker.GoalHours == 2, hoursBox.Value?.ToString());
+            hoursBox.Value == 2 && gapGoal.Hours == 2, hoursBox.Value?.ToString());
 
         minutesBox.Value = 45.9m;
         Pump();
         Check("and so is a fractional minute",
             minutesBox.Value == 45, minutesBox.Value?.ToString());
         Check("the stored goal follows the corrected fields",
-            tracker.ActiveItem.GoalMinutes == 165, tracker.ActiveItem.GoalMinutes.ToString());
+            Stored() == 165, Stored().ToString());
 
         Check("the fields are rendered without a decimal place",
             hoursBox.FormatString == "0" && minutesBox.FormatString == "0");
@@ -5605,7 +5649,7 @@ if (entry is not null)
         minutesBox.Value = 30;
         Pump();
         Check("and the goal can be set again afterwards",
-            tracker.ActiveItem.GoalMinutes == 90);
+            Stored() == 90);
 
         // ---- Goals measured in months and years ----
         //
@@ -5630,8 +5674,8 @@ if (entry is not null)
         minutesBox.Value = 0;
         Pump();
         Check("a one-year goal is stored intact",
-            tracker.ActiveItem.GoalMinutes == 365 * 24 * 60,
-            tracker.ActiveItem.GoalMinutes.ToString());
+            Stored() == 365 * 24 * 60,
+            Stored().ToString());
 
         // The split has to survive reopening the item, or a long goal reads
         // back as a different one next time. Driven by switching items and
@@ -5648,28 +5692,28 @@ if (entry is not null)
         minutesBox.Value = 25;
         Pump();
         Check("a 90d 3h 25m goal is stored as one number",
-            goalItem.GoalMinutes == 90 * 24 * 60 + 3 * 60 + 25,
-            goalItem.GoalMinutes.ToString());
+            Stored() == 90 * 24 * 60 + 3 * 60 + 25,
+            Stored().ToString());
 
         tracker.ActiveItem = otherItem;
         Pump();
         tracker.ActiveItem = goalItem;
         Pump();
         Check("and splits back across the three fields when the item reopens",
-            tracker.GoalDays == 90 && tracker.GoalHours == 3 && tracker.GoalMinutes == 25,
-            $"{tracker.GoalDays}d {tracker.GoalHours}h {tracker.GoalMinutes}m");
+            gapGoal.Days == 90 && gapGoal.Hours == 3 && gapGoal.Minutes == 25,
+            $"{gapGoal.Days}d {gapGoal.Hours}h {gapGoal.Minutes}m");
 
         // Past the ceiling the value is clamped, not wrapped. Assigning the
         // view-model property directly rather than the box, because the box
         // enforces its own Maximum and so cannot deliver an over-large value —
         // a hand-edited file can.
-        tracker.GoalDays = TrackerData.MaxGoalDays + 500;
+        gapGoal.Days = TrackerData.MaxGoalDays + 500;
         Pump();
         Check("a goal past the ceiling is clamped rather than wrapped",
-            tracker.ActiveItem.GoalMinutes == TrackerData.MaxGoalMinutes,
-            tracker.ActiveItem.GoalMinutes.ToString());
+            Stored() == TrackerData.MaxGoalMinutes,
+            Stored().ToString());
         Check("and the clamp never produces a negative interval",
-            tracker.ActiveItem.GoalMinutes > 0);
+            Stored() > 0);
 
         // "Time since last" and "Goal remaining" share one formatter, which has
         // no ceiling of its own — the point of the question that started this.
@@ -5682,8 +5726,11 @@ if (entry is not null)
         minutesBox.Value = 30;
         Pump();
         Check("and a short goal still works after all that",
-            tracker.ActiveItem.GoalMinutes == 90,
-            tracker.ActiveItem.GoalMinutes.ToString());
+            Stored() == 90,
+            Stored().ToString());
+
+        gapPopup.Hide();
+        Pump();
     }
 
     // ---- The goal-reached pulse ----
@@ -5693,14 +5740,14 @@ if (entry is not null)
 
         // A goal that has not elapsed yet: nothing should be pulsing.
         tracker.LogCommand.Execute(null);
-        tracker.GoalHours = 2;
-        tracker.GoalMinutes = 0;
+        gapGoal.Hours = 2;
+        gapGoal.Minutes = 0;
         Pump();
 
         Check("a goal still running is not marked reached", !tracker.IsGoalReached);
         Check("and neither ring is shown",
             Ring("GoalPulse")?.IsVisible == false && Ring("GoalHalo")?.IsVisible == false);
-        Check("the goal-met card says not yet", tracker.GoalMetText == "Not yet", tracker.GoalMetText);
+        Check("the goal-met card says not yet", tracker.GoalMetText == "0 of 1", tracker.GoalMetText);
         Check("and is not ringing either",
             Ring("GoalMetPulse")?.IsVisible == false && Ring("GoalMetHalo")?.IsVisible == false);
 
@@ -5718,7 +5765,7 @@ if (entry is not null)
             Ring("GoalPulse")?.IsHitTestVisible == false
             && Ring("GoalHalo")?.IsHitTestVisible == false);
 
-        Check("the goal-met card says yes", tracker.GoalMetText == "Yes", tracker.GoalMetText);
+        Check("the goal-met card says yes", tracker.GoalMetText == "1 of 1", tracker.GoalMetText);
         Check("and rings with the countdown card",
             Ring("GoalMetPulse")?.IsVisible == true && Ring("GoalMetHalo")?.IsVisible == true);
         Check("its rings do not intercept clicks either",
@@ -5741,7 +5788,7 @@ if (entry is not null)
                 good != accent && Brush("GoalPulse") == accent, $"{good} vs {accent}");
 
             var answer = trackerWindow.GetVisualDescendants().OfType<TextBlock>()
-                .FirstOrDefault(t => t.Classes.Contains("met"));
+                .FirstOrDefault(t => t.Name == "GoalSummaryText" && t.Classes.Contains("met"));
             Check("and the yes is in it too",
                 (answer?.Foreground as ISolidColorBrush)?.Color == good,
                 $"{(answer?.Foreground as ISolidColorBrush)?.Color}");
@@ -5784,10 +5831,7 @@ if (entry is not null)
         // only resolve their bindings once shown, and a mistyped command path
         // would otherwise leave a menu item that silently does nothing.
         {
-            var metCard = trackerWindow.GetVisualDescendants().OfType<TextBlock>()
-                .FirstOrDefault(t => t.Text == "Goal met")
-                ?.GetVisualAncestors().OfType<Border>()
-                .FirstOrDefault(b => b.ContextFlyout is not null);
+            var metCard = Ring("GoalSummaryCard");
             var metFlyout = metCard?.ContextFlyout as MenuFlyout;
             var metMenu = metFlyout?.Items.OfType<MenuItem>().FirstOrDefault();
             Check("the goal-met card carries an Acknowledge menu",
@@ -5860,11 +5904,11 @@ if (entry is not null)
             Check("without pretending the goal is not due", tracker.IsGoalReached);
             Check("and the goal-met card is silenced with it",
                 Ring("GoalMetPulse")?.IsVisible == false && Ring("GoalMetHalo")?.IsVisible == false);
-            Check("while still saying yes", tracker.GoalMetText == "Yes", tracker.GoalMetText);
+            Check("while still saying yes", tracker.GoalMetText == "1 of 1", tracker.GoalMetText);
             Capture(trackerWindow, "tracker-goal-acknowledged");
             Check("and the countdown still reads as reached",
-                tracker.GoalRemainingText == "0s", tracker.GoalRemainingText);
-            Check("the daily card is untouched by it", !tracker.ShowDailyGoalRing);
+                tracker.GoalRemainingText == "Met", tracker.GoalRemainingText);
+            Check("the goal's own card keeps its ring: it is a separate dismissal", gapGoal.ShowRing);
 
             // The dismissal is per item. Coffee is the item being logged into
             // here; the other one came across in the same import.
@@ -5918,7 +5962,7 @@ if (entry is not null)
         Check("logging clears the reached state", !tracker.IsGoalReached);
         Check("and the rings go away", Ring("GoalPulse")?.IsVisible == false);
         Check("the goal-met card goes back to not yet",
-            tracker.GoalMetText == "Not yet" && Ring("GoalMetPulse")?.IsVisible == false,
+            tracker.GoalMetText == "0 of 1" && Ring("GoalMetPulse")?.IsVisible == false,
             tracker.GoalMetText);
 
         // A dismissal does not outlive the thing it dismissed: the goal comes
@@ -5932,6 +5976,212 @@ if (entry is not null)
 
         // Back to just the imported entry, for the checks that follow.
         tracker.UndoLastCommand.Execute(null);
+        Pump();
+    }
+
+    // ---- A goal on the midnight forecast ----
+    //
+    // The goal this was built for: under a figure, broken by logging, and met
+    // again once enough of the day has gone by.
+    {
+        var ticking = tracker.IsTicking;
+        var realClock = tracker.Clock;
+        var item = tracker.ActiveItem;
+        var keptGoals = item.Goals;
+        var day = new DateTimeOffset(DateTimeOffset.Now.Date.AddDays(20), DateTimeOffset.Now.Offset);
+        void At(DateTimeOffset when)
+        {
+            tracker.Clock = () => when;
+            tracker.Activate();
+            Pump();
+        }
+        List<CardGoal>? OnDisk() => reloadStore.OpenUnprotected(reloadStore.ReadFile(tracker.FilePath))
+            .Items.First(i => i.Id == item.Id).Goals;
+
+        // Nine a day over the last four weeks, all of it logged at 8pm.
+        At(day.AddHours(-4));
+        tracker.LogEntry(252);
+        At(day.AddHours(14));
+        gapGoal.IsOn = false;
+
+        foreach (var method in new[] { ProjectionMethod.UsualDay, ProjectionMethod.AtThisRate })
+        {
+            tracker.ProjectionChoice = tracker.ProjectionChoices.First(c => c.Method == method);
+            Pump();
+            var goal = tracker.ProjectionGoal;
+            var (popup, editor) = OpenGoal(goal);
+            Check($"{goal.Label}: the popup opens on Under", goal.Comparison.Comparison == GoalComparison.Under);
+
+            var target = Part<NumericUpDown>(editor, "TargetBox");
+            target.Value = 9.5m;
+            Pump();
+            Check($"{goal.Label}: typing a number sets and saves the goal",
+                goal.LineText == "Under 9.5"
+                && OnDisk()?.Any(g => g.Measure == goal.Measure.Key && g is { On: true, Target: 9.5 }) == true,
+                goal.LineText);
+            if (method == ProjectionMethod.UsualDay) Capture(trackerWindow, "tracker-goal-popup");
+            popup.Hide();
+            Pump();
+
+            var state = GoalLineOf(goal).GetVisualDescendants().OfType<TextBlock>().First(t => t.Name == "GoalState");
+            Check($"{goal.Label}: a forecast of 9 is Met, on its card and its ring",
+                state.Text == "Met" && GoalRing(goal, "MetPulse")?.IsVisible == true,
+                $"{tracker.ProjectionText} {state.Text}");
+            Check($"{goal.Label}: and the summary counts it",
+                tracker.IsGoalReached && tracker.ShowGoalRing
+                && tracker.GoalMetText == (method == ProjectionMethod.UsualDay ? "1 of 1" : "2 of 2"),
+                tracker.GoalMetText);
+
+            tracker.LogEntry(1);
+            Pump();
+            Check($"{goal.Label}: logging one makes it Not met",
+                state.Text == "Not met" && GoalRing(goal, "MetPulse")?.IsVisible == false
+                && !tracker.IsGoalReached, $"{tracker.ProjectionText} {state.Text}");
+            Check($"{goal.Label}: without calling it a broken limit",
+                !goal.IsExceeded && GoalRing(goal, "OverPulse")?.IsVisible == false);
+            var wait = tracker.GoalRemaining;
+            Check($"{goal.Label}: and the countdown says how long",
+                wait is { } w && w > TimeSpan.FromHours(6) && w < TimeSpan.FromHours(7)
+                && tracker.GoalRemainingText == TrackerViewModel.Describe(w), tracker.GoalRemainingText);
+
+            At(day.AddHours(14) + wait!.Value - TimeSpan.FromSeconds(1));
+            Check($"{goal.Label}: a second early it is still Not met", state.Text == "Not met");
+            At(day.AddHours(14) + wait.Value);
+            Check($"{goal.Label}: then Met again, with nothing more logged",
+                state.Text == "Met" && tracker.IsGoalReached && tracker.GoalRemainingText == "Met",
+                $"{tracker.ProjectionText} {state.Text}");
+
+            tracker.UndoLastCommand.Execute(null);
+            At(day.AddHours(14));
+            goal.IsOn = method == ProjectionMethod.UsualDay;
+            Pump();
+        }
+        var usual = tracker.GoalFor("midnight:usual");
+        var pace = tracker.GoalFor("midnight:pace");
+        Check("switching a goal off keeps its number",
+            pace is { Target: 9.5m, StateText: "Off", HasGoal: true } && tracker.GoalMetText == "1 of 1");
+
+        // ---- Only the switch decides what counts ----
+        tracker.ProjectionChoice = tracker.ProjectionChoices.First(c => c.Method == ProjectionMethod.AtThisRate);
+        Pump();
+        Check("showing another number does not change what counts",
+            ReferenceEquals(GoalLineOf(pace).DataContext, pace) && tracker.GoalMetText == "1 of 1" && usual.IsMet);
+        var projectionCard = tracker.Cards.First(c => c.Key == "projection");
+        projectionCard.IsShown = false;
+        Pump();
+        Check("nor does hiding the card", tracker.GoalMetText == "1 of 1" && tracker.IsGoalReached);
+
+        gapGoal.IsOn = true;
+        tracker.LogEntry(1);
+        Pump();
+        Check("all: both are needed", !tracker.IsGoalReached && tracker.GoalMetText == "0 of 2", tracker.GoalMetText);
+
+        // ---- The list ----
+        var summary = trackerWindow.GetVisualDescendants().OfType<Button>().First(b => b.Name == "GoalSummaryButton");
+        var listPopup = (Flyout)summary.Flyout!;
+        listPopup.ShowAt(summary);
+        Pump();
+        var list = (Control)listPopup.Content!;
+        List<Daybook.Views.GoalEditor> Rows() => list.GetVisualDescendants().OfType<Daybook.Views.GoalEditor>()
+            .Where(r => r.IsEffectivelyVisible).ToList();
+        Check("it lists the goals that are set, on or off, and no others",
+            Rows().Select(r => ((GoalViewModel)r.DataContext!).Label).Order()
+                .SequenceEqual(new[] { "Midnight, pace", "Midnight, usual", "Time since last" }),
+            string.Join(", ", Rows().Select(r => ((GoalViewModel)r.DataContext!).Label)));
+        var usualRow = Rows().First(r => r.DataContext == usual);
+        Check("it says which cards are hidden",
+            Part<TextBlock>(usualRow, "HiddenNote").IsVisible
+            && !Part<TextBlock>(Rows().First(r => r.DataContext == gapGoal), "HiddenNote").IsVisible);
+        var forecast = tracker.ProjectionText.Replace("≈ ", "");
+        Check("and never what the number is now",
+            Part<TextBlock>(usualRow, "EditorState").Text == "Not met"
+            && list.GetVisualDescendants().OfType<TextBlock>().Where(t => t.IsEffectivelyVisible)
+                .All(t => t.Text != forecast && t.Text != tracker.SinceLastText && t.Text?.Contains('≈') != true),
+            forecast);
+        Capture(trackerWindow, "tracker-goal-list");
+
+        // Clearing a number is the first step of retyping it.
+        var rowTarget = Part<NumericUpDown>(usualRow, "TargetBox");
+        rowTarget.Value = null;
+        Pump();
+        Check("clearing a number leaves the row there to type into",
+            usualRow.IsEffectivelyVisible && !usual.HasGoal && !DataValidationErrors.GetHasErrors(rowTarget));
+        rowTarget.Value = 20m;
+        Pump();
+        Check("so a hidden card's goal can be changed from here",
+            usual.IsMet && OnDisk()?.Any(g => g.Measure == "midnight:usual" && g.Target == 20) == true);
+
+        // A drop-down inside a popup: opening it must not close the popup.
+        var match = Part<ComboBox>(list, "GoalMatchBox");
+        match.IsDropDownOpen = true;
+        Pump();
+        Check("opening the drop-down leaves the list open", listPopup.IsOpen && match.IsDropDownOpen);
+        match.SelectedIndex = 1;
+        match.IsDropDownOpen = false;
+        Pump();
+        Check("any: one is enough", tracker.IsGoalReached && tracker.GoalMetText == "1 of 2", tracker.GoalMetText);
+        Check("and choosing left the list open", listPopup.IsOpen);
+
+        Part<CheckBox>(list, "SummaryPulseBox").IsChecked = false;
+        Pump();
+        Check("the combined pulse can be switched off without unmeeting anything",
+            !tracker.ShowGoalRing && tracker.IsGoalReached && item.SummaryPulse == false);
+        Part<CheckBox>(list, "SummaryPulseBox").IsChecked = true;
+        match.SelectedIndex = 0;
+        listPopup.Hide();
+        Pump();
+
+        usual.Pulses = false;
+        Pump();
+        Check("and so can one card's", usual is { IsMet: true, ShowRing: false } && usual.StateText == "Met");
+
+        // ---- Each item its own ----
+        var before = System.Text.Json.JsonSerializer.Serialize(item.Goals);
+        var other = tracker.Items.First(i => i.Id != item.Id);
+        var otherBefore = System.Text.Json.JsonSerializer.Serialize(other.Goals);
+        tracker.ActiveItem = other;
+        Pump();
+        Check("another item does not show this one's goals", !usual.HasGoal && !pace.HasGoal);
+        tracker.ActiveItem = item;
+        Pump();
+        Check("and going there and back saves neither over the other",
+            System.Text.Json.JsonSerializer.Serialize(item.Goals) == before
+            && System.Text.Json.JsonSerializer.Serialize(other.Goals) == otherBefore
+            && usual.Target == 20m);
+
+        projectionCard.IsShown = true;
+        listPopup.ShowAt(summary);
+        Pump();
+        Check("a card shown again is no longer listed as hidden",
+            !Part<TextBlock>(Rows().First(r => r.DataContext == usual), "HiddenNote").IsVisible);
+        listPopup.Hide();
+        Pump();
+
+        // At a real desktop's scale, where rounding once cost a line its room.
+        trackerWindow.SetRenderScaling(1.34375);
+        Pump();
+        foreach (var line in trackerWindow.GetVisualDescendants().OfType<Daybook.Views.GoalLine>()
+                     .Where(l => l.IsEffectivelyVisible && ((GoalViewModel)l.DataContext!).HasGoal))
+        {
+            var card = line.GetVisualAncestors().OfType<Border>().First(b => b.Classes.Contains("stat"));
+            var last = line.GetVisualDescendants().OfType<TextBlock>().First(t => t.Name == "GoalState");
+            var bottom = last.TranslatePoint(new Point(0, last.Bounds.Height), card)?.Y ?? 999;
+            Check($"at 1.34375, \"{((GoalViewModel)line.DataContext!).Label}\" keeps its last line inside the card",
+                bottom <= card.Bounds.Height - card.Padding.Bottom + 0.5, $"{bottom:F1} of {card.Bounds.Height:F1}");
+        }
+        Capture(trackerWindow, "tracker-goals-scaled");
+        trackerWindow.SetRenderScaling(1);
+        Pump();
+
+        // Put the fixture back.
+        usual.Target = null;
+        pace.Target = null;
+        Check("removing the goals removes them from the file", OnDisk()?.Count == 1);
+        tracker.UndoLastCommand.Execute(null);
+        tracker.UndoLastCommand.Execute(null);
+        tracker.Clock = realClock;
+        tracker.Activate();
+        if (!ticking) tracker.Deactivate();
         Pump();
     }
 
@@ -6100,53 +6350,25 @@ if (entry is not null)
         Pump();
         Capture(trackerWindow, "tracker-expanded");
 
-        // The goal card holds three spinners and their units, and is the one
-        // card whose content has to fit a fixed width rather than being a
-        // single number. Its trailing "m" hung outside the border once, and
-        // adding the days box spent most of the width that was left — this is
-        // what catches the next thing that widens it.
-        //
-        // Measured at the WIDEST the card can ever be asked to hold: the day
-        // box is the only one that reaches four digits, and a card checked
-        // while it reads "0 d" proves nothing about the day someone sets a
-        // ten-year goal.
-        tracker.GoalDays = TrackerData.MaxGoalDays;
-        tracker.GoalHours = 23;
-        tracker.GoalMinutes = 59;
+        // The interval's three boxes, now in the goal's popup. Measured at the
+        // widest they can be asked to hold: only the day box reaches four
+        // digits, and one checked while it reads "0" proves nothing.
+        gapGoal.Days = TrackerData.MaxGoalDays - 1;
+        gapGoal.Hours = 23;
+        gapGoal.Minutes = 59;
         Pump();
+        var widest = GoalLineOf(gapGoal).GetVisualDescendants().OfType<TextBlock>().First(t => t.Name == "GoalText");
+        Check("the longest interval is written in full on its card",
+            widest.Text == "At least 3649d 23h 59m" && widest.Bounds.Width >= widest.DesiredSize.Width - 0.5
+            && !widest.TextLayout.TextLines.Any(l => l.HasCollapsed),
+            $"{widest.Text}: {widest.Bounds.Width:F0} of {widest.DesiredSize.Width:F0}");
 
-        var goalUnit = trackerWindow.GetVisualDescendants().OfType<TextBlock>()
-            .FirstOrDefault(t => t.Text == "m");
-        var goalCard = goalUnit?.GetVisualAncestors().OfType<Border>()
-            .FirstOrDefault(b => b.Classes.Contains("stat"));
-        var goalSpinners = goalCard?.GetVisualDescendants().OfType<NumericUpDown>().ToList()
-            ?? new List<NumericUpDown>();
-
-        Check("the goal card and its minutes unit are found",
-            goalUnit is not null && goalCard is not null);
-        Check("and all three spinners are inside it", goalSpinners.Count == 3,
-            $"{goalSpinners.Count}");
-
-        if (goalUnit is not null && goalCard is not null && goalSpinners.Count == 3)
+        var (widePopup, goalCard) = OpenGoal(gapGoal);
+        var goalSpinners = goalCard.GetVisualDescendants().OfType<NumericUpDown>()
+            .Where(n => n.IsEffectivelyVisible).ToList();
+        Check("and all three spinners are in the popup", goalSpinners.Count == 3, $"{goalSpinners.Count}");
+        if (goalSpinners.Count == 3)
         {
-            // The BOX, not the unit. With the units centred under their own
-            // columns the "m" is nowhere near the card's edge, so measuring it
-            // would report a comfortable fit even while the boxes themselves
-            // hung over the side. The rightmost box is what runs out of room.
-            var lastBox = goalSpinners[2];
-            var boxRight = lastBox.TranslatePoint(new Point(lastBox.Bounds.Width, 0), goalCard);
-            Check("the last goal box sits inside the goal card",
-                boxRight is { } p && p.X <= goalCard.Bounds.Width,
-                $"box ends at {boxRight?.X:0} of {goalCard.Bounds.Width:0}");
-
-            // Vertical too, which did not matter while the units were inline:
-            // moving them under the boxes added a whole row to a card whose
-            // height is fixed by the WrapPanel.
-            var unitBottom = goalUnit.TranslatePoint(new Point(0, goalUnit.Bounds.Height), goalCard);
-            Check("and the unit below it is not cut off by the card's height",
-                unitBottom is { } q && q.Y <= goalCard.Bounds.Height,
-                $"unit bottom at {unitBottom?.Y:0} of {goalCard.Bounds.Height:0}");
-
             // The point of the rearrangement: each unit centred under its own
             // box, and the boxes level with one another.
             var centres = goalSpinners.Select(b =>
@@ -6198,6 +6420,8 @@ if (entry is not null)
             Pump();
             Capture(trackerWindow, "tracker-goal-widest");
         }
+        widePopup.Hide();
+        Pump();
 
         weekdayCard.BringIntoView();
         Pump();
@@ -6747,10 +6971,16 @@ if (entry is not null)
         //
         // Driven through CheckIdle rather than by waiting: a DispatcherTimer
         // does not fire under the headless platform.
+        unlocked.ProjectionGoal.Target = 9;
+        Pump();
+        Check("a goal is showing before the lock", unlocked.GoalMetText != "No goals");
         unlocked.IdleTimeout = TimeSpan.FromMilliseconds(1);
         Thread.Sleep(5);
         unlocked.CheckIdle();
         Pump();
+        Check("locking clears the goals along with everything else",
+            unlocked.Goals.All(g => !g.HasGoal) && unlocked.GoalMetText == "No goals"
+            && unlocked.GoalRemainingText == "No goals", unlocked.GoalMetText);
 
         Check("a protected tracker re-locks itself when left alone",
             trackerVm.Current is TrackerListViewModel, trackerVm.Current?.GetType().Name);
@@ -9929,12 +10159,6 @@ if (entry is not null)
         reread.Current.IdleLockMinutes == 7, $"{reread.Current.IdleLockMinutes}");
 }
 
-SecurityChecks.Run(dataHome, (label, passed) => Check(label, passed));
+if (!screensOnly) SecurityChecks.Run(dataHome, (label, passed) => Check(label, passed));
 
-Directory.Delete(dataHome, true);
-
-Console.WriteLine(errors.Count == 0
-    ? $"\nALL PASSED — {shot} screenshots in {outDir}"
-    : $"\n{errors.Count} FAILURE(S): {string.Join(", ", errors)}");
-
-return errors.Count == 0 ? 0 : 1;
+return Report();

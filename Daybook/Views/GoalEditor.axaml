@@ -1,0 +1,80 @@
+<!-- One goal, as it is edited: in the popup from its card, and as a row of the
+     summary's list. The same control in both, so a goal whose card is hidden can
+     still be changed in full.
+
+     It says whether the goal is met and never what the number currently is.
+     Hiding a card is a way of not watching its number, and a list that printed
+     it anyway would undo that. -->
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Daybook.ViewModels"
+             x:Class="Daybook.Views.GoalEditor"
+             x:DataType="vm:GoalViewModel">
+    <StackPanel Spacing="8" Margin="4">
+        <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+                <TextBlock Text="{Binding Label}" FontWeight="SemiBold" />
+                <TextBlock Name="HiddenNote" Text="(card hidden)" Classes="muted"
+                           IsVisible="{Binding IsCardHidden}" />
+            </StackPanel>
+            <TextBlock Grid.Column="1" Name="EditorState" Margin="16,0,0,0"
+                       Text="{Binding StateText}" Classes="goalState"
+                       Classes.met="{Binding IsMet}" Classes.over="{Binding IsExceeded}" />
+        </Grid>
+
+        <StackPanel Orientation="Horizontal" Spacing="8">
+            <ComboBox Name="ComparisonBox" Width="112" VerticalAlignment="Top"
+                      ItemsSource="{Binding Comparisons}"
+                      SelectedItem="{Binding Comparison, Mode=TwoWay}" />
+
+            <!-- No ParsingNumberStyle here: it would refuse the half-litre. -->
+            <NumericUpDown Name="TargetBox" IsVisible="{Binding !IsTime}"
+                           Value="{Binding Target, Mode=TwoWay}"
+                           Minimum="0" Maximum="{Binding TargetMaximum}"
+                           ShowButtonSpinner="False"
+                           FormatString="0.##" Increment="1"
+                           Padding="4,4" Width="90" MinWidth="0"
+                           VerticalAlignment="Top"
+                           ToolTip.Tip="Leave empty for no goal" />
+
+            <!-- Whole numbers only: FormatString stops "2" being drawn "2.0" and
+                 ParsingNumberStyle stops a fraction being typed. MinWidth is
+                 cleared because the theme's own minimum beats Width. -->
+            <StackPanel Orientation="Horizontal" Spacing="4" IsVisible="{Binding IsTime}">
+                <StackPanel Spacing="1">
+                    <NumericUpDown Name="GoalDaysBox" Value="{Binding Days, Mode=TwoWay}"
+                                   Minimum="0" Maximum="{Binding DaysMaximum}"
+                                   ShowButtonSpinner="False" LostFocus="OnTimeLostFocus"
+                                   FormatString="0" Increment="1" ParsingNumberStyle="Integer"
+                                   Padding="4,4" Width="50" MinWidth="0" />
+                    <TextBlock Classes="statLabel" Text="d" />
+                </StackPanel>
+                <StackPanel Spacing="1">
+                    <NumericUpDown Name="GoalHoursBox" Value="{Binding Hours, Mode=TwoWay}"
+                                   Minimum="0" Maximum="23"
+                                   ShowButtonSpinner="False" LostFocus="OnTimeLostFocus"
+                                   FormatString="0" Increment="1" ParsingNumberStyle="Integer"
+                                   Padding="4,4" Width="50" MinWidth="0" />
+                    <TextBlock Classes="statLabel" Text="h" />
+                </StackPanel>
+                <StackPanel Spacing="1">
+                    <NumericUpDown Name="GoalMinutesBox" Value="{Binding Minutes, Mode=TwoWay}"
+                                   Minimum="0" Maximum="59"
+                                   ShowButtonSpinner="False" LostFocus="OnTimeLostFocus"
+                                   FormatString="0" Increment="1" ParsingNumberStyle="Integer"
+                                   Padding="4,4" Width="50" MinWidth="0" />
+                    <TextBlock Classes="statLabel" Text="m" />
+                </StackPanel>
+            </StackPanel>
+        </StackPanel>
+
+        <StackPanel Orientation="Horizontal" Spacing="16">
+            <CheckBox Name="OnBox" Content="On" IsChecked="{Binding IsOn, Mode=TwoWay}"
+                      IsEnabled="{Binding HasGoal}"
+                      ToolTip.Tip="Whether this goal counts. Hiding its card does not change that." />
+            <CheckBox Name="PulseBox" Content="{Binding PulseLabel}"
+                      IsChecked="{Binding Pulses, Mode=TwoWay}"
+                      IsEnabled="{Binding HasGoal}" />
+        </StackPanel>
+    </StackPanel>
+</UserControl>

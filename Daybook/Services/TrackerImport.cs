@@ -157,13 +157,13 @@ public static class TrackerImport
             {
                 Id = id,
                 Name = ReadNonEmptyString(element, "name") ?? TrackerData.DefaultItemName,
-                GoalMinutes = ReadInt(element, "goalMinutes") ?? 60,
+                LegacyGoalMinutes = ReadInt(element, "goalMinutes") ?? 60,
 
                 // The source format never carried these. They are read anyway
                 // because this parser's job is to be tolerant of hand-edited
                 // and re-exported files, and Normalize clamps whatever arrives.
                 Unit = ReadNonEmptyString(element, "unit"),
-                DailyGoal = ReadDouble(element, "dailyGoal") ?? 0,
+                LegacyDailyGoal = ReadDouble(element, "dailyGoal"),
             });
 
             ids.Add(id);

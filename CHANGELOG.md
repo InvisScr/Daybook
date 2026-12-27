@@ -2,6 +2,22 @@
 
 Each release's section below becomes its notes on GitHub.
 
+## Unreleased
+
+- **Goals on every number.** Totals, averages, the time since the last entry and
+  both midnight forecasts can each have a goal, set from the foot of the card. A
+  goal on the forecast, such as "Midnight, usual, under 9", counts down to when
+  it will next be met.
+- The **All goals** card combines them: all of them, or any one. Goals still
+  count when their card is hidden, until you switch them off.
+- **Goal interval** and **Daily goal** are no longer cards of their own. Existing
+  ones move to "Time since last" and "Today's total", switched on. If an item had
+  both, the tray and Goal remaining now wait for both.
+- New items start with no goals, instead of a one-hour interval.
+- The tray says "goal met" instead of "due now".
+- **An older Daybook does not know about these goals.** It drops them if it saves
+  a tracker this version has updated, so update every copy that shares one.
+
 ## [0.2.0] — storage and privacy fixes
 
 Download `daybook-0.2.0-linux-x64.tar.gz` and its matching `.sha256` file.

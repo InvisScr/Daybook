@@ -236,7 +236,7 @@ public sealed class TrayController
 
     /// <summary>
     /// Labels the log action with the item it will hit and how long is left on
-    /// its goal — "Log Coffee — 44m left" — so the two things worth knowing are
+    /// its goals — "Log Coffee — 44m left" — so the two things worth knowing are
     /// readable without opening the window at all.
     ///
     /// With more than one tracker the single action becomes a submenu, one entry
@@ -340,7 +340,7 @@ public sealed class TrayController
     }
 
     /// <summary>
-    /// The goal countdown as the tray shows it, or null when there is no goal.
+    /// The goal countdown as the tray shows it, or null when there is none to show.
     ///
     /// Whole minutes only. Seconds would be accurate for one second and wrong
     /// for the other fifty-nine unless the menu were rebuilt every second, and
@@ -348,11 +348,11 @@ public sealed class TrayController
     /// the tray is meant to avoid. At this granularity a refresh a minute keeps
     /// it exact.
     /// </summary>
-    private static string? DescribeRemaining(TimeSpan? remaining)
+    internal static string? DescribeRemaining(TimeSpan? remaining)
     {
         if (remaining is not { } left) return null;
 
-        if (left == TimeSpan.Zero) return "due now";
+        if (left == TimeSpan.Zero) return "goal met";
 
         var days = (int)left.TotalDays;
         if (days >= 1) return $"{days}d {left.Hours}h left";

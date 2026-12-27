@@ -116,10 +116,9 @@ public readonly record struct StatWindow(StatWindowKind Kind, int Days)
 ///
 /// Anything that reports a quantity sums <see cref="TrackerLog.Value"/>.
 /// <see cref="InWindow"/>, <see cref="SinceLast"/>, <see cref="LastEntry"/>,
-/// <see cref="GoalRemaining"/>, <see cref="GoalReached"/>, <see cref="OnDay"/>
-/// and <see cref="WithGaps"/> deliberately do not: they answer questions about
+/// <see cref="OnDay"/> and <see cref="WithGaps"/> deliberately do not: they answer questions about
 /// *when* things happened, and an entry's size has no bearing on those. An
-/// entry of zero still resets the interval goal, because it still happened.
+/// entry of zero still resets the time since the last, because it still happened.
 /// </summary>
 public static class TrackerStats
 {
@@ -129,6 +128,9 @@ public static class TrackerStats
     /// are a meaningful change and both round to 7.
     /// </summary>
     public const string AverageFormat = "0.0";
+
+    /// <summary>The decimal places <see cref="AverageFormat"/> shows, for comparing goals.</summary>
+    public const int AverageDecimals = 1;
 
     /// <summary>
     /// How a total is written. Two optional decimals, so a tracker that never
@@ -145,10 +147,10 @@ public static class TrackerStats
     /// <summary>
     /// The decimal places <see cref="TotalFormat"/> shows, as a number.
     ///
-    /// Daily goals are compared at exactly this precision, and that is
+    /// Goals are compared at exactly this precision, and that is
     /// load-bearing rather than tidy. Three entries of 0.1 sum to
     /// 0.30000000000000004, so a goal of "at most 0.3" would read as broken
-    /// against a card that says "0.3 of 0.3" — the app calling you over your
+    /// against a card that says "0.3" — the app calling you over your
     /// limit while showing you are on it. Comparing what is displayed keeps the
     /// screen self-consistent. Must stay in step with the format above.
     /// </summary>
@@ -162,7 +164,7 @@ public static class TrackerStats
     /// read as 144 a day. Below a day of history "per day" cannot mean anything
     /// else, so the answer is simply the count so far.
     /// </summary>
-    private const double MinimumDenominatorDays = 1.0;
+    internal const double MinimumDenominatorDays = 1.0;
 
     /// <summary>Entries falling inside <paramref name="window"/>.</summary>
     public static IEnumerable<TrackerLog> InWindow(
@@ -245,78 +247,6 @@ public static class TrackerStats
         logs.OrderByDescending(l => l.Timestamp).FirstOrDefault();
 
     /// <summary>
-    /// How long is left before the goal interval elapses, floored at zero.
-    ///
-    /// Returns the full interval when nothing has been logged yet, so a fresh
-    /// tracker reads as "the whole goal remaining" rather than as already
-    /// overdue. Null when there is no goal set.
-    /// </summary>
-    public static TimeSpan? GoalRemaining(
-        IEnumerable<TrackerLog> logs, int goalMinutes, DateTimeOffset now)
-    {
-        if (goalMinutes <= 0) return null;
-
-        var goal = TimeSpan.FromMinutes(goalMinutes);
-        var since = SinceLast(logs, now);
-        if (since is null) return goal;
-
-        var remaining = goal - since.Value;
-        return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
-    }
-
-    /// <summary>True once the goal interval has fully elapsed.</summary>
-    public static bool GoalReached(IEnumerable<TrackerLog> logs, int goalMinutes, DateTimeOffset now) =>
-        GoalRemaining(logs, goalMinutes, now) == TimeSpan.Zero;
-
-    /// <summary>
-    /// Whether a day's total satisfies the goal — the state worth celebrating.
-    ///
-    /// A limit is never "met" here, however far under it you are. Nothing has
-    /// been achieved by not doing something yet, and a card that congratulated
-    /// you at one minute past midnight would be spending its loudest state on
-    /// its least informative moment. See <see cref="DailyGoalExceeded"/> for
-    /// what a limit does report.
-    /// </summary>
-    public static bool DailyGoalMet(double total, double goal, DailyGoalKind kind)
-    {
-        if (goal <= 0) return false;
-
-        var (t, g) = Compared(total, goal);
-        return kind switch
-        {
-            DailyGoalKind.AtLeast => t >= g,
-            DailyGoalKind.Exactly => t == g,
-            _ => false,
-        };
-    }
-
-    /// <summary>
-    /// Whether a day's total has gone past a goal that was meant to cap it —
-    /// the state worth warning about.
-    ///
-    /// True for <see cref="DailyGoalKind.Exactly"/> as well as
-    /// <see cref="DailyGoalKind.AtMost"/>: overshooting "exactly two" is the
-    /// same event as overshooting "at most two", and it is equally
-    /// uncorrectable once logged. An "at least" goal has no ceiling and so can
-    /// never be exceeded.
-    /// </summary>
-    public static bool DailyGoalExceeded(double total, double goal, DailyGoalKind kind)
-    {
-        if (goal <= 0) return false;
-
-        var (t, g) = Compared(total, goal);
-        return kind is DailyGoalKind.AtMost or DailyGoalKind.Exactly && t > g;
-    }
-
-    /// <summary>
-    /// Both figures rounded to the precision they are shown at, so a comparison
-    /// can never disagree with the card making it. See <see cref="TotalDecimals"/>.
-    /// </summary>
-    private static (double Total, double Goal) Compared(double total, double goal) =>
-        (Math.Round(total, TotalDecimals, MidpointRounding.AwayFromZero),
-         Math.Round(goal, TotalDecimals, MidpointRounding.AwayFromZero));
-
-    /// <summary>
     /// How much was logged per hour of the day, as 24 buckets indexed 0–23,
     /// over <paramref name="window"/>.
     /// </summary>
@@ -380,7 +310,7 @@ public static class TrackerStats
     /// How many days back the midnight projection looks for a usual day. A
     /// whole number of weeks, so no weekday counts more than another.
     /// </summary>
-    private const int ProjectionHistoryDays = 28;
+    internal const int ProjectionHistoryDays = 28;
 
     /// <summary>
     /// How strongly the projection's pace is pulled toward 1, as a share of a
@@ -394,7 +324,7 @@ public static class TrackerStats
     /// entry of ignoring pace altogether, while still answering "at this rate"
     /// on a day that is clearly running ahead or behind.
     /// </summary>
-    private const double PaceDamping = 1.0;
+    internal const double PaceDamping = 1.0;
 
     /// <summary>
     /// What today's total will probably be at midnight, or null when there is
@@ -433,59 +363,8 @@ public static class TrackerStats
     /// </param>
     public static double? ProjectedByMidnight(
         IEnumerable<TrackerLog> logs, DateTimeOffset now,
-        ProjectionMethod method = ProjectionMethod.AtThisRate)
-    {
-        var all = logs as IReadOnlyCollection<TrackerLog> ?? logs.ToList();
-        if (all.Count == 0) return null;
-
-        var todayStart = new DateTimeOffset(now.Date, now.Offset);
-        var first = all.Min(l => l.Timestamp);
-        if (first >= todayStart) return null;
-
-        // Whole days, from the midnight that began the first entry's day. A
-        // usual day has a shape, and an entry logged at 8am says nothing about
-        // that morning having been missed: starting at the entry would count the
-        // first day as a fraction of a day and inflate every figure built on it.
-        var window = TimeSpan.FromDays(ProjectionHistoryDays);
-        var historyStart = Math.Min(todayStart.Ticks, todayStart.UtcTicks) < window.Ticks
-            ? DateTimeOffset.MinValue : todayStart - window;
-        // Midnight for a valid first-day timestamp can precede UTC year one.
-        if (first > historyStart && first.Date.Ticks >= first.Offset.Ticks)
-        {
-            var firstDay = new DateTimeOffset(first.Date, first.Offset);
-            if (firstDay > historyStart) historyStart = firstDay;
-        }
-        var historyDays = Math.Max(MinimumDenominatorDays, (todayStart - historyStart).TotalDays);
-
-        var history = all.Where(l => l.Timestamp >= historyStart && l.Timestamp < todayStart).ToList();
-        var usualDay = history.Sum(l => l.Value) / historyDays;
-
-        var today = Total(all, StatWindow.Today, now);
-        if (usualDay <= 0) return Finite(today);
-
-        var hours = new double[24];
-        foreach (var log in history.Where(l => l.HasKnownTime))
-            hours[log.Timestamp.Hour] += log.Value;
-        var shaped = hours.Sum();
-        if (shaped <= 0) return null;
-
-        // The share of a usual day that falls before this moment, splitting the
-        // current hour by how far into it we are so the figure moves smoothly
-        // instead of jumping on the hour.
-        var into = now.TimeOfDay;
-        var before = 0.0;
-        for (var h = 0; h < into.Hours; h++) before += hours[h];
-        before += hours[into.Hours] * (into.TotalHours - into.Hours);
-
-        var usualSoFar = usualDay * before / shaped;
-        var usualRest = usualDay - usualSoFar;
-        var c = PaceDamping * usualDay;
-        var pace = method == ProjectionMethod.UsualDay ? 1 : (today + c) / (usualSoFar + c);
-
-        return Finite(today + usualRest * pace);
-
-        static double? Finite(double value) => double.IsFinite(value) ? value : null;
-    }
+        ProjectionMethod method = ProjectionMethod.AtThisRate) =>
+        DayProfile.Create(logs, now)?.At(now.TimeOfDay, method);
 
     /// <summary>
     /// The shortest a bar representing at least one entry may be drawn.
@@ -625,5 +504,73 @@ public static class TrackerStats
         // three logged at once is three rows, each wanting its own gap.
         var wanted = new HashSet<TrackerLog>(shown, ReferenceEqualityComparer.Instance);
         return WithGaps(history).Where(e => wanted.Contains(e.Log));
+    }
+}
+
+/// <summary>
+/// Today against a usual day: everything the midnight projection needs, read
+/// from the log once so it can be asked about any moment of today. That is what
+/// lets a goal on the forecast say when it will be met.
+/// See <see cref="TrackerStats.ProjectedByMidnight"/> for the reasoning.
+/// </summary>
+internal sealed class DayProfile(double today, double usualDay, double[] hours)
+{
+    /// <summary>Null when there is no history before today to judge by.</summary>
+    public static DayProfile? Create(IEnumerable<TrackerLog> logs, DateTimeOffset now)
+    {
+        var all = logs as IReadOnlyCollection<TrackerLog> ?? logs.ToList();
+        if (all.Count == 0) return null;
+
+        var todayStart = new DateTimeOffset(now.Date, now.Offset);
+        var first = all.Min(l => l.Timestamp);
+        if (first >= todayStart) return null;
+
+        // Whole days, from the midnight that began the first entry's day. A
+        // usual day has a shape, and an entry logged at 8am says nothing about
+        // that morning having been missed: starting at the entry would count the
+        // first day as a fraction of a day and inflate every figure built on it.
+        var window = TimeSpan.FromDays(TrackerStats.ProjectionHistoryDays);
+        var historyStart = Math.Min(todayStart.Ticks, todayStart.UtcTicks) < window.Ticks
+            ? DateTimeOffset.MinValue : todayStart - window;
+        // Midnight for a valid first-day timestamp can precede UTC year one.
+        if (first > historyStart && first.Date.Ticks >= first.Offset.Ticks)
+        {
+            var firstDay = new DateTimeOffset(first.Date, first.Offset);
+            if (firstDay > historyStart) historyStart = firstDay;
+        }
+        var historyDays = Math.Max(TrackerStats.MinimumDenominatorDays, (todayStart - historyStart).TotalDays);
+
+        var history = all.Where(l => l.Timestamp >= historyStart && l.Timestamp < todayStart).ToList();
+        var usualDay = history.Sum(l => l.Value) / historyDays;
+
+        var hours = new double[24];
+        foreach (var log in history.Where(l => l.HasKnownTime))
+            hours[log.Timestamp.Hour] += log.Value;
+        return new DayProfile(TrackerStats.Total(all, StatWindow.Today, now), usualDay, hours);
+    }
+
+    /// <summary>The projection as it would read at <paramref name="into"/> today, with nothing more logged.</summary>
+    public double? At(TimeSpan into, ProjectionMethod method)
+    {
+        if (usualDay <= 0) return Finite(today);
+
+        var shaped = hours.Sum();
+        if (shaped <= 0) return null;
+
+        // The share of a usual day that falls before this moment, splitting the
+        // current hour by how far into it we are so the figure moves smoothly
+        // instead of jumping on the hour.
+        var before = 0.0;
+        for (var h = 0; h < into.Hours; h++) before += hours[h];
+        before += hours[into.Hours] * (into.TotalHours - into.Hours);
+
+        var usualSoFar = usualDay * before / shaped;
+        var usualRest = usualDay - usualSoFar;
+        var c = TrackerStats.PaceDamping * usualDay;
+        var pace = method == ProjectionMethod.UsualDay ? 1 : (today + c) / (usualSoFar + c);
+
+        return Finite(today + usualRest * pace);
+
+        static double? Finite(double value) => double.IsFinite(value) ? value : null;
     }
 }

@@ -1,0 +1,25 @@
+<!-- The foot of a stat card: its goal, whether it is met, and the way in to
+     changing it. -->
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Daybook.ViewModels"
+             xmlns:views="using:Daybook.Views"
+             x:Class="Daybook.Views.GoalLine"
+             x:DataType="vm:GoalViewModel">
+    <Button Name="GoalButton" Classes="flat" Padding="6,1"
+            HorizontalAlignment="Center"
+            ToolTip.Tip="Set or change this goal">
+        <StackPanel>
+            <TextBlock Name="GoalText" Classes="statLabel" Text="{Binding LineText}"
+                       TextTrimming="CharacterEllipsis" />
+            <TextBlock Name="GoalState" Classes="statLabel goalState"
+                       Text="{Binding StateText}" IsVisible="{Binding HasGoal}"
+                       Classes.met="{Binding IsMet}" Classes.over="{Binding IsExceeded}" />
+        </StackPanel>
+        <Button.Flyout>
+            <Flyout Placement="Bottom">
+                <views:GoalEditor />
+            </Flyout>
+        </Button.Flyout>
+    </Button>
+</UserControl>

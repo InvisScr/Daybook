@@ -73,7 +73,8 @@ internal static class SecurityChecks
         wrong.OnApplicationExit();
     }
 
-    internal static void Run(string home, Action<string, bool> check)
+    /// <param name="part">1 to 3 to run a third of the checks, or 0 for all of them.</param>
+    internal static void Run(string home, Action<string, bool> check, int part = 0)
     {
         static void Finish(Task task)
         {
@@ -88,6 +89,35 @@ internal static class SecurityChecks
         }
 
         var app = Directory.CreateDirectory(Path.Combine(home, "security")).FullName;
+        if (part is 0 or 1) RunFirst(app, check, Finish);
+        VaultFileIo.Backups = BackupPolicy.None;
+        if (part is 0 or 2)
+        {
+            FinalHigh(app, check, Finish);
+            FinalSecurityChecks.Run(app, check, Finish);
+            ValidationChecks.Run(app, check, Finish);
+            VerificationChecks.Run(app, check, Finish);
+            ReassessmentChecks.Run(app, check, Finish);
+            RecheckChecks.Run(app, check, Finish);
+        }
+        if (part is 0 or 1)
+        {
+            RevalidationChecks.Run(app, check, Finish);
+            FinalValidationChecks.Run(app, check, Finish);
+        }
+        if (part is 0 or 3)
+        {
+            FinalVerificationChecks.Run(app, check, Finish);
+            FinalReassessmentChecks.Run(app, check, Finish);
+            FinalRecheckChecks.Run(app, check, Finish);
+            FinalRevalidationChecks.Run(app, check, Finish);
+            FinalReverificationChecks.Run(app, check, Finish);
+        }
+        VaultFileIo.Backups = BackupPolicy.None;
+    }
+
+    private static void RunFirst(string app, Action<string, bool> check, Action<Task> Finish)
+    {
         var data = Path.Combine(app, "data");
         var settings = Path.Combine(app, "settings.json");
         var paths = AppPaths.WritePointer(data, settings, app);
@@ -340,19 +370,5 @@ internal static class SecurityChecks
         check("R08 unlisted existing default is never silently logged into",
             !fallbackHost.QuickLog().Logged && PrivateFile.Digest(defaultStore.DefaultPath) == initial);
         fallbackHost.OnApplicationExit();
-        FinalHigh(app, check, Finish);
-        FinalSecurityChecks.Run(app, check, Finish);
-        ValidationChecks.Run(app, check, Finish);
-        VerificationChecks.Run(app, check, Finish);
-        ReassessmentChecks.Run(app, check, Finish);
-        RecheckChecks.Run(app, check, Finish);
-        RevalidationChecks.Run(app, check, Finish);
-        FinalValidationChecks.Run(app, check, Finish);
-        FinalVerificationChecks.Run(app, check, Finish);
-        FinalReassessmentChecks.Run(app, check, Finish);
-        FinalRecheckChecks.Run(app, check, Finish);
-        FinalRevalidationChecks.Run(app, check, Finish);
-        FinalReverificationChecks.Run(app, check, Finish);
-        VaultFileIo.Backups = BackupPolicy.None;
     }
 }

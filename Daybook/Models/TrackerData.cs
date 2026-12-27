@@ -39,7 +39,7 @@ public sealed class TrackerData
     public const int MaxGoalMinutes = MaxGoalDays * 24 * 60;
 
     /// <summary>
-    /// The largest amount a single entry may carry, and the largest daily goal.
+    /// The largest amount a single entry may carry, and the largest goal set on an amount.
     ///
     /// A million of anything worth tracking by hand is already past the point
     /// where a typo is likelier than an intention. Like the goal ceiling this is
@@ -179,7 +179,6 @@ public sealed class TrackerData
             item.Id = ids[i];
 
             if (string.IsNullOrWhiteSpace(item.Name)) item.Name = DefaultItemName;
-            item.GoalMinutes = Math.Clamp(item.GoalMinutes, 0, MaxGoalMinutes);
 
             // A blank unit and a null one must not be different states, or
             // HasUnit would be true for an item showing nothing.
@@ -188,13 +187,7 @@ public sealed class TrackerData
                 ? null
                 : unit.Length > MaxUnitLength ? unit[..MaxUnitLength] : unit;
 
-            item.DailyGoal = Clamp(item.DailyGoal);
-
-            // Round-tripped through the parser, so an unknown or oddly-cased
-            // word is rewritten as the one it was read as. Without this the file
-            // keeps a value the app silently ignores, and the next reader has no
-            // way to tell a typo from a setting.
-            item.DailyGoalKind = Models.DailyGoals.Format(item.DailyGoalReading);
+            NormalizeGoals(item);
             item.Projection = Models.ProjectionMethods.Format(item.ProjectionReading);
 
             // Blank and duplicate keys dropped, and an empty list stored as
@@ -238,6 +231,58 @@ public sealed class TrackerData
         return this;
     }
 
+    private const int MaxGoals = 64;
+
+    /// <summary>
+    /// Settles an item's goals, first moving across the two it could have
+    /// before goals lived on the cards: a wait between entries, and a figure for
+    /// the day. Those arrive switched on, so nothing stops counting unasked, and
+    /// the old fields are cleared so they cannot override later changes.
+    /// </summary>
+    private static void NormalizeGoals(TrackerItem item)
+    {
+        var goals = item.Goals;
+        if (goals is null)
+        {
+            goals = new List<CardGoal>();
+            if (item.LegacyGoalMinutes is > 0 and var minutes)
+                goals.Add(new CardGoal { Measure = GoalMeasure.SinceLast.Key, Target = minutes });
+            if (item.LegacyDailyGoal is { } daily && Clamp(daily) > 0)
+                goals.Add(new CardGoal
+                {
+                    Measure = GoalMeasure.TotalKey(StatWindow.Today),
+                    Compare = item.LegacyDailyGoalKind,
+                    Target = daily,
+                });
+        }
+        item.LegacyGoalMinutes = null;
+        item.LegacyDailyGoal = null;
+        item.LegacyDailyGoalKind = null;
+
+        var kept = new List<CardGoal>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var goal in goals)
+        {
+            if (kept.Count == MaxGoals) break;
+            if (goal is null || string.IsNullOrWhiteSpace(goal.Measure) || !seen.Add(goal.Measure)) continue;
+
+            // A number this build does not know keeps its goal, uncounted, the
+            // way an unknown hidden card is kept.
+            if (GoalMeasure.Find(goal.Measure) is { } measure)
+            {
+                var least = measure.Kind == GoalMeasureKind.SinceLast ? 1 : 0;
+                if (goal.Target is not { } target || !double.IsFinite(target) || target < least) continue;
+                goal.Target = Math.Min(target, measure.MaxTarget);
+                goal.Compare = GoalComparisons.Format(
+                    measure.Allows(goal.Comparison) ? goal.Comparison : GoalComparison.AtLeast);
+            }
+            kept.Add(goal);
+        }
+        item.Goals = kept.Count == 0 ? null : kept;
+        item.GoalMatch = GoalMatches.Format(GoalMatches.IsAny(item.GoalMatch));
+        if (item.SummaryPulse == true) item.SummaryPulse = null;
+    }
+
     /// <summary>
     /// Forces an amount into the range every statistic is allowed to assume.
     ///
@@ -249,7 +294,7 @@ public sealed class TrackerData
     ///
     /// Zero is allowed, and means an entry that genuinely recorded none of the
     /// thing. Such an entry is absent from the bars and the calendar while
-    /// still holding its row in the log and still resetting the interval goal,
+    /// still holding its row in the log and still resetting the time since the last,
     /// which is what "it happened, and it was nothing" should look like.
     /// </summary>
     private static double Clamp(double amount) =>
@@ -265,7 +310,7 @@ public sealed class TrackerData
 }
 
 /// <summary>
-/// One thing being tracked, with its own target interval between entries.
+/// One thing being tracked, with its own goals.
 ///
 /// Raises change notifications, which a plain data model would not need — but
 /// this one is bound directly by the item drop-down. Without them a rename
@@ -276,10 +321,7 @@ public sealed class TrackerData
 public sealed class TrackerItem : ObservableObject
 {
     private string _name = TrackerData.DefaultItemName;
-    private int _goalMinutes = 60;
     private string? _unit;
-    private double _dailyGoal;
-    private string _dailyGoalKind = Models.DailyGoals.DefaultKind;
 
     [JsonPropertyName("id")] public string Id { get; set; } = Guid.NewGuid().ToString("n");
 
@@ -291,15 +333,24 @@ public sealed class TrackerItem : ObservableObject
     }
 
     /// <summary>
-    /// Target minutes between entries. Zero means no goal, which is how the
-    /// glow-on-reached state is switched off rather than by a separate flag.
+    /// The goals set on this item's numbers, or null when there are none. At
+    /// most one per number. A new item has none: a goal nobody chose would
+    /// otherwise count against the ones they did.
     /// </summary>
-    [JsonPropertyName("goal")]
-    public int GoalMinutes
-    {
-        get => _goalMinutes;
-        set => SetProperty(ref _goalMinutes, value);
-    }
+    [JsonPropertyName("goals")] public List<CardGoal>? Goals { get; set; }
+
+    /// <summary>"any" when one met goal is enough, or null when all are needed.</summary>
+    [JsonPropertyName("goalMatch")] public string? GoalMatch { get; set; }
+
+    /// <summary>False when the combined goals card should not pulse; null means it does.</summary>
+    [JsonPropertyName("summaryPulse")] public bool? SummaryPulse { get; set; }
+
+    // Where the two goals lived before each card could carry its own. Read
+    // only so TrackerData.Normalize can move them, then cleared; null is left
+    // out of the file.
+    [JsonPropertyName("goal")] public int? LegacyGoalMinutes { get; set; }
+    [JsonPropertyName("dailyGoal")] public double? LegacyDailyGoal { get; set; }
+    [JsonPropertyName("dailyGoalKind")] public string? LegacyDailyGoalKind { get; set; }
 
     /// <summary>
     /// What one unit of this item is measured in — "L", "km", "mg" — or null
@@ -319,38 +370,6 @@ public sealed class TrackerItem : ObservableObject
     }
 
     [JsonIgnore] public bool HasUnit => !string.IsNullOrWhiteSpace(Unit);
-
-    /// <summary>
-    /// How much of this item to reach in a calendar day. Zero means no daily
-    /// goal, matching how <see cref="GoalMinutes"/> switches itself off rather
-    /// than carrying a separate flag — and, being non-nullable, it leaves no
-    /// second "off" value for callers to disagree about.
-    ///
-    /// Independent of the interval goal: an item may have either, both, or
-    /// neither, and they light their own cards separately.
-    /// </summary>
-    [JsonPropertyName("dailyGoal")]
-    public double DailyGoal
-    {
-        get => _dailyGoal;
-        set => SetProperty(ref _dailyGoal, value);
-    }
-
-    /// <summary>
-    /// Which way <see cref="DailyGoal"/> is read, as the stored lowercase word.
-    /// Kept as the string rather than the enum for the same reason
-    /// <c>CustomTheme.BackgroundMode</c> is: it is what lands in the file, and
-    /// callers go through <see cref="Models.DailyGoals.Parse"/>, which cannot
-    /// throw on a value it does not know.
-    /// </summary>
-    [JsonPropertyName("dailyGoalKind")]
-    public string DailyGoalKind
-    {
-        get => _dailyGoalKind;
-        set => SetProperty(ref _dailyGoalKind, value);
-    }
-
-    [JsonIgnore] public DailyGoalKind DailyGoalReading => Models.DailyGoals.Parse(DailyGoalKind);
 
     /// <summary>
     /// How this item's "By midnight" card projects, as the stored word, or
@@ -467,64 +486,6 @@ public sealed class TrackerUiState
 }
 
 /// <summary>
-/// Which way a daily goal is meant to be read.
-///
-/// The distinction is not cosmetic. A goal to *reach* something starts the day
-/// unmet and becomes met; a goal to *stay under* something starts the day
-/// already satisfied and can only be broken. They want opposite things from the
-/// screen, which is why <see cref="TrackerStats.DailyGoalMet"/> and
-/// <see cref="TrackerStats.DailyGoalExceeded"/> are separate questions rather
-/// than one flag and its negation.
-/// </summary>
-public enum DailyGoalKind
-{
-    /// <summary>Reach the figure, or pass it. Met at exactly the figure.</summary>
-    AtLeast,
-
-    /// <summary>Stay at or under the figure. Broken only past it.</summary>
-    AtMost,
-
-    /// <summary>Land on the figure. Met there, and over it is an overshoot.</summary>
-    Exactly,
-}
-
-/// <summary>
-/// Parsing and formatting for <see cref="DailyGoalKind"/>.
-///
-/// Stored as a lowercase word rather than a number, for the reason the
-/// background enums are: a tracker file is hand-editable and
-/// <c>"atMost"</c> is guessable where <c>1</c> is not. The parse is forgiving —
-/// anything unrecognised reads as <see cref="DailyGoalKind.AtLeast"/>, which is
-/// what every tracker written before this field existed means.
-/// </summary>
-public static class DailyGoals
-{
-    public const string DefaultKind = "atLeast";
-
-    public static DailyGoalKind Parse(string? value) => value?.Trim().ToLowerInvariant() switch
-    {
-        "atmost" or "at-most" => DailyGoalKind.AtMost,
-        "exactly" => DailyGoalKind.Exactly,
-        _ => DailyGoalKind.AtLeast,
-    };
-
-    public static string Format(DailyGoalKind kind) => kind switch
-    {
-        DailyGoalKind.AtMost => "atMost",
-        DailyGoalKind.Exactly => "exactly",
-        _ => DefaultKind,
-    };
-
-    /// <summary>How the goal names itself in the picker.</summary>
-    public static string Describe(DailyGoalKind kind) => kind switch
-    {
-        DailyGoalKind.AtMost => "At most",
-        DailyGoalKind.Exactly => "Exactly",
-        _ => "At least",
-    };
-}
-
-/// <summary>
 /// How the "By midnight" card works out the rest of the day.
 /// See <see cref="Services.TrackerStats.ProjectedByMidnight"/>.
 /// </summary>
@@ -545,7 +506,7 @@ public enum ProjectionMethod
 
 /// <summary>
 /// Parsing and formatting for <see cref="ProjectionMethod"/>, stored as a word
-/// for the same reason <see cref="DailyGoals"/> is. The default is stored as
+/// for the same reason <see cref="GoalComparisons"/> is. The default is stored as
 /// nothing at all, so an item that never changes it carries no field, and
 /// anything unrecognised reads as the default.
 /// </summary>

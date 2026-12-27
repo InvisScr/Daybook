@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using Daybook.Models;
 
 namespace Daybook.Services;
@@ -130,14 +131,15 @@ public static class TrackerQuickLog
     /// to a generic label rather than naming something it cannot see.
     /// </param>
     /// <param name="GoalRemaining">
-    /// Time left before the goal interval elapses, zero once it has, or null
-    /// when there is no goal or nothing readable.
+    /// How long until the item's goals are met if nothing more is logged, zero
+    /// once they are, or null when there are none, waiting is not enough, or
+    /// nothing is readable.
     /// </param>
     /// <param name="Unit">
     /// What the active item is measured in, or null when it counts occurrences.
-    /// The daily goal deliberately has no place here: the tray line already
-    /// carries a title, an item name and a countdown, and a second progress
-    /// figure would not fit or read.
+    /// How many goals are met deliberately has no place here: the tray line
+    /// already carries a title, an item name and a countdown, and a progress
+    /// figure as well would not fit or read.
     /// </param>
     public sealed record Status(string? ItemName, TimeSpan? GoalRemaining, string? Unit = null)
     {
@@ -181,7 +183,7 @@ public static class TrackerQuickLog
         var item = data.ActiveItem;
         return new Status(
             item.Name,
-            TrackerStats.GoalRemaining(data.LogsFor(item.Id), item.GoalMinutes, now),
+            GoalEvaluator.Evaluate(item, data.LogsFor(item.Id).ToList(), now).Remaining,
             item.Unit) { ItemId = item.Id };
     }
 

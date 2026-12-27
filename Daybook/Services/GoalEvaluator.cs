@@ -1,0 +1,204 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Daybook.Models;
+
+namespace Daybook.Services;
+
+/// <summary>Where one goal stands.</summary>
+/// <param name="Exceeded">Gone past a figure that was meant to cap it: worth a warning.</param>
+/// <param name="Celebrates">
+/// Met in a way worth drawing attention to. A limit that is merely holding is
+/// met, but nothing has happened yet: "at most 8" is true from midnight.
+/// </param>
+public sealed record GoalResult(GoalMeasure Measure, CardGoal Goal, bool Met, bool Exceeded, bool Celebrates);
+
+/// <summary>What stands between now and every counted goal being satisfied.</summary>
+public enum GoalOutlook
+{
+    NoGoals,
+    Satisfied,
+
+    /// <summary>Waiting is enough; see <see cref="GoalSummary.Remaining"/>.</summary>
+    Waiting,
+
+    /// <summary>Something more has to be logged.</summary>
+    NeedsEntries,
+
+    /// <summary>Neither waiting nor logging gets there before midnight.</summary>
+    NotToday,
+}
+
+/// <summary>An item's goals taken together.</summary>
+/// <param name="Remaining">Zero once satisfied, the wait when waiting is enough, otherwise null.</param>
+public sealed record GoalSummary(IReadOnlyList<GoalResult> Goals, int Met, GoalOutlook Outlook,
+    bool Celebrates, TimeSpan? Remaining)
+{
+    public int Count => Goals.Count;
+    public bool Satisfied => Outlook == GoalOutlook.Satisfied;
+}
+
+/// <summary>
+/// Decides which of an item's goals are met, whether together they satisfy it,
+/// and how long until they do.
+///
+/// Pure, and shared by the open tracker and the tray, so the two cannot
+/// disagree. Every comparison is made at the precision its card shows, so a
+/// goal can never contradict the number above it.
+/// </summary>
+public static class GoalEvaluator
+{
+    /// <summary>The totals and averages an item's goals are about, as they stand.</summary>
+    public static IReadOnlyDictionary<string, double> Capture(
+        TrackerItem item, IReadOnlyList<TrackerLog> logs, DateTimeOffset now)
+    {
+        var values = new Dictionary<string, double>(StringComparer.Ordinal);
+        foreach (var goal in item.Goals ?? [])
+        {
+            if (GoalMeasure.Find(goal.Measure) is not { } measure) continue;
+            if (measure.Kind == GoalMeasureKind.Total)
+                values[measure.Key] = TrackerStats.Total(logs, measure.Window, now);
+            else if (measure.Kind == GoalMeasureKind.Average)
+                // Nothing logged is drawn as 0.0, so that is what is compared.
+                values[measure.Key] = TrackerStats.AveragePerDay(logs, measure.Window, now) ?? 0;
+        }
+        return values;
+    }
+
+    /// <param name="captured">
+    /// Totals and averages already on screen. They are redrawn only when
+    /// something changes, so the screen passes what it is showing; anything else
+    /// leaves this out and gets them fresh.
+    /// </param>
+    public static GoalSummary Evaluate(TrackerItem item, IReadOnlyList<TrackerLog> logs,
+        DateTimeOffset now, IReadOnlyDictionary<string, double>? captured = null)
+    {
+        var goals = (item.Goals ?? [])
+            .Where(g => g.On && g.Target is not null)
+            .Select(g => (Goal: g, Measure: GoalMeasure.Find(g.Measure)))
+            .Where(g => g.Measure is not null)
+            .Select(g => (g.Goal, Measure: g.Measure!))
+            .ToList();
+        if (goals.Count == 0) return new([], 0, GoalOutlook.NoGoals, false, null);
+
+        captured ??= Capture(item, logs, now);
+        var since = TrackerStats.SinceLast(logs, now);
+        var profile = goals.Exists(g => g.Measure.Kind == GoalMeasureKind.Midnight)
+            ? DayProfile.Create(logs, now) : null;
+
+        var results = goals.Select(g => Judge(g.Measure, g.Goal, HoldsAt(g, now))).ToList();
+        var any = GoalMatches.IsAny(item.GoalMatch);
+        var met = results.Count(r => r.Met);
+
+        if (any ? met > 0 : met == results.Count)
+            return new(results, met, GoalOutlook.Satisfied, results.Exists(r => r.Celebrates), TimeSpan.Zero);
+
+        // Each unmet goal turns true at one moment if nothing more is logged.
+        // The whole can only turn true at one of those, so testing the whole at
+        // each, soonest first, also catches a goal that lapses in the meantime.
+        foreach (var at in goals.Select(FirstHolds).OfType<DateTimeOffset>().Where(t => t > now).Order())
+            if (any ? goals.Exists(g => HoldsAt(g, at)) : goals.TrueForAll(g => HoldsAt(g, at)))
+                return new(results, met, GoalOutlook.Waiting, false, at - now);
+
+        var unmet = goals.Where((_, i) => !results[i].Met).ToList();
+        var logging = any
+            ? unmet.Exists(LoggingHelps)
+            : unmet.TrueForAll(g => LoggingHelps(g) || FirstHolds(g) is { } at && at.Date == now.Date);
+        return new(results, met, logging ? GoalOutlook.NeedsEntries : GoalOutlook.NotToday, false, null);
+
+        bool HoldsAt((CardGoal Goal, GoalMeasure Measure) g, DateTimeOffset at)
+        {
+            if (g.Measure.Kind == GoalMeasureKind.SinceLast)
+                // Nothing logged yet: the countdown reads as the whole interval,
+                // and there is no gap to be under.
+                return since is { } gap
+                    ? Compare((gap + (at - now)).TotalMinutes, g.Goal.Target!.Value, g.Goal.Comparison)
+                    : g.Goal.Comparison == GoalComparison.AtLeast
+                      && (at - now).TotalMinutes >= g.Goal.Target;
+
+            // Everything else describes today, and says nothing about tomorrow.
+            if (at.Date != now.Date) return false;
+
+            var value = g.Measure.Kind == GoalMeasureKind.Midnight
+                ? profile?.At(at.TimeOfDay, g.Measure.Method)
+                : captured.TryGetValue(g.Measure.Key, out var held) ? held : null;
+            return value is { } number && Compare(
+                Round(number, g.Measure.Kind == GoalMeasureKind.Average
+                    ? TrackerStats.AverageDecimals : TrackerStats.TotalDecimals),
+                Round(g.Goal.Target!.Value, TrackerStats.TotalDecimals), g.Goal.Comparison);
+        }
+
+        DateTimeOffset? FirstHolds((CardGoal Goal, GoalMeasure Measure) g)
+        {
+            if (g.Measure.Kind == GoalMeasureKind.SinceLast)
+                return g.Goal.Comparison == GoalComparison.AtLeast
+                    ? now + (TimeSpan.FromMinutes(g.Goal.Target!.Value) - (since ?? TimeSpan.Zero)) : null;
+
+            if (g.Measure.Kind != GoalMeasureKind.Midnight || !IsCeiling(g.Goal.Comparison)) return null;
+
+            // With nothing logged the forecast only ever falls, by either
+            // method: what is usually still to come shrinks and today's pace
+            // with it. So there is one crossing, and halving finds it.
+            var low = 0;
+            var high = (int)(TimeSpan.FromDays(1) - now.TimeOfDay).TotalSeconds;
+            if (now.AddSeconds(high).Date != now.Date) high--;
+            if (high <= 0 || !HoldsAt(g, now.AddSeconds(high))) return null;
+            while (high - low > 1)
+            {
+                var middle = (low + high) / 2;
+                if (HoldsAt(g, now.AddSeconds(middle))) high = middle;
+                else low = middle;
+            }
+            return now.AddSeconds(high);
+        }
+
+        bool LoggingHelps((CardGoal Goal, GoalMeasure Measure) g) =>
+            g.Measure.Kind == GoalMeasureKind.SinceLast
+                ? IsCeiling(g.Goal.Comparison)
+                : !IsCeiling(g.Goal.Comparison)
+                  && !Judge(g.Measure, g.Goal, false).Exceeded
+                  && (g.Measure.Kind != GoalMeasureKind.Midnight || profile is not null);
+
+        GoalResult Judge(GoalMeasure measure, CardGoal goal, bool holds)
+        {
+            // A forecast over its ceiling comes back down by itself, which makes
+            // it something to wait for rather than a limit that was broken.
+            var limit = IsCeiling(goal.Comparison) && measure.Kind != GoalMeasureKind.Midnight;
+            var exceeded = !holds && (limit
+                ? measure.Kind != GoalMeasureKind.SinceLast || since is not null
+                : goal.Comparison == GoalComparison.Exactly
+                  && captured.TryGetValue(measure.Key, out var value)
+                  && Round(value, TrackerStats.TotalDecimals)
+                     > Round(goal.Target!.Value, TrackerStats.TotalDecimals));
+            return new(measure, goal, holds, exceeded, holds && !limit);
+        }
+    }
+
+    public static bool IsCeiling(GoalComparison comparison) =>
+        comparison is GoalComparison.AtMost or GoalComparison.Under;
+
+    private static bool Compare(double value, double target, GoalComparison comparison) => comparison switch
+    {
+        GoalComparison.AtMost => value <= target,
+        GoalComparison.Under => value < target,
+        GoalComparison.Exactly => value == target,
+        _ => value >= target,
+    };
+
+    /// <summary>
+    /// Three entries of 0.1 sum to 0.30000000000000004. Unrounded, "at most 0.3"
+    /// would read as broken beside a card saying 0.3.
+    /// </summary>
+    private static double Round(double value, int decimals) =>
+        Math.Round(value, decimals, MidpointRounding.AwayFromZero);
+}
+
+/// <summary>Whether an item needs all of its goals or any one of them, stored as a word.</summary>
+public static class GoalMatches
+{
+    public static bool IsAny(string? value) =>
+        string.Equals(value?.Trim(), "any", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>"All" is the default, and leaves no field in the file.</summary>
+    public static string? Format(bool any) => any ? "any" : null;
+}

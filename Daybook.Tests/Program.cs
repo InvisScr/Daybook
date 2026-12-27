@@ -2302,12 +2302,12 @@ if (!OperatingSystem.IsWindows())
         ActiveItemId = "ghost",
         Items =
         {
-            new TrackerItem { Id = "a", Name = "Coffee", GoalMinutes = 90 },
+            new TrackerItem { Id = "a", Name = "Coffee", LegacyGoalMinutes = 90 },
             // int.MaxValue rather than a big literal: this fixture once held
             // 999,999 minutes, which was absurd against the week-long cap and
             // then quietly fell *under* the ceiling when goals grew to years,
             // leaving the clamp untested. Nothing can outgrow this one.
-            new TrackerItem { Id = "a", Name = "Tea", GoalMinutes = int.MaxValue },
+            new TrackerItem { Id = "a", Name = "Tea", LegacyGoalMinutes = int.MaxValue },
             new TrackerItem { Id = "  ", Name = "   " },
         },
         Logs =
@@ -2321,7 +2321,7 @@ if (!OperatingSystem.IsWindows())
         messy.Items.Select(i => i.Id).Distinct().Count() == 3);
     Check("a blank item id is replaced", !string.IsNullOrWhiteSpace(messy.Items[2].Id));
     Check("a blank item name falls back", messy.Items[2].Name == TrackerData.DefaultItemName);
-    Check("an absurd goal is clamped", messy.Items[1].GoalMinutes == TrackerData.MaxGoalMinutes);
+    Check("an absurd goal is clamped", messy.Items[1].Goals!.Single().Target == TrackerData.MaxGoalMinutes);
     Check("an unknown active item falls back to a real one",
         messy.Items.Any(i => i.Id == messy.ActiveItemId));
     Check("a blank log id is replaced", messy.Logs.All(l => !string.IsNullOrWhiteSpace(l.Id)));
@@ -2387,9 +2387,10 @@ if (!OperatingSystem.IsWindows())
         Items =
         {
             new TrackerItem { Id = "a", Name = "Water", Unit = "  litres and litres and litres  " },
-            new TrackerItem { Id = "b", Name = "Steps", Unit = "   ", DailyGoal = double.NaN },
-            new TrackerItem { Id = "c", Name = "Rent", DailyGoal = -5, DailyGoalKind = "sideways" },
-            new TrackerItem { Id = "d", Name = "Runs", DailyGoal = 1e30, DailyGoalKind = "  ATMOST " },
+            new TrackerItem { Id = "b", Name = "Steps", Unit = "   ", LegacyDailyGoal = double.NaN },
+            new TrackerItem { Id = "c", Name = "Rent", LegacyDailyGoal = -5 },
+            new TrackerItem { Id = "d", Name = "Runs", LegacyDailyGoal = 1e30, LegacyDailyGoalKind = "  ATMOST " },
+            new TrackerItem { Id = "e", Name = "Reads", LegacyDailyGoal = 3, LegacyDailyGoalKind = "sideways" },
         },
         Logs =
         {
@@ -2413,17 +2414,14 @@ if (!OperatingSystem.IsWindows())
     // An unreadable goal word is rewritten as what it was read as, so the file
     // never keeps a value the app silently ignores.
     Check("an unknown goal word is rewritten, not left on disk",
-        amounts.Items[2].DailyGoalKind == DailyGoals.Format(DailyGoalKind.AtLeast),
-        amounts.Items[2].DailyGoalKind);
+        amounts.Items[4].Goals!.Single().Compare == "atLeast", amounts.Items[4].Goals![0].Compare);
     Check("and an odd casing is settled to the canonical spelling",
-        amounts.Items[3].DailyGoalKind == DailyGoals.Format(DailyGoalKind.AtMost),
-        amounts.Items[3].DailyGoalKind);
-    Check("a recognised word survives normalising",
-        amounts.Items[3].DailyGoalReading == DailyGoalKind.AtMost);
+        amounts.Items[3].Goals!.Single().Compare == "atMost", amounts.Items[3].Goals![0].Compare);
 
-    Check("a NaN daily goal becomes no goal", amounts.Items[1].DailyGoal == 0);
-    Check("a negative daily goal becomes no goal", amounts.Items[2].DailyGoal == 0);
-    Check("an absurd daily goal is clamped", amounts.Items[3].DailyGoal == TrackerData.MaxAmount);
+    Check("a NaN daily goal becomes no goal", amounts.Items[1].Goals is null);
+    Check("a negative daily goal becomes no goal", amounts.Items[2].Goals is null);
+    Check("an absurd daily goal is clamped",
+        amounts.Items[3].Goals!.Single().Target == TrackerData.MaxAmount);
 
     var byId = amounts.Logs.ToDictionary(l => l.Id);
     Check("a negative amount is floored at zero", byId["l1"].Amount == 0);
@@ -2453,7 +2451,7 @@ var trackers = new TrackerStore(trackerRoot) { LogTrust = new SettingsService(tr
 
     data!.Title = "Habits";
     data.ActiveItem.Name = "Coffee";
-    data.ActiveItem.GoalMinutes = 45;
+    data.ActiveItem.Goals = [new CardGoal { Measure = "sinceLast", Target = 45 }];
 
     // A deliberately non-local offset: the round trip has to preserve the
     // offset the entry was made under, not re-express it in the reader's zone.
@@ -2472,7 +2470,7 @@ var trackers = new TrackerStore(trackerRoot) { LogTrust = new SettingsService(tr
     var reread = trackers.OpenUnprotected(trackers.ReadFile(path));
     Check("tracker title persisted", reread.Title == "Habits");
     Check("item name persisted", reread.ActiveItem.Name == "Coffee");
-    Check("goal persisted", reread.ActiveItem.GoalMinutes == 45);
+    Check("goal persisted", reread.ActiveItem.Goals!.Single().Target == 45);
 
     var restored = reread.Logs.FirstOrDefault();
     Check("the entry survived the round trip", restored is not null);
@@ -2494,8 +2492,7 @@ var trackers = new TrackerStore(trackerRoot) { LogTrust = new SettingsService(tr
 
     // Units, daily goals and fractional amounts survive the same trip.
     again.ActiveItem.Unit = "L";
-    again.ActiveItem.DailyGoal = 2.5;
-    again.ActiveItem.DailyGoalKind = DailyGoals.Format(DailyGoalKind.AtMost);
+    again.ActiveItem.Goals!.Add(new CardGoal { Measure = "total:today", Compare = "atMost", Target = 2.5 });
     again.Logs.Add(new TrackerLog
     {
         ItemId = again.ActiveItem.Id,
@@ -2509,9 +2506,9 @@ var trackers = new TrackerStore(trackerRoot) { LogTrust = new SettingsService(tr
 
     var measured = trackers.OpenUnprotected(trackers.ReadFile(path));
     Check("a unit persists", measured.ActiveItem.Unit == "L");
-    Check("a fractional daily goal persists", measured.ActiveItem.DailyGoal == 2.5);
+    Check("a fractional daily goal persists", measured.ActiveItem.Goals!.Last().Target == 2.5);
     Check("and the way it is read persists with it",
-        measured.ActiveItem.DailyGoalReading == DailyGoalKind.AtMost);
+        measured.ActiveItem.Goals!.Last().Comparison == GoalComparison.AtMost);
     Check("a fractional amount persists",
         measured.Logs.Any(l => l.Amount == 0.375));
     Check("and the older entry still carries no amount",
@@ -2560,9 +2557,7 @@ var trackers = new TrackerStore(trackerRoot) { LogTrust = new SettingsService(tr
     Check("an entry from before amounts still has none", entry.Amount is null);
     Check("and counts as exactly one", entry.Value == 1);
     Check("its item has no unit", reread.ActiveItem.Unit is null);
-    Check("and no daily goal", reread.ActiveItem.DailyGoal == 0);
-    Check("and reads its goal the way it always did",
-        reread.ActiveItem.DailyGoalReading == DailyGoalKind.AtLeast);
+    Check("and no goals nobody set", reread.ActiveItem.Goals is null);
     Check("the file is stamped forward on load", reread.Version == TrackerData.CurrentVersion);
 
     var now = When(2026, 4, 1, 12, 0);
@@ -2699,7 +2694,7 @@ if (!OperatingSystem.IsWindows())
     Check("import counted the unusable record", report.SkippedInvalid == 1);
 
     Check("import kept the title", imported.Title == "Tracker bro v2");
-    Check("a stringly-typed goal is read", imported.Items[1].GoalMinutes == 30);
+    Check("a stringly-typed goal is read", imported.Items[1].Goals!.Single() is { Measure: "sinceLast", Target: 30 });
     Check("a stringly-typed timestamp is read",
         imported.Logs.Any(l => l.ItemId == imported.Items[1].Id));
 
@@ -2778,7 +2773,7 @@ if (!OperatingSystem.IsWindows())
 
     var water = measured.Items.Single(i => i.Name == "Water");
     Check("an imported unit is kept", water.Unit == "L");
-    Check("an imported daily goal is kept", water.DailyGoal == 2.5);
+    Check("an imported daily goal is kept", water.Goals!.Any(g => g is { Measure: "total:today", Target: 2.5 }));
     Check("an item with no unit gets none",
         measured.Items.Single(i => i.Name == "Steps").Unit is null);
 
@@ -2904,92 +2899,222 @@ if (!OperatingSystem.IsWindows())
         TrackerStats.Total(zeros, StatWindow.AllTime, now) == 0);
 }
 
-// ---- Daily goals read three ways ----
+// ---- How a goal is judged ----
 {
-    // "Met" and "exceeded" are separate questions, not one flag and its
-    // negation: a limit spends most of the day being neither.
-    Check("at least: under the figure is not met",
-        !TrackerStats.DailyGoalMet(1, 2, DailyGoalKind.AtLeast));
-    Check("at least: exactly the figure is met",
-        TrackerStats.DailyGoalMet(2, 2, DailyGoalKind.AtLeast));
-    Check("at least: over the figure is met",
-        TrackerStats.DailyGoalMet(3, 2, DailyGoalKind.AtLeast));
-    Check("at least: can never be exceeded, it has no ceiling",
-        !TrackerStats.DailyGoalExceeded(1000, 2, DailyGoalKind.AtLeast));
+    var noon = When(2026, 4, 15, 12, 0);
+    GoalResult Judge(double total, double target, GoalComparison how, string measure = "total:today") =>
+        GoalEvaluator.Evaluate(
+            new TrackerItem { Goals = [new CardGoal { Measure = measure, Target = target, Compare = GoalComparisons.Format(how) }] },
+            [], noon, new Dictionary<string, double> { [measure] = total }).Goals.Single();
 
-    // A limit is never "met" — nothing has been achieved by not having done
-    // something yet, and celebrating at one past midnight would spend the
-    // loudest state on the least informative moment.
-    Check("at most: under the figure is not an achievement",
-        !TrackerStats.DailyGoalMet(1, 2, DailyGoalKind.AtMost));
-    Check("at most: under the figure is not exceeded either",
-        !TrackerStats.DailyGoalExceeded(1, 2, DailyGoalKind.AtMost));
+    // Met and exceeded are separate questions: short of a figure is not past it.
+    Check("at least: under the figure is not met", !Judge(1, 2, GoalComparison.AtLeast).Met);
+    Check("at least: exactly the figure is met", Judge(2, 2, GoalComparison.AtLeast) is { Met: true, Celebrates: true });
+    Check("at least: over the figure is met", Judge(3, 2, GoalComparison.AtLeast).Met);
+    Check("at least: can never be exceeded, it has no ceiling",
+        !Judge(1, 2, GoalComparison.AtLeast).Exceeded && !Judge(1000, 2, GoalComparison.AtLeast).Exceeded);
+
+    // A limit is met while it holds, but never celebrated: nothing has been
+    // achieved by not having done something yet.
+    Check("at most: under the figure is met, quietly",
+        Judge(1, 2, GoalComparison.AtMost) is { Met: true, Exceeded: false, Celebrates: false });
     Check("at most: exactly the figure is still within",
-        !TrackerStats.DailyGoalExceeded(2, 2, DailyGoalKind.AtMost));
+        Judge(2, 2, GoalComparison.AtMost) is { Met: true, Exceeded: false });
     Check("at most: past the figure is exceeded",
-        TrackerStats.DailyGoalExceeded(2.01, 2, DailyGoalKind.AtMost));
-    Check("at most: nothing logged is neither met nor exceeded",
-        !TrackerStats.DailyGoalMet(0, 2, DailyGoalKind.AtMost)
-        && !TrackerStats.DailyGoalExceeded(0, 2, DailyGoalKind.AtMost));
+        Judge(2.01, 2, GoalComparison.AtMost) is { Met: false, Exceeded: true });
+    Check("under: just below the figure is met, quietly",
+        Judge(1.99, 2, GoalComparison.Under) is { Met: true, Exceeded: false, Celebrates: false });
+    Check("under: landing on the figure is already too much",
+        Judge(2, 2, GoalComparison.Under) is { Met: false, Exceeded: true });
 
     Check("exactly: short of the figure is not met",
-        !TrackerStats.DailyGoalMet(1, 2, DailyGoalKind.Exactly));
-    Check("exactly: on the figure is met",
-        TrackerStats.DailyGoalMet(2, 2, DailyGoalKind.Exactly));
-    Check("exactly: past the figure is no longer met",
-        !TrackerStats.DailyGoalMet(3, 2, DailyGoalKind.Exactly));
-
-    // Overshooting "exactly two" is the same event as overshooting "at most
-    // two", and just as uncorrectable once logged.
+        Judge(1, 2, GoalComparison.Exactly) is { Met: false, Exceeded: false });
+    Check("exactly: on the figure is met", Judge(2, 2, GoalComparison.Exactly) is { Met: true, Celebrates: true });
     Check("exactly: past the figure is an overshoot",
-        TrackerStats.DailyGoalExceeded(3, 2, DailyGoalKind.Exactly));
-    Check("exactly: short of the figure is not an overshoot",
-        !TrackerStats.DailyGoalExceeded(1, 2, DailyGoalKind.Exactly));
+        Judge(3, 2, GoalComparison.Exactly) is { Met: false, Exceeded: true });
 
-    // No goal set is neither, whichever way it would have been read.
-    foreach (var kind in new[] { DailyGoalKind.AtLeast, DailyGoalKind.AtMost, DailyGoalKind.Exactly })
-    {
-        Check($"no goal is never met ({kind})", !TrackerStats.DailyGoalMet(5, 0, kind));
-        Check($"no goal is never exceeded ({kind})", !TrackerStats.DailyGoalExceeded(5, 0, kind));
-    }
-
-    // The float trap, and the reason the comparison rounds to the precision
-    // the card prints. Three entries of 0.1 sum to 0.30000000000000004, which
-    // is strictly greater than 0.3 — so an unrounded comparison would call the
-    // user over a limit on a card reading "0.3 of 0.3", and would refuse to
-    // call an "exactly 0.3" goal met while showing exactly that.
+    // The float trap: three entries of 0.1 sum to 0.30000000000000004, so an
+    // unrounded comparison would call "at most 0.3" broken on a card saying 0.3.
     var noisy = 0.1 + 0.1 + 0.1;
     Check("the fixture really is noisy", noisy != 0.3, noisy.ToString("R"));
-    Check("float noise does not break a limit",
-        !TrackerStats.DailyGoalExceeded(noisy, 0.3, DailyGoalKind.AtMost));
-    Check("float noise still satisfies an exact goal",
-        TrackerStats.DailyGoalMet(noisy, 0.3, DailyGoalKind.Exactly));
-    Check("float noise still satisfies an at-least goal",
-        TrackerStats.DailyGoalMet(noisy, 0.3, DailyGoalKind.AtLeast));
-    Check("and the card would print the two the same",
-        noisy.ToString(TrackerStats.TotalFormat) == 0.3.ToString(TrackerStats.TotalFormat));
-
-    // Rounding is at display precision, so a difference the card cannot show
-    // is a difference the comparison does not make either.
+    Check("float noise does not break a limit", Judge(noisy, 0.3, GoalComparison.AtMost).Met);
+    Check("float noise still satisfies an exact goal", Judge(noisy, 0.3, GoalComparison.Exactly).Met);
+    Check("nor puts a figure over an exact goal", !Judge(noisy, 0.3, GoalComparison.Exactly).Exceeded);
     Check("a difference too small to print does not break a limit",
-        !TrackerStats.DailyGoalExceeded(2.001, 2, DailyGoalKind.AtMost));
-    Check("but a difference it can print does",
-        TrackerStats.DailyGoalExceeded(2.01, 2, DailyGoalKind.AtMost));
+        Judge(2.001, 2, GoalComparison.AtMost).Met);
 
-    // The stored word, and what an unreadable one falls back to.
-    Check("at least round trips", DailyGoals.Parse(DailyGoals.Format(DailyGoalKind.AtLeast)) == DailyGoalKind.AtLeast);
-    Check("at most round trips", DailyGoals.Parse(DailyGoals.Format(DailyGoalKind.AtMost)) == DailyGoalKind.AtMost);
-    Check("exactly round trips", DailyGoals.Parse(DailyGoals.Format(DailyGoalKind.Exactly)) == DailyGoalKind.Exactly);
-    Check("case and spacing are forgiven", DailyGoals.Parse("  ATMOST ") == DailyGoalKind.AtMost);
-    Check("a hyphenated spelling is read too", DailyGoals.Parse("at-most") == DailyGoalKind.AtMost);
-    Check("an unknown word reads as at least", DailyGoals.Parse("sideways") == DailyGoalKind.AtLeast);
+    // An average is drawn to one decimal, so it is judged at one.
+    Check("an average is judged as drawn: 1.96 reads 2.0, which is not under 2",
+        !Judge(1.96, 2, GoalComparison.Under, "average:7").Met);
+    Check("and 1.94 reads 1.9, which is", Judge(1.94, 2, GoalComparison.Under, "average:7").Met);
+    Check("a total of 1.96 is under 2", Judge(1.96, 2, GoalComparison.Under).Met);
 
-    // The absent case is the one that matters: every tracker written before
-    // this field existed has no word at all, and must keep behaving as it did.
-    Check("a missing word reads as at least", DailyGoals.Parse(null) == DailyGoalKind.AtLeast);
-    Check("and so does a blank one", DailyGoals.Parse("") == DailyGoalKind.AtLeast);
-    Check("a fresh item reads as at least",
-        new TrackerItem().DailyGoalReading == DailyGoalKind.AtLeast);
+    foreach (var c in Enum.GetValues<GoalComparison>())
+        Check($"{c} round trips", GoalComparisons.Parse(GoalComparisons.Format(c)) == c);
+    Check("case and spacing are forgiven", GoalComparisons.Parse("  ATMOST ") == GoalComparison.AtMost);
+    Check("a hyphenated spelling is read too", GoalComparisons.Parse("at-most") == GoalComparison.AtMost);
+    Check("an unknown, missing or blank word reads as at least",
+        new[] { "sideways", null, "" }.All(w => GoalComparisons.Parse(w) == GoalComparison.AtLeast));
+}
+
+// ---- Goals: stored, and moved across from the old boxes ----
+{
+    TrackerItem Load(string item) => JsonSerializer.Deserialize<TrackerData>(
+        $"{{\"v\":5,\"items\":[{{\"id\":\"a\",\"name\":\"X\"{item}}}]}}")!.Normalize().Items[0];
+    string Save(TrackerItem item) => JsonSerializer.Serialize(item, VaultFileIo.Json);
+
+    var both = Load(""","goal":90,"dailyGoal":8,"dailyGoalKind":"atMost" """);
+    Check("both old goals move across, switched on",
+        both.Goals is [{ Measure: "sinceLast", Target: 90, On: true, Comparison: GoalComparison.AtLeast },
+            { Measure: "total:today", Target: 8, On: true, Comparison: GoalComparison.AtMost }]);
+    Check("an interval alone moves alone",
+        Load(""","goal":60,"dailyGoal":0,"dailyGoalKind":"atLeast" """).Goals is [{ Measure: "sinceLast" }]);
+    Check("a daily goal alone moves alone",
+        Load(""","goal":0,"dailyGoal":3""").Goals is [{ Measure: "total:today" }]);
+    Check("two zeros are no goals", Load(""","goal":0,"dailyGoal":0""").Goals is null);
+
+    var saved = Save(both);
+    Check("the old fields are not written again",
+        !saved.Contains("\"goal\"") && !saved.Contains("dailyGoal"), saved);
+    both.Goals!.RemoveAt(0);
+    Check("so a goal removed after moving stays removed",
+        JsonSerializer.Deserialize<TrackerData>($"{{\"items\":[{Save(both)}]}}")!.Normalize()
+            .Items[0].Goals is [{ Measure: "total:today" }]);
+    Check("goals already on the cards win over old fields",
+        Load(""","goal":90,"goals":[{"measure":"midnight:usual","compare":"under","target":9}]""")
+            .Goals is [{ Measure: "midnight:usual", Target: 9, On: true, Pulse: true }]);
+
+    var fresh = TrackerData.CreateDefault().Normalize().Items[0];
+    Check("a new item has no goals", fresh.Goals is null);
+    Check("and writes nothing about them", !Save(fresh).Contains("oal"), Save(fresh));
+
+    var junk = Load("""
+        ,"goalMatch":" ANY ","goals":[null,{"target":1},{"measure":"total:today"},
+        {"measure":"total:7","target":-1},{"measure":"total:14","target":4,"on":false,"pulse":false},
+        {"measure":"total:14","target":5},{"measure":"midnight:pace","target":9,"compare":"exactly"},
+        {"measure":"sinceLast","target":0},{"measure":"average:7","target":1e30},{"measure":"future","target":1}]
+        """);
+    Check("junk goals are dropped and the rest settled",
+        junk.Goals is [{ Measure: "total:14", Target: 4, On: false, Pulse: false },
+            { Measure: "midnight:pace", Compare: "atLeast" },
+            { Measure: "average:7", Target: TrackerData.MaxAmount }, { Measure: "future" }],
+        Save(junk));
+    Check("the any switch is settled to its spelling", junk.GoalMatch == "any");
+    Check("a number this build does not know is kept but not counted",
+        GoalEvaluator.Evaluate(new TrackerItem { Goals = [new CardGoal { Measure = "future", Target = 1 }] },
+            [], When(2026, 4, 15, 12, 0)).Outlook == GoalOutlook.NoGoals);
+    Check("a goal of zero for a total is a real goal",
+        Load(""","goals":[{"measure":"total:today","compare":"atMost","target":0}]""").Goals?.Count == 1);
+    Check("every measure key is distinct",
+        GoalMeasure.All.Select(m => m.Key).Distinct().Count() == GoalMeasure.All.Count);
+}
+
+// ---- Goals together, and how long until they are met ----
+{
+    TrackerLog At(DateTimeOffset at) => new() { ItemId = "x", Timestamp = at };
+    // A usual day is one entry an hour from 8am to 9pm: fourteen.
+    var history = Enumerable.Range(1, 14)
+        .SelectMany(d => Enumerable.Range(8, 14).Select(h => At(When(2026, 4, d, h, 0)))).ToList();
+    List<TrackerLog> Today(params DateTimeOffset[] at) => history.Concat(at.Select(At)).ToList();
+    CardGoal Goal(string measure, string compare, double target) =>
+        new() { Measure = measure, Compare = compare, Target = target };
+    GoalSummary Ask(List<TrackerLog> logs, DateTimeOffset now, bool any, params CardGoal[] goals) =>
+        GoalEvaluator.Evaluate(new TrackerItem { Goals = goals.ToList(), GoalMatch = GoalMatches.Format(any) }, logs, now);
+
+    var twoPm = When(2026, 4, 15, 14, 0);
+
+    // The goal this was built for. At 2pm with nothing logged the usual rest
+    // of the day is 8, so the card reads 8; logging one takes it to 9.
+    var under9 = Goal("midnight:usual", "under", 9);
+    Check("a forecast of 8 is under 9",
+        Ask(Today(), twoPm, false, under9) is { Satisfied: true, Celebrates: true, Remaining: { Ticks: 0 } });
+    var over = Ask(Today(twoPm), twoPm, false, under9);
+    Check("logging one takes it to 9, which is not met", !over.Satisfied && over.Met == 0);
+    Check("and is something to wait for, not a limit broken",
+        over.Outlook == GoalOutlook.Waiting && !over.Goals[0].Exceeded);
+
+    foreach (var method in new[] { ProjectionMethod.UsualDay, ProjectionMethod.AtThisRate })
+    {
+        var logs = Today(twoPm.AddMinutes(-90), twoPm.AddMinutes(-40), twoPm);
+        var goal = Goal(GoalMeasure.MidnightKey(method), "under", 9);
+        var wait = Ask(logs, twoPm, false, goal);
+        Check($"the wait is right to the second ({method})",
+            wait.Remaining is { } left && left > TimeSpan.Zero
+            && Ask(logs, twoPm + left, false, goal).Satisfied
+            && !Ask(logs, twoPm + left - TimeSpan.FromSeconds(1), false, goal).Satisfied,
+            wait.Remaining?.ToString());
+        Check($"and agrees with the forecast the card shows ({method})",
+            TrackerStats.ProjectedByMidnight(logs, twoPm + wait.Remaining!.Value, method) < 9
+            && TrackerStats.ProjectedByMidnight(logs, twoPm, method) >= 9);
+    }
+
+    var nine = Today(Enumerable.Range(0, 9).Select(i => twoPm.AddMinutes(-i)).ToArray());
+    Check("nine already logged cannot be under 9 today",
+        Ask(nine, twoPm, false, under9) is { Outlook: GoalOutlook.NotToday, Remaining: null });
+    Check("without history there is no forecast to meet",
+        Ask([At(twoPm)], twoPm, false, under9) is { Satisfied: false, Outlook: GoalOutlook.NotToday });
+
+    // The interval goal, as the old box had it.
+    var threeHours = Goal("sinceLast", "atLeast", 180);
+    var logged = Today(twoPm.AddMinutes(-150));
+    Check("an interval counts down from the last entry",
+        Ask(logged, twoPm, false, threeHours).Remaining == TimeSpan.FromMinutes(30));
+    Check("and is met once it has passed", Ask(logged, twoPm.AddMinutes(30), false, threeHours).Satisfied);
+    Check("overdue is zero, not negative",
+        Ask(logged, twoPm.AddHours(5), false, threeHours).Remaining == TimeSpan.Zero);
+    Check("with nothing logged the whole interval remains",
+        Ask([], twoPm, false, threeHours) is { Satisfied: false } none && none.Remaining == TimeSpan.FromHours(3));
+    Check("an interval may run past midnight",
+        Ask(Today(When(2026, 4, 15, 23, 0)), When(2026, 4, 15, 23, 0), false, threeHours).Remaining
+            == TimeSpan.FromHours(3));
+
+    // Together.
+    var atMost8 = Goal("total:today", "atMost", 8);
+    var atLeast2 = Goal("total:today", "atLeast", 2);
+    Check("all: one of two is not enough",
+        Ask(logged, twoPm, false, threeHours, atMost8) is { Satisfied: false, Met: 1, Count: 2 });
+    Check("any: one of two is", Ask(logged, twoPm, true, threeHours, atMost8) is { Satisfied: true, Met: 1 });
+    Check("but a limit merely holding is nothing to celebrate",
+        !Ask(logged, twoPm, true, threeHours, atMost8).Celebrates);
+    Check("all: the wait is for the last of them",
+        Ask(Today(twoPm), twoPm, false, threeHours, under9).Remaining == TimeSpan.FromHours(3));
+    Check("any: the wait is for the first",
+        Ask(Today(twoPm), twoPm, true, threeHours, under9).Remaining is { } soon && soon < TimeSpan.FromHours(1));
+    Check("a goal that needs entries is not something to wait for",
+        Ask(logged, twoPm, false, atLeast2) is { Outlook: GoalOutlook.NeedsEntries, Remaining: null });
+    Check("nor is it when an interval is running too",
+        Ask(logged, twoPm, false, atLeast2, threeHours) is { Outlook: GoalOutlook.NeedsEntries, Remaining: null });
+    Check("all: a limit already broken rules out today",
+        Ask(nine, twoPm, false, atMost8, threeHours).Outlook == GoalOutlook.NotToday);
+    var elevenPm = When(2026, 4, 15, 23, 0);
+    Check("all: today's goals are not carried past midnight to meet an interval",
+        Ask(Today(elevenPm), elevenPm, false, atMost8, threeHours).Outlook == GoalOutlook.NotToday);
+
+    // At least 10 holds now but will have lapsed before three hours are up.
+    var lapsing = Today(twoPm, twoPm, twoPm);
+    var atLeast10 = Goal("midnight:usual", "atLeast", 10);
+    Check("the fixture's forecast is met now", Ask(lapsing, twoPm, false, atLeast10).Satisfied);
+    Check("a goal that lapses while waiting is not promised",
+        Ask(lapsing, twoPm, false, atLeast10, threeHours).Remaining is null);
+
+    Check("the tray says goal met, or how long, or nothing",
+        TrayController.DescribeRemaining(Ask(Today(), twoPm, false, under9).Remaining) == "goal met"
+        && TrayController.DescribeRemaining(TimeSpan.FromMinutes(43.2)) == "44m left"
+        && TrayController.DescribeRemaining(Ask(nine, twoPm, false, under9).Remaining) is null);
+
+    var off = Goal("total:today", "atLeast", 100);
+    off.On = false;
+    Check("a goal switched off does not count",
+        Ask(Today(), twoPm, false, under9, off) is { Satisfied: true, Count: 1 });
+    Check("and only goals switched off is no goals",
+        Ask(Today(), twoPm, false, off) is { Outlook: GoalOutlook.NoGoals, Remaining: null });
+
+    var hidden = new TrackerItem { Goals = [under9], HiddenCards = ["projection"] };
+    Check("a goal on a hidden card still counts", GoalEvaluator.Evaluate(hidden, Today(), twoPm).Count == 1);
+
+    var overdue = Ask([At(twoPm.AddDays(-4))], twoPm, false, Goal("sinceLast", "atMost", 3 * 24 * 60));
+    Check("too long since the last entry is over its limit, and logging fixes it",
+        overdue.Goals[0].Exceeded && overdue.Outlook == GoalOutlook.NeedsEntries);
 }
 
 // ---- Tracker statistics ----
@@ -3100,27 +3225,13 @@ if (!OperatingSystem.IsWindows())
         Near(TrackerStats.AveragePerDay(fresh, StatWindow.Rolling(7), now), 1),
         TrackerStats.AveragePerDay(fresh, StatWindow.Rolling(7), now)?.ToString());
 
-    // ---- Since last, and the goal ----
+    // ---- Since last ----
     Check("time since last uses the most recent entry",
         TrackerStats.SinceLast(logs, now) == TimeSpan.FromHours(2.5),
         TrackerStats.SinceLast(logs, now)?.ToString());
 
     Check("no entries means no elapsed time",
         TrackerStats.SinceLast(new List<TrackerLog>(), now) is null);
-
-    Check("goal remaining counts down from the last entry",
-        TrackerStats.GoalRemaining(logs, 180, now) == TimeSpan.FromMinutes(30),
-        TrackerStats.GoalRemaining(logs, 180, now)?.ToString());
-
-    Check("an overdue goal floors at zero rather than going negative",
-        TrackerStats.GoalRemaining(logs, 60, now) == TimeSpan.Zero);
-    Check("and reports as reached", TrackerStats.GoalReached(logs, 60, now));
-    Check("a goal still running has not been reached", !TrackerStats.GoalReached(logs, 180, now));
-
-    Check("a fresh tracker shows the whole goal, not an overdue one",
-        TrackerStats.GoalRemaining(new List<TrackerLog>(), 90, now) == TimeSpan.FromMinutes(90));
-
-    Check("no goal set means nothing to report", TrackerStats.GoalRemaining(logs, 0, now) is null);
 
     // ---- Distribution ----
     var hourly = TrackerStats.HourlyDistribution(logs, StatWindow.AllTime, now);
@@ -3682,7 +3793,8 @@ if (!OperatingSystem.IsWindows())
 
     // It must follow the item the user selected, not always the first one.
     var renamed = quickStore.OpenUnprotected(quickStore.ReadFile(quickStore.DefaultPath));
-    var second = new TrackerItem { Name = "Tea" };
+    var second = new TrackerItem { Name = "Tea", Goals = [new CardGoal { Measure = "sinceLast", Target = 60 }] };
+    renamed.Items[0].Goals = [new CardGoal { Measure = "sinceLast", Target = 60 }];
     renamed.Items.Add(second);
     renamed.ActiveItemId = second.Id;
     var envelope = quickStore.ReadFile(quickStore.DefaultPath);
@@ -3692,9 +3804,9 @@ if (!OperatingSystem.IsWindows())
     Check("the tray menu names the active item",
         TrackerQuickLog.ActiveItemName(quickStore) == "Tea");
 
-    Check("a tracker with nothing logged yet reports its whole goal",
+    Check("a new tracker has no goal to report",
         TrackerQuickLog.Read(new TrackerStore(Path.Combine(root, "quick-fresh")),
-            When(2026, 5, 1, 10, 0)).GoalRemaining == TimeSpan.FromMinutes(60));
+            When(2026, 5, 1, 10, 0)).GoalRemaining is null);
 
     var third = TrackerQuickLog.Append(quickStore, When(2026, 5, 1, 11, 0));
     Check("and logs against it", third.ItemName == "Tea", third.ItemName);
@@ -3707,7 +3819,7 @@ if (!OperatingSystem.IsWindows())
 
     // The tray shows how long is left beside the item name, so the two things
     // worth knowing are readable without opening the window. Tea's only entry
-    // is the one just logged at 11:00, against the default 60-minute goal.
+    // is the one just logged at 11:00, against its 60-minute goal.
     {
         var justLogged = TrackerQuickLog.Read(quickStore, When(2026, 5, 1, 11, 0));
         Check("the tray reports the active item and its countdown together",
