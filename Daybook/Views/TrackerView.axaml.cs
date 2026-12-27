@@ -356,6 +356,19 @@ public partial class TrackerView : UserControl
     /// <summary>Lists the goals that are set, as they stand when the list opens.</summary>
     private void OnGoalListOpening(object? sender, EventArgs e) => Model?.RefreshGoalList();
 
+    /// <summary>
+    /// Adds a checklist, then closes the list of cards and puts the new one's
+    /// name under the cursor: it appears further down the page, behind the popup.
+    /// </summary>
+    private void OnAddChecklist(object? sender, RoutedEventArgs e)
+    {
+        if (Model?.AddChecklist() is not { } added) return;
+        CardsButton.Flyout?.Hide();
+        Dispatcher.UIThread.Post(() =>
+            (ChecklistRow.ContainerFromItem(added) as Visual)?.FindDescendantOfType<ChecklistCard>()?.EditName(),
+            DispatcherPriority.Background);
+    }
+
     /// <summary>Settles an emptied amount box back to one once it is left.</summary>
     private void OnEntryAmountLostFocus(object? sender, RoutedEventArgs e) =>
         Model?.CommitEntryAmount();

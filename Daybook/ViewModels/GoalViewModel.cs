@@ -25,7 +25,7 @@ public sealed record GoalMatchOption(string Label, bool Any)
 /// edits it. Exists for every number whether or not a goal is set, and is
 /// reloaded rather than replaced when the item changes.
 /// </summary>
-public sealed partial class GoalViewModel : ViewModelBase
+public sealed partial class GoalViewModel : ViewModelBase, IGoalRings
 {
     private readonly TrackerViewModel _owner;
 
@@ -126,6 +126,9 @@ public sealed partial class GoalViewModel : ViewModelBase
 
     public bool ShowRing => IsCelebrated && Pulses && !_owner.IsAcknowledged(Measure.Key);
     public bool ShowOverRing => IsExceeded && Pulses && !_owner.IsAcknowledged(Measure.Key);
+    /// <summary>Lateness is a checklist's; a number is within its limit or past it.</summary>
+    public bool ShowLateRing => false;
+
     public bool CanAcknowledge => ShowRing || ShowOverRing;
 
     /// <summary>

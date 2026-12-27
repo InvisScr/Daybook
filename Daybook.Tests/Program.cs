@@ -3117,6 +3117,149 @@ if (!OperatingSystem.IsWindows())
         overdue.Goals[0].Exceeded && overdue.Outlook == GoalOutlook.NeedsEntries);
 }
 
+// ---- Checklists as goals ----
+{
+    var noon = When(2026, 4, 15, 12, 0);
+    TrackerLog At(DateTimeOffset at, bool known = true) =>
+        new() { ItemId = "x", Timestamp = at, TimeKnown = known ? null : false };
+    Checklist List(ChecklistGoal? goal, params DateTimeOffset?[] ticks) => new()
+    {
+        Goal = goal, Items = ticks.Select(t => new ChecklistItem { Text = "a", Done = t }).ToList(),
+    };
+    Checklist Todo(ChecklistGoal? goal, params DateTimeOffset?[] ticks)
+    {
+        var list = List(goal, ticks);
+        list.IsTodo = true;
+        return list;
+    }
+    ChecklistState State(Checklist list, DateTimeOffset now, params TrackerLog[] logs) => ChecklistState.At(list, logs, now);
+    GoalSummary Ask(DateTimeOffset now, bool any, CardGoal[] goals, Checklist[] lists, params TrackerLog[] logs) =>
+        GoalEvaluator.Evaluate(new TrackerItem
+        {
+            Goals = goals.ToList(), GoalMatch = GoalMatches.Format(any), Checklists = lists.ToList(),
+        }, logs, now);
+    ChecklistGoal Today() => new();
+    ChecklistGoal By(int hour, bool late = false) => new() { When = "time", By = hour * 60, LateCounts = late };
+    ChecklistGoal Before(int logs, DateTimeOffset? from = null, bool late = false) =>
+        new() { When = "logs", Logs = logs, LogsFrom = from, LateCounts = late };
+
+    // Everything ticked is one goal met; anything less is nothing.
+    var ten = When(2026, 4, 15, 10, 0);
+    var partial = List(Today(), ten, null);
+    var full = List(Today(), ten, ten);
+    var met = new CardGoal { Measure = "total:today", Compare = "atLeast", Target = 1 };
+    var unmet = new CardGoal { Measure = "total:today", Compare = "atLeast", Target = 9 };
+    Check("part of a checklist is not met, under any or all",
+        Ask(noon, true, [], [partial]) is { Satisfied: false, Met: 0, Count: 1, Outlook: GoalOutlook.NeedsChecklist }
+        && !Ask(noon, false, [], [partial]).Satisfied);
+    Check("all of it is one goal met, and worth a pulse",
+        Ask(noon, false, [], [full]) is { Satisfied: true, Met: 1, Count: 1, Celebrates: true });
+    Check("any: a finished checklist is enough", Ask(noon, true, [unmet], [full]) is { Satisfied: true, Met: 1, Count: 2 });
+    Check("any: so is another goal, without it", Ask(noon, true, [met], [partial], At(ten)).Satisfied);
+    Check("all: the checklist is needed too",
+        Ask(noon, false, [met], [partial], At(ten)) is { Satisfied: false, Met: 1, Outlook: GoalOutlook.NeedsChecklist });
+    Check("all: entries still to log are named first",
+        Ask(noon, false, [unmet], [partial]).Outlook == GoalOutlook.NeedsEntries);
+    Check("two checklists are two goals", Ask(noon, false, [], [full, partial]) is { Met: 1, Count: 2 });
+    var noGoal = List(null, ten);
+    var off = List(new ChecklistGoal { On = false }, ten);
+    Check("a checklist without a goal, or with it off, does not count",
+        Ask(noon, false, [], [noGoal, off]).Outlook == GoalOutlook.NoGoals);
+
+    // Nothing on it is nothing left to do.
+    foreach (var any in new[] { true, false })
+        Check($"an empty checklist is met, quietly (any: {any})",
+            Ask(noon, any, [], [List(By(9))]) is { Satisfied: true, Celebrates: false });
+    Check("and never late or missed", State(List(By(9)), noon) is { Met: true, Missed: false, Late: false });
+
+    // By a time.
+    var nine = When(2026, 4, 15, 9, 0);
+    Check("finished on the stroke is in time", State(List(By(9), nine), noon) is { Met: true, Missed: false });
+    Check("a second after is missed", State(List(By(9), nine.AddSeconds(1)), noon) is { Met: false, Missed: true });
+    Check("the last tick is the one that counts", State(List(By(9), ten, nine), noon).Missed);
+    Check("unfinished before the time is just not met",
+        State(List(By(9), [null]), nine) is { Met: false, Missed: false, Late: false });
+    Check("unfinished after it is missed", State(List(By(9), [null]), nine.AddSeconds(1)).Missed);
+    Check("or only late, where late counts",
+        State(List(By(9, late: true), [null]), noon) is { Met: false, Missed: false, Late: true });
+    Check("and finishing late then meets it",
+        State(List(By(9, late: true), ten), noon) is { Met: true, Late: false, Celebrates: true });
+    Check("all: a missed checklist rules out today",
+        Ask(noon, false, [], [List(By(9), [null])]).Outlook == GoalOutlook.NotToday);
+    Check("a late one does not",
+        Ask(noon, false, [], [List(By(9, late: true), [null])]).Outlook == GoalOutlook.NeedsChecklist);
+
+    // Before so many entries.
+    var three = List(Before(3), [null]);
+    var eleven = When(2026, 4, 15, 11, 0);
+    Check("the count is whole to begin with", State(three, noon) is { LogsLeft: 3, Missed: false });
+    Check("each entry takes one off",
+        State(three, noon, At(nine)).LogsLeft == 2 && State(three, noon, At(nine), At(ten)) is { LogsLeft: 1, Missed: false });
+    Check("the third entry misses it", State(three, noon, At(nine), At(ten), At(eleven)) is { LogsLeft: 0, Missed: true });
+    Check("undoing that entry gives it back", State(three, noon, At(nine), At(ten)) is { LogsLeft: 1, Missed: false });
+    Check("finished before the third entry stays met after it",
+        State(List(Before(3), ten), noon, At(nine), At(ten), At(eleven), At(eleven)).Met);
+    Check("finished after it is missed",
+        State(List(Before(3), eleven.AddSeconds(1)), noon, At(nine), At(ten), At(eleven)).Missed);
+    Check("unless late counts",
+        State(List(Before(3, late: true), eleven.AddSeconds(1)), noon, At(nine), At(ten), At(eleven)).Met);
+    Check("an entry whose time is unknown is not counted",
+        State(three, noon, At(nine), At(ten, known: false)).LogsLeft == 2);
+    Check("a routine's count starts over at midnight",
+        State(three, noon.AddDays(1), At(nine), At(ten), At(eleven)) is { LogsLeft: 3, Missed: false });
+    var setAtTen = List(Before(1, ten), [null]);
+    Check("entries logged before the count was set do not use it up",
+        State(setAtTen, noon, At(nine), At(ten)) is { LogsLeft: 1, Missed: false }
+        && State(setAtTen, noon, At(nine), At(eleven)).Missed);
+    Check("and the next day counts from midnight",
+        State(setAtTen, noon.AddDays(1), At(eleven), At(nine.AddDays(1))) is { LogsLeft: 0, Missed: true });
+    var yesterday = nine.AddDays(-1);
+    var todo = Todo(Before(3, yesterday), [null]);
+    Check("a to-do's runs on across days, from when it was set",
+        State(todo, noon, At(yesterday.AddHours(-1)), At(yesterday.AddHours(1)), At(nine)).LogsLeft == 1);
+
+    // Midnight.
+    Check("a routine finished yesterday is unticked today",
+        State(List(Today(), yesterday, yesterday), noon) is { Ticked: 0, Met: false });
+    Check("a to-do finished yesterday is still met, without pulsing again",
+        State(Todo(Today(), yesterday), noon) is { Ticked: 1, Met: true, Celebrates: false });
+    Check("even one finished late yesterday",
+        State(Todo(By(8), yesterday), yesterday.AddHours(1)).Missed && State(Todo(By(8), yesterday), noon).Met);
+
+    // With a wait, which may run past midnight.
+    var gap = new CardGoal { Measure = "sinceLast", Compare = "atLeast", Target = 180 };
+    var late = When(2026, 4, 15, 22, 0);
+    Check("a finished checklist leaves the wait as it was",
+        Ask(noon, false, [gap], [full], At(noon)).Remaining == TimeSpan.FromHours(3));
+    Check("an unfinished one leaves nothing to wait for",
+        Ask(noon, false, [gap], [partial], At(noon)) is { Remaining: null, Outlook: GoalOutlook.NeedsChecklist });
+    Check("a routine's ticks are not carried past midnight to meet a wait",
+        Ask(late, false, [gap], [full], At(late)) is { Remaining: null, Outlook: GoalOutlook.NotToday });
+    Check("a to-do's are", Ask(late, false, [gap], [Todo(Today(), ten)], At(late)).Remaining == TimeSpan.FromHours(3));
+
+    var hidden = new TrackerItem { Checklists = [partial], HiddenCards = [partial.CardKey] };
+    Check("a hidden checklist still counts", GoalEvaluator.Evaluate(hidden, [], noon).Count == 1);
+
+    // Stored.
+    TrackerItem Load(string item) => JsonSerializer.Deserialize<TrackerData>(
+        $"{{\"v\":5,\"items\":[{{\"id\":\"a\",\"name\":\"X\"{item}}}]}}")!.Normalize().Items[0];
+    string Save(TrackerItem item) => JsonSerializer.Serialize(item, VaultFileIo.Json);
+    Check("an item without checklists writes nothing about them", !Save(Load("")).Contains("checklist"));
+    var kept = Load($",\"checklists\":{JsonSerializer.Serialize(new[] { Todo(Before(3, yesterday, late: true), ten, null) }, VaultFileIo.Json)}");
+    Check("a checklist comes back as it was saved",
+        kept.Checklists is [{ IsTodo: true, Items.Count: 2, Goal: { Logs: 3, LateCounts: true, On: true, Pulse: true } goal } list]
+        && goal.LogsFrom == yesterday && list.Items[0].Done == ten && list.Items[1].Done is null, Save(kept));
+    var junk = Load("""
+        ,"checklists":[null,{"id":"d","name":" ","kind":"future","items":[null,{"text":" "},{"id":"i","text":" a\nb "},{"id":"i","text":"c"}],
+        "goal":{"when":"time","by":99999}},{"id":"d","items":null,"goal":{"when":"logs"}}]
+        """);
+    Check("damaged checklists are repaired",
+        junk.Checklists is [{ Name: "Routine", Kind: null, Items: [{ Text: "a b" }, { Text: "c" }], Goal.By: 1439 },
+            { Items.Count: 0, Goal.When: null }]
+        && junk.Checklists[0].Id != junk.Checklists[1].Id
+        && junk.Checklists[0].Items[0].Id != junk.Checklists[0].Items[1].Id, Save(junk));
+}
+
 // ---- Tracker statistics ----
 {
     // A fixed history with answers worked out by hand. "Now" is Wednesday

@@ -31,16 +31,22 @@ public sealed record StatWindowOption(string Label, StatWindow Window)
 public sealed class StatCardOption : ObservableObject
 {
     private readonly TrackerViewModel _owner;
+    private string _label;
 
     internal StatCardOption(TrackerViewModel owner, StatCardInfo card)
     {
         _owner = owner;
         Key = card.Key;
-        Label = card.Label;
+        _label = card.Label;
     }
 
     public string Key { get; }
-    public string Label { get; }
+    /// <summary>Settable because a checklist card is named by the user.</summary>
+    public string Label
+    {
+        get => _label;
+        internal set => SetProperty(ref _label, value);
+    }
 
     public bool IsShown
     {
@@ -355,8 +361,8 @@ public partial class TrackerViewModel : ViewModelBase
         new StatCardInfo("unit", "Unit", nameof(ShowUnitCard)),
     };
 
-    /// <summary>The cards as the picker lists them, one tick box each.</summary>
-    public IReadOnlyList<StatCardOption> Cards { get; }
+    /// <summary>The cards as the picker lists them, one tick box each: the catalogue, then the item's checklists.</summary>
+    public ObservableCollection<StatCardOption> Cards { get; }
 
     public bool ShowTotalCard => IsCardShown("total");
     public bool ShowWindowAverageCard => IsCardShown("windowAverage");
@@ -404,6 +410,11 @@ public partial class TrackerViewModel : ViewModelBase
         var card = CardCatalogue.FirstOrDefault(c => c.Key == key);
         if (card is not null) OnPropertyChanged(card.Property);
         foreach (var goal in Goals) goal.RefreshCardHidden();
+        if (Checklists.FirstOrDefault(c => c.CardKey == key) is { } list)
+        {
+            list.RefreshShown();
+            OnPropertyChanged(nameof(HasShownChecklists));
+        }
     }
 
     private TrackerViewModel(TrackerStore store, IDialogHost host, string path,
@@ -443,7 +454,7 @@ public partial class TrackerViewModel : ViewModelBase
         _isDistributionCollapsed = data.Ui.DistributionCollapsed;
         _isHistoricalCollapsed = data.Ui.HistoricalCollapsed;
         Goals = GoalMeasure.All.Select(m => new GoalViewModel(this, m)).ToList();
-        Cards = CardCatalogue.Select(c => new StatCardOption(this, c)).ToList();
+        Cards = new(CardCatalogue.Select(c => new StatCardOption(this, c)));
         _shownMonth = DateOnly.FromDateTime(Now.Date);
 
         LoadItem(_activeItem);
@@ -738,6 +749,7 @@ public partial class TrackerViewModel : ViewModelBase
         var unitChanged = ApplyUnitDraft();
         changed |= unitChanged;
         foreach (var row in TodayLog) changed |= row.ApplyDraft();
+        foreach (var list in Checklists) changed |= list.ApplyDraft();
         if (changed) SaveDraft();
         // A routine lock save can make a recovery durable, but a failure
         // without a new draft must not invent another refused edit.
@@ -1028,12 +1040,13 @@ public partial class TrackerViewModel : ViewModelBase
             return;
         }
 
-        if (_data.Logs.Count > 0)
+        var lists = _data.Items.Sum(i => i.Checklists?.Count ?? 0);
+        if (_data.Logs.Count > 0 || lists > 0)
         {
             var confirmed = await _session.ShowAsync(_host, new ConfirmViewModel(
                 "Replace this tracker's history",
                 $"Importing will replace the {Describe(_data.Logs.Count, "entry", "entries")} "
-                + $"already in this tracker with the {Describe(report.Logs, "entry", "entries")} "
+                + $"{(lists > 0 ? $"and {Describe(lists, "checklist", "checklists")} " : "")}already in this tracker with the {Describe(report.Logs, "entry", "entries")} "
                 + $"in that file. This cannot be undone.",
                 "Replace", isDestructive: true));
 
@@ -1211,6 +1224,7 @@ public partial class TrackerViewModel : ViewModelBase
         SummaryPulses = item.SummaryPulse != false;
         ProjectionChoice = MethodFor(item);
         Unit = item.Unit ?? "";
+        LoadChecklists(item);
 
         // The amount box starts where the last entry left it rather than at one,
         // because the same measure tends to recur — the same glass, the same
@@ -1333,6 +1347,10 @@ public partial class TrackerViewModel : ViewModelBase
     partial void OnActiveItemChanged(TrackerItem value)
     {
         if (value is null || _adopting) return;
+
+        // The outgoing item's cards go with it, so anything still being typed
+        // into them is kept now. The save below writes it.
+        foreach (var list in Checklists) list.ApplyDraft();
 
         _data.ActiveItemId = value.Id;
         LoadItem(value);
@@ -1493,10 +1511,11 @@ public partial class TrackerViewModel : ViewModelBase
     public void RefreshGoalList()
     {
         foreach (var goal in Goals) goal.IsListed = goal.HasGoal;
+        foreach (var list in Checklists) list.IsListed = list.HasGoal;
         OnPropertyChanged(nameof(HasListedGoals));
     }
 
-    public bool HasListedGoals => Goals.Any(g => g.IsListed);
+    public bool HasListedGoals => Goals.Any(g => g.IsListed) || Checklists.Any(c => c.IsListed);
 
     // ---- Acknowledging a ring -------------------------------------------
 
@@ -1551,6 +1570,7 @@ public partial class TrackerViewModel : ViewModelBase
     {
         OnPropertyChanged(nameof(ShowGoalRing));
         foreach (var goal in Goals) goal.RefreshRings();
+        foreach (var list in Checklists) list.RefreshRings();
     }
 
     public bool HasEntriesToday => TodayLog.Count > 0;
@@ -1879,6 +1899,7 @@ public partial class TrackerViewModel : ViewModelBase
         var goals = GoalEvaluator.Evaluate(ActiveItem, logs, now, _drawnValues);
         foreach (var goal in Goals)
             goal.Show(goals.Goals.FirstOrDefault(r => r.Measure == goal.Measure));
+        foreach (var list in Checklists) list.Refresh(logs, now);
         IsGoalReached = goals.Satisfied;
         IsGoalCelebrated = goals.Celebrates;
         GoalMetText = goals.Count == 0 ? "No goals" : $"{goals.Met} of {goals.Count}";
@@ -1889,6 +1910,7 @@ public partial class TrackerViewModel : ViewModelBase
             GoalOutlook.Satisfied => "Met",
             GoalOutlook.Waiting => Describe(goals.Remaining!.Value),
             GoalOutlook.NotToday => "Not today",
+            GoalOutlook.NeedsChecklist => "Checklist",
             _ => "—",
         };
 

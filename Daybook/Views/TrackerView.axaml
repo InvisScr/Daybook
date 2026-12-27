@@ -244,6 +244,16 @@
             <Setter Property="BorderBrush" Value="{DynamicResource AppDanger}" />
         </Style>
 
+        <!-- In the theme's warning colour for a checklist past its deadline that
+             can still be finished: not over, so not red. -->
+        <Style Selector="Border.goalPulse.warn">
+            <Setter Property="BorderBrush" Value="{DynamicResource AppWarn}" />
+        </Style>
+
+        <Style Selector="Border.goalHalo.warn">
+            <Setter Property="BorderBrush" Value="{DynamicResource AppWarn}" />
+        </Style>
+
         <!-- And in the theme's "good" colour, for the goal-met card. Same
              rings, same timing, so it reads as the same event as the countdown
              reaching zero; only the brush says it is the good kind. After the
@@ -268,6 +278,9 @@
         </Style>
         <Style Selector="TextBlock.goalState.met">
             <Setter Property="Foreground" Value="{DynamicResource AppGood}" />
+        </Style>
+        <Style Selector="TextBlock.goalState.late">
+            <Setter Property="Foreground" Value="{DynamicResource AppWarn}" />
         </Style>
         <Style Selector="TextBlock.goalState.over">
             <Setter Property="Foreground" Value="{DynamicResource AppDanger}" />
@@ -528,7 +541,8 @@
                             ToolTip.Tip="Choose which stat cards are shown">
                         <Button.Flyout>
                             <Flyout Placement="BottomEdgeAlignedRight">
-                                <ItemsControl ItemsSource="{Binding Cards}" Margin="4">
+                                <StackPanel Spacing="8" Margin="4">
+                                <ItemsControl ItemsSource="{Binding Cards}">
                                     <ItemsControl.ItemsPanel>
                                         <ItemsPanelTemplate>
                                             <StackPanel Spacing="6" />
@@ -541,6 +555,11 @@
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
+                                <Button Name="AddChecklistButton" Content="Add checklist"
+                                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                        Click="OnAddChecklist"
+                                        ToolTip.Tip="Add a Routine or To-do card to this item" />
+                                </StackPanel>
                             </Flyout>
                         </Button.Flyout>
                     </Button>
@@ -721,6 +740,7 @@
                                                            Text="No goals yet. Click “Set goal” on any card."
                                                            IsVisible="{Binding !HasListedGoals}" />
                                                 <ScrollViewer MaxHeight="380">
+                                                    <StackPanel>
                                                     <ItemsControl Name="GoalList" ItemsSource="{Binding Goals}">
                                                         <ItemsControl.ItemTemplate>
                                                             <DataTemplate x:DataType="vm:GoalViewModel">
@@ -732,6 +752,18 @@
                                                             </DataTemplate>
                                                         </ItemsControl.ItemTemplate>
                                                     </ItemsControl>
+                                                    <ItemsControl Name="ChecklistGoalList" ItemsSource="{Binding Checklists}">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate x:DataType="vm:ChecklistViewModel">
+                                                                <Border IsVisible="{Binding IsListed}"
+                                                                        BorderBrush="{DynamicResource AppBorder}"
+                                                                        BorderThickness="0,1,0,0" Padding="0,8,12,4">
+                                                                    <views:ChecklistGoalEditor />
+                                                                </Border>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                    </StackPanel>
                                                 </ScrollViewer>
                                             </StackPanel>
                                         </Flyout>
@@ -799,6 +831,24 @@
                         </StackPanel>
                     </Border>
                 </WrapPanel>
+
+                <!-- The item's checklists, in a row of their own: they need more
+                     height than a stat card has, and mixed in would leave a gap
+                     under every card beside them. -->
+                <ItemsControl Name="ChecklistRow" ItemsSource="{Binding Checklists}"
+                              ClipToBounds="False"
+                              IsVisible="{Binding HasShownChecklists}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <WrapPanel />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:ChecklistViewModel">
+                            <views:ChecklistCard IsVisible="{Binding IsShown}" />
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
 
                 <!-- All-time distribution by hour of day.
 

@@ -17,7 +17,10 @@ Each release's section below becomes its notes on GitHub.
 - The tray says "goal met" instead of "due now".
 - **One bad file no longer stops the second copy.** The other files are still
   copied, and the warning names the one that was not.
-- **An older Daybook does not know about these goals.** It drops them if it saves
+- **Checklists.** Add Routine and To-do cards to an item from **Cards ▾**. A
+  Routine's ticks clear at midnight and a To-do's stay. Finishing one can count
+  toward your goals: today, by a set time, or before the next few logs.
+- **An older Daybook does not know about these goals or checklists.** It drops them if it saves
   a tracker this version has updated, so update every copy that shares one.
 
 ## [0.2.0] — storage and privacy fixes

@@ -13,6 +13,9 @@ namespace Daybook.Services;
 /// </param>
 public sealed record GoalResult(GoalMeasure Measure, CardGoal Goal, bool Met, bool Exceeded, bool Celebrates);
 
+/// <summary>Where one checklist's goal stands.</summary>
+public sealed record ChecklistResult(Checklist List, ChecklistState State);
+
 /// <summary>What stands between now and every counted goal being satisfied.</summary>
 public enum GoalOutlook
 {
@@ -25,16 +28,20 @@ public enum GoalOutlook
     /// <summary>Something more has to be logged.</summary>
     NeedsEntries,
 
-    /// <summary>Neither waiting nor logging gets there before midnight.</summary>
+    /// <summary>A checklist has to be finished, and nothing has to be logged.</summary>
+    NeedsChecklist,
+
+    /// <summary>Neither waiting nor logging nor ticking gets there before midnight.</summary>
     NotToday,
 }
 
 /// <summary>An item's goals taken together.</summary>
 /// <param name="Remaining">Zero once satisfied, the wait when waiting is enough, otherwise null.</param>
-public sealed record GoalSummary(IReadOnlyList<GoalResult> Goals, int Met, GoalOutlook Outlook,
+public sealed record GoalSummary(IReadOnlyList<GoalResult> Goals,
+    IReadOnlyList<ChecklistResult> Checklists, int Met, GoalOutlook Outlook,
     bool Celebrates, TimeSpan? Remaining)
 {
-    public int Count => Goals.Count;
+    public int Count => Goals.Count + Checklists.Count;
     public bool Satisfied => Outlook == GoalOutlook.Satisfied;
 }
 
@@ -79,7 +86,8 @@ public static class GoalEvaluator
             .Where(g => g.Measure is not null)
             .Select(g => (g.Goal, Measure: g.Measure!))
             .ToList();
-        if (goals.Count == 0) return new([], 0, GoalOutlook.NoGoals, false, null);
+        var lists = (item.Checklists ?? []).Where(l => l.Goal is { On: true }).ToList();
+        if (goals.Count == 0 && lists.Count == 0) return new([], [], 0, GoalOutlook.NoGoals, false, null);
 
         captured ??= Capture(item, logs, now);
         var since = TrackerStats.SinceLast(logs, now);
@@ -88,23 +96,32 @@ public static class GoalEvaluator
 
         var results = goals.Select(g => Judge(g.Measure, g.Goal, HoldsAt(g, now))).ToList();
         var any = GoalMatches.IsAny(item.GoalMatch);
-        var met = results.Count(r => r.Met);
+        var listed = lists.Select(l => new ChecklistResult(l, ChecklistState.At(l, logs, now))).ToList();
+        var met = results.Count(r => r.Met) + listed.Count(r => r.State.Met);
 
-        if (any ? met > 0 : met == results.Count)
-            return new(results, met, GoalOutlook.Satisfied, results.Exists(r => r.Celebrates), TimeSpan.Zero);
+        if (any ? met > 0 : met == results.Count + listed.Count)
+            return new(results, listed, met, GoalOutlook.Satisfied,
+                results.Exists(r => r.Celebrates) || listed.Exists(r => r.State.Celebrates), TimeSpan.Zero);
 
         // Each unmet goal turns true at one moment if nothing more is logged.
         // The whole can only turn true at one of those, so testing the whole at
         // each, soonest first, also catches a goal that lapses in the meantime.
         foreach (var at in goals.Select(FirstHolds).OfType<DateTimeOffset>().Where(t => t > now).Order())
-            if (any ? goals.Exists(g => HoldsAt(g, at)) : goals.TrueForAll(g => HoldsAt(g, at)))
-                return new(results, met, GoalOutlook.Waiting, false, at - now);
+            if (any
+                ? goals.Exists(g => HoldsAt(g, at)) || lists.Exists(l => ChecklistState.At(l, logs, at).Met)
+                : goals.TrueForAll(g => HoldsAt(g, at)) && lists.TrueForAll(l => ChecklistState.At(l, logs, at).Met))
+                return new(results, listed, met, GoalOutlook.Waiting, false, at - now);
 
         var unmet = goals.Where((_, i) => !results[i].Met).ToList();
-        var logging = any
-            ? unmet.Exists(LoggingHelps)
-            : unmet.TrueForAll(g => LoggingHelps(g) || FirstHolds(g) is { } at && at.Date == now.Date);
-        return new(results, met, logging ? GoalOutlook.NeedsEntries : GoalOutlook.NotToday, false, null);
+        var unfinished = listed.Where(r => !r.State.Met).ToList();
+        var logging = unmet.Exists(LoggingHelps);
+        var possible = any
+            ? logging || unfinished.Exists(r => !r.State.Missed)
+            : unmet.TrueForAll(g => LoggingHelps(g) || FirstHolds(g) is { } at && at.Date == now.Date)
+              && unfinished.TrueForAll(r => !r.State.Missed);
+        var outlook = !possible ? GoalOutlook.NotToday
+            : logging || unfinished.Count == 0 ? GoalOutlook.NeedsEntries : GoalOutlook.NeedsChecklist;
+        return new(results, listed, met, outlook, false, null);
 
         bool HoldsAt((CardGoal Goal, GoalMeasure Measure) g, DateTimeOffset at)
         {

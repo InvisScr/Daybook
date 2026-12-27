@@ -962,6 +962,36 @@ that happens to have an end or a gap, would have made those settings change what
 the alarm *is*. Monthly alarms have no such gap: older builds do not know the kind, and
 refuse it.
 
+## Checklists
+
+A checklist belongs to a tracked item (`TrackerItem.checklists`), and its goal is
+stored on it rather than among the item's number goals. `ChecklistState.At` works
+out where one stands at a given moment, and `GoalEvaluator` counts it beside the
+rest, so the open tracker and the tray cannot disagree.
+
+**Nothing is reset, and nothing is counted down in the file.** Each tick stores
+when it was made. A Routine's tick counts only on the day it was made, so
+midnight clears it by being passed, whether or not the app was running. "Before
+the next 3 logs" stores the 3; what is left is worked out from the entries, so
+undoing one, or correcting its time, puts the count right by itself. Only entries
+logged after the number was set count, and a Routine's count is whole again each
+midnight. Entries with an
+unknown time are not counted, because they cannot be put before or after a tick.
+
+**A deadline is judged by the last tick.** Past it, a list is Missed, or Late
+where finishing late still counts. Late is drawn in the warning colour rather
+than red because it can still be met. A To-do finished on an earlier day is in
+time today, and does not pulse again.
+
+An empty checklist is always met: there is nothing left to do. It never pulses.
+
+Turning a Routine into a To-do first drops the ticks midnight had already
+cleared. They are still in the file, and would otherwise all come back.
+
+Rows are changed in place and never rebuilt by an edit. Leaving a field is what
+commits it, and a rebuild at that moment would take away whatever was being
+clicked.
+
 ## Picking up where you left off
 
 - Each **tab reopens the document you last had open in it**, not the first one —

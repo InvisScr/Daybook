@@ -188,6 +188,7 @@ public sealed class TrackerData
                 : unit.Length > MaxUnitLength ? unit[..MaxUnitLength] : unit;
 
             NormalizeGoals(item);
+            item.Checklists = Checklist.Normalize(item.Checklists);
             item.Projection = Models.ProjectionMethods.Format(item.ProjectionReading);
 
             // Blank and duplicate keys dropped, and an empty list stored as
@@ -344,6 +345,9 @@ public sealed class TrackerItem : ObservableObject
 
     /// <summary>False when the combined goals card should not pulse; null means it does.</summary>
     [JsonPropertyName("summaryPulse")] public bool? SummaryPulse { get; set; }
+
+    /// <summary>This item's checklist cards, in the order they were added, or null when it has none.</summary>
+    [JsonPropertyName("checklists")] public List<Checklist>? Checklists { get; set; }
 
     // Where the two goals lived before each card could carry its own. Read
     // only so TrackerData.Normalize can move them, then cleared; null is left

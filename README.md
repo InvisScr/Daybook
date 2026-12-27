@@ -96,6 +96,14 @@ Only a goal's **On** switch decides whether it counts. Hiding its card does not,
 and the list of goals never shows a current number, so you can keep a goal
 without watching the figure.
 
+**Cards ▾ → Add checklist** adds a card of things to tick off, as many per item
+as you like. A **Routine**'s ticks clear at midnight; a **To-do**'s stay until you
+clear them (switch between the two from the card's **⋯** menu). Finishing
+everything on it can be a goal too: **today**, **by a set time**, or **before the
+next few logs**, which counts down as you log. You choose whether finishing late
+still counts. A checklist is one goal, met only when all of it is ticked, and an
+empty one is always met.
+
 The Tracker rail button opens a list of trackers, the way Notes opens a list of
 folders: one tracker per thing you are keeping count of, each with its own
 items, history and — like a folder — its own optional password. Trackers are
@@ -306,7 +314,7 @@ Both exit non-zero on failure. The UI harness writes a PNG of every screen to
 
 The UI harness can be split to finish sooner. Build once, then run these at the
 same time, each with `dotnet run --no-build --project Daybook.UiTests --` in
-front: `--screens`, `--security-1`, `--security-2` and `--security-3`. With no
+front: `--screens`, `--checklists`, `--security-1`, `--security-2` and `--security-3`. With no
 switch it runs everything.
 
 ## Releasing

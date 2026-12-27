@@ -1,0 +1,99 @@
+<!-- One checklist: its name, what is on it, a box to add more, and its goal.
+
+     Taller than a stat card, and a fixed height, so a long list scrolls inside
+     the card rather than pushing the rest of the page down. -->
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Daybook.ViewModels"
+             xmlns:views="using:Daybook.Views"
+             x:Class="Daybook.Views.ChecklistCard"
+             x:DataType="vm:ChecklistViewModel"
+             ClipToBounds="False">
+    <Panel ClipToBounds="False">
+        <Border Name="CardFrame" Classes="card" Width="288" Height="336" Padding="12,10">
+            <Border.ContextFlyout>
+                <MenuFlyout>
+                    <MenuItem Header="Acknowledge"
+                              Command="{Binding AcknowledgeCommand}"
+                              IsEnabled="{Binding CanAcknowledge}"
+                              ToolTip.Tip="Stop this card pulsing until its goal changes, or until tomorrow" />
+                </MenuFlyout>
+            </Border.ContextFlyout>
+
+            <Grid RowDefinitions="Auto,Auto,*,Auto,Auto">
+                <Grid Grid.Row="0" ColumnDefinitions="*,Auto">
+                    <TextBox Name="NameBox" Classes="inline" FontWeight="SemiBold"
+                             Text="{Binding Name, Mode=TwoWay}" MaxLength="60"
+                             Padding="6,4" MinHeight="0"
+                             LostFocus="OnNameLostFocus" KeyDown="OnNameKeyDown"
+                             ToolTip.Tip="Click to rename" />
+                    <Button Grid.Column="1" Name="MenuButton" Classes="flat" Content="⋯"
+                            ToolTip.Tip="More for this checklist">
+                        <Button.Flyout>
+                            <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                <MenuItem Header="{Binding SwitchKindText}" Command="{Binding SwitchKindCommand}" />
+                                <MenuItem Header="Clear ticks" Command="{Binding ClearTicksCommand}" />
+                                <MenuItem Header="Acknowledge" Command="{Binding AcknowledgeCommand}"
+                                          IsEnabled="{Binding CanAcknowledge}" />
+                                <Separator />
+                                <MenuItem Header="Delete checklist…" Command="{Binding DeleteCommand}" />
+                            </MenuFlyout>
+                        </Button.Flyout>
+                    </Button>
+                </Grid>
+
+                <TextBlock Grid.Row="1" Name="ProgressText" Classes="muted" Margin="6,0,0,6"
+                           Text="{Binding ProgressText}" />
+
+                <!-- The bar stays drawn while there is more to see. The right
+                     padding is its room, so it never lies over a ✕. -->
+                <ScrollViewer Grid.Row="2" Name="ItemScroll" AllowAutoHide="False"
+                              HorizontalScrollBarVisibility="Disabled"
+                              VerticalScrollBarVisibility="Auto">
+                    <ItemsControl ItemsSource="{Binding Items}" Margin="6,0,16,0">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:ChecklistItemViewModel">
+                                <Grid ColumnDefinitions="Auto,*,Auto">
+                                    <CheckBox Name="DoneBox" IsChecked="{Binding IsDone, Mode=TwoWay}"
+                                              AutomationProperties.Name="{Binding Text}"
+                                              MinWidth="0" MinHeight="0" Padding="0"
+                                              VerticalAlignment="Top" />
+                                    <TextBox Grid.Column="1" Name="ItemText" Classes="inline"
+                                             Text="{Binding Text, Mode=TwoWay}" MaxLength="200"
+                                             TextWrapping="Wrap" Padding="6,7" MinHeight="0" MinWidth="0"
+                                             LostFocus="OnItemLostFocus" KeyDown="OnItemKeyDown" />
+                                    <Button Grid.Column="2" Name="RemoveButton" Classes="flat" Content="✕"
+                                            Padding="6,3" VerticalAlignment="Top" Margin="0,4,0,0"
+                                            Command="{Binding RemoveCommand}" ToolTip.Tip="Remove"
+                                            ToolTip.Placement="Top" />
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+
+                <TextBox Grid.Row="3" Name="NewItemBox" Margin="0,8,0,4"
+                         Text="{Binding NewItemText, Mode=TwoWay}" MaxLength="200"
+                         PlaceholderText="Add an item…"
+                         LostFocus="OnNewItemLostFocus" KeyDown="OnNewItemKeyDown" />
+
+                <Button Grid.Row="4" Name="GoalButton" Classes="flat" Padding="6,1"
+                        HorizontalAlignment="Center" ToolTip.Tip="Set or change this goal">
+                    <StackPanel>
+                        <TextBlock Name="GoalText" Classes="statLabel" Text="{Binding LineText}" />
+                        <TextBlock Name="GoalState" Classes="statLabel goalState"
+                                   Text="{Binding StateText}" IsVisible="{Binding HasGoal}"
+                                   Classes.met="{Binding IsMet}" Classes.late="{Binding IsLate}"
+                                   Classes.over="{Binding IsMissed}" />
+                    </StackPanel>
+                    <Button.Flyout>
+                        <Flyout Placement="Bottom">
+                            <views:ChecklistGoalEditor />
+                        </Flyout>
+                    </Button.Flyout>
+                </Button>
+            </Grid>
+        </Border>
+        <views:GoalRings />
+    </Panel>
+</UserControl>
