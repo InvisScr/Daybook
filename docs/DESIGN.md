@@ -1067,6 +1067,12 @@ already be this store's registered mirror.
 > until a location is confirmed again. Its existing files are left alone, which
 > also means the same non-empty directory is refused: choose a new, empty one.
 
+A file that cannot be read or written is left as it is and the rest are still
+copied. The run then counts as failed: the warning names the file, and the copy
+is tried again. An original that cannot be read is never treated as deleted, so
+its last good copy stays. A wrong drive, a changed registration or a copy edited
+outside Daybook still stops the whole run.
+
 Files removed from the store move to `.daybook-recovery` in the mirror rather
 than being deleted. Setting a password does not protect copies made before it.
 

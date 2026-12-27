@@ -325,13 +325,36 @@ public static class BackupService
             return 0;
         }
 
+        // One file that cannot be copied must not keep the others from being.
+        // It is left as it is and reported at the end. Only its own trouble is
+        // stepped past: a directory or registration that is no longer the right
+        // one fails VerifySource, and that still stops everything.
+        var failed = new Dictionary<string, string>(StringComparer.Ordinal);
+        bool Try(string name, Action step)
+        {
+            try
+            {
+                step();
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                VerifySource();
+                failed.TryAdd(name, ex.Message);
+                return false;
+            }
+        }
+
         var wanted = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var path in Directory.GetFiles(storeDirectory))
-            if (VaultFileIo.IsLive(Path.GetFileName(path)))
-                wanted.Add(Path.GetFileName(path), PrivateFile.Digest(path));
+        {
+            var name = Path.GetFileName(path);
+            if (VaultFileIo.IsLive(name)) Try(name, () => wanted.Add(name, PrivateFile.Digest(path)));
+        }
 
         // Inspect actual children only. Never turn manifest keys into paths.
         var present = new Dictionary<string, string>(StringComparer.Ordinal);
+        var unread = new List<string>();
         foreach (var path in Directory.GetFiles(mirrorDirectory))
         {
             var name = Path.GetFileName(path);
@@ -340,10 +363,16 @@ public static class BackupService
             var pending = previous.Pending?.GetValueOrDefault(name);
             if (expected == null && pending == null)
                 throw new IOException($"Unowned file in backup directory: {name}.");
-            var hash = PrivateFile.Digest(path);
+            string? hash = null;
+            if (!Try(name, () => hash = PrivateFile.Digest(path)))
+            {
+                unread.Add(name);
+                continue;
+            }
+            // Not a file to step past: somebody else writes here.
             if (hash != expected && hash != pending && hash != wanted.GetValueOrDefault(name))
                 throw new IOException($"The backup of {name} was changed outside Daybook.");
-            present.Add(name, hash);
+            present.Add(name, hash!);
         }
 
         void VerifySource()
@@ -365,47 +394,68 @@ public static class BackupService
             VerifySource();
             PrivateFile.Write(index, output => output.Write(bytes));
         }
-        Publish(new Manifest(id, present, destinationId, wanted));
+        // A copy that could not be read keeps the revisions it was already known
+        // by. Forgetting them would make it a stranger's file on the next pass.
+        var known = new Dictionary<string, string>(present, StringComparer.Ordinal);
+        var next = new Dictionary<string, string>(wanted, StringComparer.Ordinal);
+        foreach (var name in unread)
+        {
+            next.Remove(name);
+            if (previous.Files.GetValueOrDefault(name) is { } expected) known[name] = expected;
+            if (previous.Pending?.GetValueOrDefault(name) is { } pending) next[name] = pending;
+        }
+        Publish(new Manifest(id, known, destinationId, next));
         int copied = 0;
         foreach (var (name, hash) in wanted)
         {
-            if (present.GetValueOrDefault(name) == hash) continue;
+            if (failed.ContainsKey(name) || present.GetValueOrDefault(name) == hash) continue;
             var destination = Path.Combine(mirrorDirectory, name);
             var source = Path.Combine(storeDirectory, name);
-            PrivateFile.Write(destination, output =>
+            if (Try(name, () =>
             {
-                using var input = PrivateFile.OpenRead(source);
-                using var staged = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-                var buffer = new byte[81920];
-                int read;
-                while ((read = input.Read(buffer)) > 0)
+                PrivateFile.Write(destination, output =>
                 {
-                    staged.AppendData(buffer, 0, read);
-                    output.Write(buffer, 0, read);
-                }
-                if (Convert.ToHexString(staged.GetHashAndReset()) != hash)
-                    throw new IOException("The source changed during the copy. Retry.");
-                VerifySource();
-                if (present.TryGetValue(name, out var old) && PrivateFile.Digest(destination) != old)
-                    throw new IOException("The destination changed during backup.");
-            }, present.ContainsKey(name));
-            if (PrivateFile.Digest(destination) != hash) throw new IOException("Source changed during copy. Retry.");
-            copied++;
+                    using var input = PrivateFile.OpenRead(source);
+                    using var staged = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                    var buffer = new byte[81920];
+                    int read;
+                    while ((read = input.Read(buffer)) > 0)
+                    {
+                        staged.AppendData(buffer, 0, read);
+                        output.Write(buffer, 0, read);
+                    }
+                    if (Convert.ToHexString(staged.GetHashAndReset()) != hash)
+                        throw new IOException("The source changed during the copy. Retry.");
+                    VerifySource();
+                    if (present.TryGetValue(name, out var old) && PrivateFile.Digest(destination) != old)
+                        throw new IOException("The destination changed during backup.");
+                }, present.ContainsKey(name));
+                if (PrivateFile.Digest(destination) != hash) throw new IOException("Source changed during copy. Retry.");
+            })) copied++;
         }
 
         foreach (var (name, hash) in present)
         {
-            if (wanted.ContainsKey(name)) continue;
+            // Failing to read a file is not the same as its being deleted: its
+            // copy may now be the only good one, and stays where it is.
+            if (wanted.ContainsKey(name) || failed.ContainsKey(name)) continue;
             VerifySource();
-            var path = Path.Combine(mirrorDirectory, name);
-            var recovery = Path.Combine(mirrorDirectory, ".daybook-recovery", Guid.NewGuid().ToString("N"));
-            PrivateFile.Check(recovery, directory: true);
-            VaultFileIo.CreateRestrictedDirectory(recovery);
-            if (PrivateFile.Digest(path) != hash || File.Exists(Path.Combine(storeDirectory, name)))
-                throw new IOException("Files changed during backup. Retry.");
-            File.Move(path, Path.Combine(recovery, name));
+            Try(name, () =>
+            {
+                var path = Path.Combine(mirrorDirectory, name);
+                var recovery = Path.Combine(mirrorDirectory, ".daybook-recovery", Guid.NewGuid().ToString("N"));
+                PrivateFile.Check(recovery, directory: true);
+                VaultFileIo.CreateRestrictedDirectory(recovery);
+                if (PrivateFile.Digest(path) != hash || File.Exists(Path.Combine(storeDirectory, name)))
+                    throw new IOException("Files changed during backup. Retry.");
+                File.Move(path, Path.Combine(recovery, name));
+            });
         }
         VerifySource();
+
+        // The manifest published above stays: it already names both revisions
+        // of every file, which is what an unfinished copy needs.
+        if (failed.Count > 0) throw new IncompleteCopyException(copied, failed);
         Publish(new Manifest(id, wanted, destinationId));
         return copied;
     }
@@ -453,4 +503,26 @@ public static class BackupService
     /// <summary>A file name for a dated archive, e.g. "Daybook-20260821-1432.zip".</summary>
     public static string ArchiveName(DateTimeOffset now) =>
         $"Daybook-{now.ToString("yyyyMMdd-HHmm", CultureInfo.InvariantCulture)}.zip";
+}
+
+/// <summary>
+/// A copy that got as far as it could: everything else was copied, and the
+/// files named here were not. An error, not a result, so that nothing can take
+/// it for a finished backup.
+/// </summary>
+internal sealed class IncompleteCopyException(int copied, IReadOnlyDictionary<string, string> failed)
+    : IOException(Describe(copied, failed))
+{
+    public int Copied => copied;
+    public IReadOnlyDictionary<string, string> Failed => failed;
+
+    private static string Describe(int copied, IReadOnlyDictionary<string, string> failed)
+    {
+        const int named = 3;
+        var files = string.Join(" ", failed.OrderBy(f => f.Key, StringComparer.Ordinal).Take(named)
+            .Select(f => $"{f.Key}: {f.Value.TrimEnd('.')}."));
+        var more = failed.Count > named ? $" And {failed.Count - named} more." : "";
+        return $"{failed.Count} file{(failed.Count == 1 ? "" : "s")} could not be backed up"
+            + $" ({copied} copied). {files}{more}";
+    }
 }

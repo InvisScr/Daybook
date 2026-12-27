@@ -310,8 +310,112 @@ internal static class SecurityChecks
         }.Normalize()));
     }
 
+    // One file that cannot be copied must not keep the rest from being, must
+    // never be taken for a deleted one, and must never read as success.
+    private static void OneBadFile(string root, Action<string, bool> check)
+    {
+        var dir = Path.Combine(root, "one-bad-file");
+        var copy = dir + "-mirror";
+        var store = new VaultStore(dir);
+        foreach (var name in new[] { "One", "Two", "Three" }) store.CreateFolder(name);
+        var id = BackupService.EnrollMirror(dir, copy);
+        BackupService.Mirror(dir, copy, id);
+        string InCopy(string path) => Path.Combine(copy, Path.GetFileName(path));
+        string TitleOf(string path) => VaultFileIo.Read(InCopy(path)).Title;
+        IncompleteCopyException? Incomplete()
+        {
+            try { BackupService.Mirror(dir, copy, id); return null; }
+            catch (IncompleteCopyException ex) { return ex; }
+        }
+
+        // The destination of whichever is copied first is blocked.
+        foreach (var file in Directory.GetFiles(dir, "*.swv")) store.RenameFolder(file, "B");
+        var files = Directory.GetFiles(dir, "*.swv");
+        File.Delete(InCopy(files[0]));
+        Directory.CreateDirectory(InCopy(files[0]));
+        var error = Incomplete();
+        check("a blocked file does not stop the files after it",
+            error?.Copied == 2 && TitleOf(files[1]) == "B" && TitleOf(files[2]) == "B");
+        check("and the error names it, and only it",
+            error?.Failed.Keys.SequenceEqual([Path.GetFileName(files[0])]) == true
+            && error.Message.Contains(Path.GetFileName(files[0])) && error.Message.Contains("1 file could not"));
+        check("while it stays blocked it is still an error, not up to date", Incomplete()?.Copied == 0);
+        Directory.Delete(InCopy(files[0]));
+        check("once unblocked it is copied", BackupService.Mirror(dir, copy, id) == 1 && TitleOf(files[0]) == "B");
+
+        if (!OperatingSystem.IsWindows())
+        {
+            const UnixFileMode usable = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+            foreach (var file in files) store.RenameFolder(file, "C");
+            File.SetUnixFileMode(files[0], UnixFileMode.None);
+            error = Incomplete();
+            check("an unreadable original does not stop the others",
+                error?.Copied == 2 && TitleOf(files[1]) == "C" && TitleOf(files[2]) == "C");
+            check("nor is it taken for deleted: its last good copy stays",
+                File.Exists(InCopy(files[0])) && TitleOf(files[0]) == "B"
+                && !Directory.Exists(Path.Combine(copy, ".daybook-recovery")));
+            File.SetUnixFileMode(files[0], usable);
+            check("once readable it is copied", BackupService.Mirror(dir, copy, id) == 1 && TitleOf(files[0]) == "C");
+
+            foreach (var file in files) store.RenameFolder(file, "D");
+            File.SetUnixFileMode(InCopy(files[0]), UnixFileMode.None);
+            error = Incomplete();
+            check("an unreadable copy does not stop the others",
+                error?.Copied == 2 && TitleOf(files[1]) == "D" && TitleOf(files[2]) == "D");
+            File.SetUnixFileMode(InCopy(files[0]), usable);
+            check("and is still known as ours afterwards",
+                BackupService.Mirror(dir, copy, id) == 1 && TitleOf(files[0]) == "D");
+        }
+
+        store.RenameFolder(files[0], "E");
+        store.RenameFolder(files[1], "E");
+        File.WriteAllText(InCopy(files[2]), "edited");
+        bool refused = false;
+        try { BackupService.Mirror(dir, copy, id); }
+        catch (IOException ex) { refused = ex is not IncompleteCopyException; }
+        check("a copy changed outside Daybook still stops everything",
+            refused && TitleOf(files[0]) == "D" && File.ReadAllText(InCopy(files[2])) == "edited");
+        File.Copy(files[2], InCopy(files[2]), true);
+
+        File.Delete(InCopy(files[0]));
+        Directory.CreateDirectory(InCopy(files[0]));
+        using (var runner = new BackupRunner(() => dir, () => copy, TimeSpan.FromHours(1), id))
+        {
+            var (copied, message) = runner.CopyNow();
+            check("the runner reports an incomplete copy as a failure",
+                !copied && message.Contains(Path.GetFileName(files[0])) && runner.LastError != null
+                && runner.LastSuccess == null && TitleOf(files[1]) == "E");
+            Directory.Delete(InCopy(files[0]));
+            check("and clears it once everything is copied",
+                runner.CopyNow().Copied && runner.LastError == null && runner.LastSuccess != null);
+        }
+
+        // Losing the source's identity part-way is not one file's trouble.
+        for (int i = 0; i < 200; i++) store.CreateFolder("Many " + i);
+        var index = Path.Combine(copy, ".daybook-mirror.json");
+        var before = File.ReadAllText(index);
+        var marker = Path.Combine(dir, VaultFileIo.StoreMarker);
+        var pulled = Task.Run(() =>
+        {
+            var limit = System.Diagnostics.Stopwatch.StartNew();
+            while (File.ReadAllText(index) == before && limit.Elapsed.TotalSeconds < 20) { }
+            File.Move(marker, marker + ".away");
+        });
+        bool stopped = false;
+        try { BackupService.Mirror(dir, copy, id); }
+        catch (IOException ex) { stopped = ex is not IncompleteCopyException; }
+        pulled.Wait();
+        check("storage that changes part-way stops the copy",
+            stopped && Directory.GetFiles(copy, "*.swv").Length < 203);
+        File.Move(marker + ".away", marker);
+        BackupService.Mirror(dir, copy, id);
+        check("and the next copy finishes it", Directory.GetFiles(copy, "*.swv").Length == 203);
+    }
+
     private static void ReviewMedium(string root, Action<string, bool> check)
     {
+        OneBadFile(root, check);
         var dir = Path.Combine(root, "review-medium");
         var copy = dir + "-mirror";
         var store = new VaultStore(dir);

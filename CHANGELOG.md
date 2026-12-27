@@ -15,6 +15,8 @@ Each release's section below becomes its notes on GitHub.
   both, the tray and Goal remaining now wait for both.
 - New items start with no goals, instead of a one-hour interval.
 - The tray says "goal met" instead of "due now".
+- **One bad file no longer stops the second copy.** The other files are still
+  copied, and the warning names the one that was not.
 - **An older Daybook does not know about these goals.** It drops them if it saves
   a tracker this version has updated, so update every copy that shares one.
 
