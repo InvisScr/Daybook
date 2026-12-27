@@ -99,23 +99,28 @@ without watching the figure.
 The switch has a middle setting, **On (hidden)**: the goal counts, but its card
 shows only **Met** or **Not met**, not what the goal is. It still pulses if that
 is on, and clicking the status opens the goal. A goal that is off shows just
-**Off**. Checklists work the same way.
+**Off**. Checklists work the same way, and can also show **Late** or **Missed**.
 
 **Cards ▾ → Add checklist** adds a card of things to tick off, as many per item
 as you like. A **Routine**'s ticks clear at midnight; a **To-do**'s stay until you
 clear them (switch between the two from the card's **⋯** menu). Finishing
 everything on it can be a goal too: **today**, **by a set time**, or **before the
 next few logs**, which counts down as you log. You choose whether finishing late
-still counts. A Routine can also repeat **at
-intervals**, starting when the goal is turned on: finish it within each interval
-and it stays met until the next begins, when the ticks clear. A line left
-unticked is not met; if finishing late counts, it is late first, and can still be
-ticked during the next interval. A late tick clears after a couple of seconds, so
-the line can be ticked again for the interval already running. Each line counts its own: **1 / 3 / 2** is once
-met, three times late and twice not met. **⋯ → Reset interval** begins again from
-now, with the counts at zero.
-A checklist is one goal, met only when all of it is ticked, and an
+still counts. A checklist is one goal, met only when all of it is ticked, and an
 empty one is always met.
+
+A Routine can also repeat **at intervals**. The clock starts when the goal is
+turned on, and the ticks clear each time a new interval begins:
+
+- Each line counts how it went. **1 / 3 / 2** is once met, three times late and
+  twice not met.
+- A line left unticked is not met. If finishing late counts, the card first turns
+  late, and you have the next interval to tick it. That tick clears after a
+  couple of seconds, so the line can be ticked again for the interval already
+  running.
+- Intervals keep passing while Daybook is closed. Turning the goal off pauses
+  them, and turning it on again starts a new one.
+- **⋯ → Reset interval** begins again from now, with the counts at zero.
 
 The Tracker rail button opens a list of trackers, the way Notes opens a list of
 folders: one tracker per thing you are keeping count of, each with its own
@@ -327,8 +332,8 @@ Both exit non-zero on failure. The UI harness writes a PNG of every screen to
 
 The UI harness can be split to finish sooner. Build once, then run these at the
 same time, each with `dotnet run --no-build --project Daybook.UiTests --` in
-front: `--screens`, `--checklists`, `--security-1`, `--security-2` and `--security-3`. With no
-switch it runs everything.
+front: `--screens`, `--checklists`, `--security-1`, `--security-2` and
+`--security-3`. With no switch it runs everything.
 
 ## Releasing
 

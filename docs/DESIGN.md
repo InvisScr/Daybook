@@ -975,8 +975,8 @@ midnight clears it by being passed, whether or not the app was running. "Before
 the next 3 logs" stores the 3; what is left is worked out from the entries, so
 undoing one, or correcting its time, puts the count right by itself. Only entries
 logged after the number was set count, and a Routine's count is whole again each
-midnight. Entries with an
-unknown time are not counted, because they cannot be put before or after a tick.
+midnight. Entries with an unknown time are not counted, because they cannot be
+put before or after a tick.
 
 **A deadline is judged by the last tick.** Past it, a list is Missed, or Late
 where finishing late still counts. Late is drawn in the warning colour rather
