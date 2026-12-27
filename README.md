@@ -96,6 +96,11 @@ Only a goal's **On** switch decides whether it counts. Hiding its card does not,
 and the list of goals never shows a current number, so you can keep a goal
 without watching the figure.
 
+The switch has a middle setting, **On (hidden)**: the goal counts, but its card
+shows only **Met** or **Not met**, not what the goal is. It still pulses if that
+is on, and clicking the status opens the goal. A goal that is off shows just
+**Off**. Checklists work the same way.
+
 **Cards ▾ → Add checklist** adds a card of things to tick off, as many per item
 as you like. A **Routine**'s ticks clear at midnight; a **To-do**'s stay until you
 clear them (switch between the two from the card's **⋯** menu). Finishing

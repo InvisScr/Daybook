@@ -80,7 +80,8 @@
                 <Button Grid.Row="4" Name="GoalButton" Classes="flat" Padding="6,1"
                         HorizontalAlignment="Center" ToolTip.Tip="Set or change this goal">
                     <StackPanel>
-                        <TextBlock Name="GoalText" Classes="statLabel" Text="{Binding LineText}" />
+                        <TextBlock Name="GoalText" Classes="statLabel" Text="{Binding LineText}"
+                                   IsVisible="{Binding ShowsGoalText}" />
                         <TextBlock Name="GoalState" Classes="statLabel goalState"
                                    Text="{Binding StateText}" IsVisible="{Binding HasGoal}"
                                    Classes.met="{Binding IsMet}" Classes.late="{Binding IsLate}"

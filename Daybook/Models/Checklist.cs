@@ -141,6 +141,14 @@ public sealed class ChecklistGoal
     public const int MaxLogs = 999;
 
     [JsonPropertyName("on")] public bool On { get; set; } = true;
+
+    /// <summary>
+    /// Whether the card leaves out what the goal is while it counts. Whether it
+    /// is met, and its pulse, still show.
+    /// </summary>
+    [JsonPropertyName("hidden"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Hidden { get; set; }
+
     [JsonPropertyName("when")] public string? When { get; set; }
 
     /// <summary>The time to finish by, in minutes after midnight.</summary>

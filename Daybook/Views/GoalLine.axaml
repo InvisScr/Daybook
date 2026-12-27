@@ -10,7 +10,7 @@
             HorizontalAlignment="Center"
             ToolTip.Tip="Set or change this goal">
         <StackPanel>
-            <TextBlock Name="GoalText" Classes="statLabel" Text="{Binding LineText}"
+            <TextBlock Name="GoalText" Classes="statLabel" Text="{Binding LineText}" IsVisible="{Binding ShowsGoalText}"
                        TextTrimming="CharacterEllipsis" />
             <TextBlock Name="GoalState" Classes="statLabel goalState"
                        Text="{Binding StateText}" IsVisible="{Binding HasGoal}"

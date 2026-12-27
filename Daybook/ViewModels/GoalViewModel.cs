@@ -79,6 +79,35 @@ public sealed partial class GoalViewModel : ViewModelBase, IGoalRings
     /// <summary>Whether the goal counts. The only thing that decides it.</summary>
     [ObservableProperty] private bool _isOn = true;
 
+    /// <summary>Counts, but its card says only whether it is met, not what it is. Means nothing while off.</summary>
+    [ObservableProperty] private bool _isHiddenOnCard;
+
+    /// <summary>
+    /// The three-state box: on, on with the goal hidden on the card (null), or off. Set as
+    /// one change, so no state in between is ever saved.
+    /// </summary>
+    public bool? Switch
+    {
+        get => !IsOn ? false : IsHiddenOnCard ? null : true;
+        set
+        {
+            if (_quiet || value == Switch) return;
+            _quiet = true;
+            IsHiddenOnCard = value is null;
+            IsOn = value != false;
+            _quiet = false;
+            Changed();
+        }
+    }
+
+    public string SwitchText => !IsOn ? "Off" : IsHiddenOnCard ? "On (hidden)" : "On";
+
+    /// <summary>
+    /// Whether the card says what the goal is. Hidden or off it says only how it
+    /// stands; with none set, the same line is the offer to set one.
+    /// </summary>
+    public bool ShowsGoalText => !HasGoal || (IsOn && !IsHiddenOnCard);
+
     [ObservableProperty] private bool _pulses = true;
 
     /// <summary>Whether the summary's list has a row for this one.</summary>
@@ -150,6 +179,7 @@ public sealed partial class GoalViewModel : ViewModelBase, IGoalRings
         Hours = minutes / 60 % 24;
         Minutes = minutes % 60;
         IsOn = goal?.On ?? true;
+        IsHiddenOnCard = goal?.Hidden ?? false;
         Pulses = goal?.Pulse ?? true;
         IsListed = HasGoal;
         _quiet = false;
@@ -161,6 +191,7 @@ public sealed partial class GoalViewModel : ViewModelBase, IGoalRings
     {
         Measure = Measure.Key,
         On = IsOn,
+        Hidden = IsOn && IsHiddenOnCard,
         Compare = GoalComparisons.Format(Comparison?.Comparison ?? Default),
         Target = Math.Clamp(value, 0, Measure.MaxTarget),
         Pulse = Pulses,
@@ -180,6 +211,9 @@ public sealed partial class GoalViewModel : ViewModelBase, IGoalRings
         OnPropertyChanged(nameof(LineText));
         OnPropertyChanged(nameof(StateText));
         OnPropertyChanged(nameof(PulseLabel));
+        OnPropertyChanged(nameof(Switch));
+        OnPropertyChanged(nameof(SwitchText));
+        OnPropertyChanged(nameof(ShowsGoalText));
     }
 
     internal void RefreshCardHidden() => OnPropertyChanged(nameof(IsCardHidden));

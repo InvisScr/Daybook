@@ -299,6 +299,26 @@ internal static class ChecklistChecks
         Check("a to-do's stay, still met, without pulsing again",
             morning.Items.All(i => i.IsDone) && State().Text == "Met" && !morning.ShowRing);
 
+        // ---- Its goal hidden on the card ----
+        var goalLine = Part<Button>(Cards()[0], "GoalButton");
+        string Says() => string.Join(" / ", goalLine.GetVisualDescendants().OfType<TextBlock>()
+            .Where(t => t.IsEffectivelyVisible).Select(t => t.Text));
+        morning.Switch = null;
+        Pump();
+        Check("a checklist's goal can be hidden on its card and still count",
+            Says() == "Met" && Cards().Count == 1 && tracker.GoalMetText == "1 of 1"
+            && Disk().Checklists![0].Goal is { On: true, Hidden: true });
+        morning.Items[0].IsDone = false;
+        morning.Items[0].IsDone = true;
+        Pump();
+        Check("and finishing it still pulses the card", morning.ShowRing);
+        morning.Switch = false;
+        Pump();
+        Check("off says just that", Says() == "Off" && Disk().Checklists![0].Goal is { On: false, Hidden: false });
+        morning.Switch = true;
+        foreach (var row in morning.Items) row.IsDone = true;
+        At(noon.AddDays(3));
+
         // ---- Two of them, hidden, and per item ----
         AddCard();
         Type("Evening");

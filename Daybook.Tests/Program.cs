@@ -3109,6 +3109,14 @@ if (!OperatingSystem.IsWindows())
     Check("and only goals switched off is no goals",
         Ask(Today(), twoPm, false, off) is { Outlook: GoalOutlook.NoGoals, Remaining: null });
 
+    var unseen = Goal("midnight:usual", "under", 9);
+    unseen.Hidden = true;
+    Check("a goal hidden on its card counts exactly as before",
+        Ask(Today(), twoPm, false, unseen) is { Satisfied: true, Count: 1 });
+    Check("and only a hidden one says so in the file",
+        System.Text.Json.JsonSerializer.Serialize(unseen).Contains("\"hidden\":true")
+        && !System.Text.Json.JsonSerializer.Serialize(under9).Contains("hidden"));
+
     var hidden = new TrackerItem { Goals = [under9], HiddenCards = ["projection"] };
     Check("a goal on a hidden card still counts", GoalEvaluator.Evaluate(hidden, Today(), twoPm).Count == 1);
 

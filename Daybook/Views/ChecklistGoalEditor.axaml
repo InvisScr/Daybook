@@ -44,9 +44,10 @@
                   IsChecked="{Binding LateCounts, Mode=TwoWay}" />
 
         <StackPanel Orientation="Horizontal" Spacing="16">
-            <CheckBox Name="OnBox" Content="On" IsChecked="{Binding IsOn, Mode=TwoWay}"
+            <CheckBox Name="OnBox" Content="{Binding SwitchText}" MinWidth="124"
+                      IsThreeState="True" IsChecked="{Binding Switch, Mode=TwoWay}"
                       IsEnabled="{Binding HasGoal}"
-                      ToolTip.Tip="Whether this goal counts. Hiding its card does not change that." />
+                      ToolTip.Tip="On: counts, and its card shows the goal.&#10;On (hidden): counts, but its card shows only whether it is met.&#10;Off: does not count." />
             <CheckBox Name="PulseBox" Content="Pulse when met or late"
                       IsChecked="{Binding Pulses, Mode=TwoWay}"
                       IsEnabled="{Binding HasGoal}" />

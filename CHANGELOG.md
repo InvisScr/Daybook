@@ -20,6 +20,9 @@ Each release's section below becomes its notes on GitHub.
 - **Checklists.** Add Routine and To-do cards to an item from **Cards ▾**. A
   Routine's ticks clear at midnight and a To-do's stay. Finishing one can count
   toward your goals: today, by a set time, or before the next few logs.
+- **Goals can be hidden on their card.** A goal's On box has a middle setting,
+  **On (hidden)**: it still counts and pulses, but the card shows only
+  whether it is met. A goal that is off shows just "Off".
 - **An older Daybook does not know about these goals or checklists.** It drops them if it saves
   a tracker this version has updated, so update every copy that shares one.
 

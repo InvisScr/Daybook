@@ -69,6 +69,13 @@ public sealed class CardGoal
 
     [JsonPropertyName("on")] public bool On { get; set; } = true;
 
+    /// <summary>
+    /// Whether the card leaves out what the goal is while it counts. Whether it
+    /// is met, and its pulse, still show.
+    /// </summary>
+    [JsonPropertyName("hidden"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Hidden { get; set; }
+
     [JsonPropertyName("compare")] public string? Compare { get; set; }
 
     /// <summary>The figure compared against — in minutes for the time since the last entry.</summary>

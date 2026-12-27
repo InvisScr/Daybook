@@ -6070,6 +6070,90 @@ if (entry is not null)
         Check("switching a goal off keeps its number",
             pace is { Target: 9.5m, StateText: "Off", HasGoal: true } && tracker.GoalMetText == "1 of 1");
 
+        // ---- Hidden on its card, by the box's middle state ----
+        tracker.ProjectionChoice = tracker.ProjectionChoices.First(c => c.Method == ProjectionMethod.UsualDay);
+        Pump();
+        {
+            var (popup, editor) = OpenGoal(usual);
+            var box = Part<CheckBox>(editor, "OnBox");
+            var line = GoalLineOf(usual).GetVisualDescendants().OfType<Button>().First(b => b.Name == "GoalButton");
+            var root = TopLevel.GetTopLevel(box)!;
+            void ClickBox()
+            {
+                var at = box.TranslatePoint(new Point(10, box.Bounds.Height / 2), root)!.Value;
+                root.MouseDown(at, MouseButton.Left);
+                root.MouseUp(at, MouseButton.Left);
+                Pump();
+            }
+            CardGoal? Saved() => OnDisk()?.FirstOrDefault(g => g.Measure == "midnight:usual");
+
+            // What the card says about the goal, top to bottom.
+            string Says() => string.Join(" / ", line.GetVisualDescendants().OfType<TextBlock>()
+                .Where(t => t.IsEffectivelyVisible).Select(t => t.Text));
+
+            Check("a goal that is on shows on its card",
+                box.IsChecked == true && Says() == "Under 9.5 / Met" && usual.ShowRing, Says());
+            ClickBox();
+            Check("one click hides it on the card, with the popup still open",
+                box.IsChecked is null && box.Content as string == "On (hidden)" && popup.IsOpen
+                && Says() == "Met", Says());
+            Check("it still pulses, and that can still be chosen",
+                GoalRing(usual, "MetPulse")?.IsVisible == true && Part<CheckBox>(editor, "PulseBox").IsEnabled);
+            Part<CheckBox>(editor, "PulseBox").IsChecked = false;
+            Pump();
+            Check("or switched off, leaving it hidden",
+                GoalRing(usual, "MetPulse")?.IsVisible == false && usual.Switch is null && Says() == "Met");
+            Part<CheckBox>(editor, "PulseBox").IsChecked = true;
+            Pump();
+            Check("and it still counts",
+                tracker.GoalMetText == "1 of 1" && tracker.IsGoalReached && tracker.ShowGoalRing
+                && Saved() is { On: true, Hidden: true, Pulse: true }, tracker.GoalMetText);
+            Capture(trackerWindow, "tracker-goal-hidden");
+            tracker.LogEntry(1);
+            Pump();
+            Check("going over says Not met, and not over what", Says() == "Not met" && !usual.ShowRing, Says());
+            tracker.UndoLastCommand.Execute(null);
+            Pump();
+            ClickBox();
+            Check("the next click is Off, and the card says just that",
+                box.IsChecked == false && box.Content as string == "Off" && Says() == "Off"
+                && tracker.GoalMetText == "No goals" && Saved() is { On: false, Hidden: false }, tracker.GoalMetText);
+            ClickBox();
+            Check("and the next is On again", box.IsChecked == true && Says() == "Under 9.5 / Met" && usual.ShowRing
+                && Saved() is { On: true, Hidden: false });
+            ClickBox();
+            popup.Hide();
+            Pump();
+
+            var held = tracker.ActiveItem;
+            tracker.ActiveItem = tracker.Items.First(i => i.Id != held.Id);
+            Pump();
+            Check("another item's card still offers to set one", Says() == "Set goal", Says());
+            tracker.ActiveItem = held;
+            Pump();
+            Check("and it is still hidden on coming back", usual.Switch is null && Says() == "Met", Says());
+            var (again, _) = OpenGoal(usual);
+            Check("its status still opens the goal", again.IsOpen && line.IsHitTestVisible);
+            again.Hide();
+            Pump();
+
+            var button = trackerWindow.GetVisualDescendants().OfType<Button>().First(b => b.Name == "GoalSummaryButton");
+            var all = (Flyout)button.Flyout!;
+            all.ShowAt(button);
+            Pump();
+            var row = ((Control)all.Content!).GetVisualDescendants().OfType<Daybook.Views.GoalEditor>()
+                .First(r => r.DataContext == usual);
+            Check("the goals list still has it, as on and hidden",
+                row.IsEffectivelyVisible && Part<TextBlock>(row, "EditorState").Text == "Met"
+                && Part<CheckBox>(row, "OnBox").IsChecked is null);
+            Capture(trackerWindow, "tracker-goal-hidden-list");
+            Part<CheckBox>(row, "OnBox").IsChecked = true;
+            Pump();
+            all.Hide();
+            Pump();
+            Check("and can bring it back", Says() == "Under 9.5 / Met", Says());
+        }
+
         // ---- Only the switch decides what counts ----
         tracker.ProjectionChoice = tracker.ProjectionChoices.First(c => c.Method == ProjectionMethod.AtThisRate);
         Pump();
