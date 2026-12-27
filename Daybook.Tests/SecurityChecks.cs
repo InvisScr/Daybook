@@ -319,22 +319,26 @@ internal static class SecurityChecks
         store.CreateFolder("Two");
         var id = BackupService.EnrollMirror(dir, copy);
         BackupService.Mirror(dir, copy, id);
+        // Both need copying, and the one blocked is whichever is listed last: the
+        // copy goes in listing order, which is the file system's own business.
+        // Listed after the renames, because replacing a file can move it — on
+        // btrfs to the end, on tmpfs to the front.
+        foreach (var file in Directory.GetFiles(dir, "*.swv")) store.RenameFolder(file, "B");
         var files = Directory.GetFiles(dir, "*.swv");
         var first = Path.Combine(copy, Path.GetFileName(files[0]));
         var blocked = Path.Combine(copy, Path.GetFileName(files[1]));
-        File.Move(blocked, blocked + ".keep");
+        File.Delete(blocked);
         Directory.CreateDirectory(blocked);
-        store.RenameFolder(files[0], "B");
         bool interrupted = false;
         try { BackupService.Mirror(dir, copy, id); }
         catch (IOException) { interrupted = true; }
         check("R06 first change published before interrupted second file",
             interrupted && VaultFileIo.Read(first).Title == "B");
         Directory.Delete(blocked);
-        File.Move(blocked + ".keep", blocked);
         store.RenameFolder(files[0], "C");
         check("R06 retry reconciles intermediate revision after another edit",
-            BackupService.Mirror(dir, copy, id) == 1 && VaultFileIo.Read(first).Title == "C");
+            BackupService.Mirror(dir, copy, id) == 2 && VaultFileIo.Read(first).Title == "C"
+            && VaultFileIo.Read(blocked).Title == "B");
 
         var history = dir + "-history";
         var now = DateTimeOffset.Now;
