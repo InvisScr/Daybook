@@ -221,6 +221,31 @@ internal static class ChecklistChecks
         bool Same(IBrush? a, string key) => a is ISolidColorBrush x && x.Color == ((ISolidColorBrush)Resource(key)).Color;
         TextBlock State() => Part<TextBlock>(card, "GoalState");
 
+        // With a timer as well, each in its turn: the time, the checklist, nothing.
+        tracker.SinceLastGoal.Hours = 2;
+        Pump();
+        Check("a timer comes before anything else", tracker.GoalRemainingText == "2h 0m 0s", tracker.GoalRemainingText);
+        morning.Items[1].IsDone = false;
+        Pump();
+        Check("an unticked checklist does not hide it",
+            tracker.GoalMetText == "0 of 2" && tracker.GoalRemainingText == "2h 0m 0s", tracker.GoalRemainingText);
+        tracker.LogEntry(1);
+        At(noon.AddMinutes(30));
+        Check("it counts down", tracker.GoalRemainingText == "1h 30m 0s", tracker.GoalRemainingText);
+        At(noon.AddHours(2));
+        Check("once it is up, the checklist is what remains", tracker.GoalRemainingText == "Checklist", tracker.GoalRemainingText);
+        morning.Items[1].IsDone = true;
+        Pump();
+        Check("and with that ticked, nothing", tracker.GoalRemainingText == "—" && tracker.IsGoalReached, tracker.GoalRemainingText);
+        tracker.TotalGoal.Target = 9;
+        Pump();
+        Check("needing more entries is said in words, not as nothing left",
+            tracker.GoalRemainingText == "Log more", tracker.GoalRemainingText);
+        tracker.TotalGoal.Target = null;
+        tracker.SinceLastGoal.Hours = 0;
+        tracker.UndoLastCommand.Execute(null);
+        At(noon);
+
         // By a time: it is noon, and the time is nine.
         morning.Items[1].IsDone = false;
         Deadline().SelectedIndex = 2;

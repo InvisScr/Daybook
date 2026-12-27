@@ -1907,11 +1907,11 @@ public partial class TrackerViewModel : ViewModelBase
         GoalRemainingText = goals.Outlook switch
         {
             GoalOutlook.NoGoals => "No goals",
-            GoalOutlook.Satisfied => "Met",
+            GoalOutlook.Satisfied => "—",
             GoalOutlook.Waiting => Describe(goals.Remaining!.Value),
             GoalOutlook.NotToday => "Not today",
             GoalOutlook.NeedsChecklist => "Checklist",
-            _ => "—",
+            _ => "Log more",
         };
 
         // Here rather than in RefreshStats: the projection moves with the time

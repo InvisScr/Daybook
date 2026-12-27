@@ -22,7 +22,10 @@ public enum GoalOutlook
     NoGoals,
     Satisfied,
 
-    /// <summary>Waiting is enough; see <see cref="GoalSummary.Remaining"/>.</summary>
+    /// <summary>
+    /// Waiting is enough for the numbers; see <see cref="GoalSummary.Remaining"/>.
+    /// A checklist may still be left to finish as well.
+    /// </summary>
     Waiting,
 
     /// <summary>Something more has to be logged.</summary>
@@ -36,7 +39,7 @@ public enum GoalOutlook
 }
 
 /// <summary>An item's goals taken together.</summary>
-/// <param name="Remaining">Zero once satisfied, the wait when waiting is enough, otherwise null.</param>
+/// <param name="Remaining">Zero once satisfied, the wait when waiting is enough for the numbers, otherwise null.</param>
 public sealed record GoalSummary(IReadOnlyList<GoalResult> Goals,
     IReadOnlyList<ChecklistResult> Checklists, int Met, GoalOutlook Outlook,
     bool Celebrates, TimeSpan? Remaining)
@@ -103,16 +106,18 @@ public static class GoalEvaluator
             return new(results, listed, met, GoalOutlook.Satisfied,
                 results.Exists(r => r.Celebrates) || listed.Exists(r => r.State.Celebrates), TimeSpan.Zero);
 
+        // The wait is for the numbers alone. A checklist is ticked, not waited
+        // for, so it neither hides the time left nor, by clearing before then,
+        // takes it away; it is asked for once the numbers are done.
+        //
         // Each unmet goal turns true at one moment if nothing more is logged.
-        // The whole can only turn true at one of those, so testing the whole at
-        // each, soonest first, also catches a goal that lapses in the meantime.
-        foreach (var at in goals.Select(FirstHolds).OfType<DateTimeOffset>().Where(t => t > now).Order())
-            if (any
-                ? goals.Exists(g => HoldsAt(g, at)) || lists.Exists(l => ChecklistState.At(l, logs, at).Met)
-                : goals.TrueForAll(g => HoldsAt(g, at)) && lists.TrueForAll(l => ChecklistState.At(l, logs, at).Met))
+        // Together they can only turn true at one of those, so testing them all
+        // at each, soonest first, also catches one that lapses in the meantime.
+        var unmet = goals.Where((_, i) => !results[i].Met).ToList();
+        foreach (var at in unmet.Select(FirstHolds).OfType<DateTimeOffset>().Where(t => t > now).Order())
+            if (any ? goals.Exists(g => HoldsAt(g, at)) : goals.TrueForAll(g => HoldsAt(g, at)))
                 return new(results, listed, met, GoalOutlook.Waiting, false, at - now);
 
-        var unmet = goals.Where((_, i) => !results[i].Met).ToList();
         var unfinished = listed.Where(r => !r.State.Met).ToList();
         var logging = unmet.Exists(LoggingHelps);
         var possible = any

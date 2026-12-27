@@ -91,7 +91,9 @@ Any total, average, forecast or the time since the last entry can have a
 (for totals) Exactly. "Midnight, usual, under 9" stops being met when an entry
 pushes the forecast to 9, and is met again once enough of the day has passed. The
 **All goals** card says how many are met, and whether all or any one is enough;
-**Goal remaining** and the tray menu count down when waiting is all it takes.
+**Goal remaining** counts down to when the numbers will be met by waiting, then
+says **Checklist** if one is left to finish, and **—** once nothing is. It says
+**Log more** when entries are needed. The tray menu shows the same countdown.
 Only a goal's **On** switch decides whether it counts. Hiding its card does not,
 and the list of goals never shows a current number, so you can keep a goal
 without watching the figure.

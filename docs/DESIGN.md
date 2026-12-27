@@ -967,7 +967,9 @@ refuse it.
 A checklist belongs to a tracked item (`TrackerItem.checklists`), and its goal is
 stored on it rather than among the item's number goals. `ChecklistState.At` works
 out where one stands at a given moment, and `GoalEvaluator` counts it beside the
-rest, so the open tracker and the tray cannot disagree.
+rest, so the open tracker and the tray cannot disagree. **The countdown leaves
+checklists out.** It once required them to be ticked still when the wait was over,
+so an unticked one hid the time left, and so did an interval due to clear first.
 
 **Nothing is reset, and nothing is counted down in the file.** Each tick stores
 when it was made. A Routine's tick counts only on the day it was made, so

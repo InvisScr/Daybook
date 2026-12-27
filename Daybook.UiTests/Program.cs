@@ -5916,7 +5916,7 @@ if (entry is not null)
             Check("while still saying yes", tracker.GoalMetText == "1 of 1", tracker.GoalMetText);
             Capture(trackerWindow, "tracker-goal-acknowledged");
             Check("and the countdown still reads as reached",
-                tracker.GoalRemainingText == "Met", tracker.GoalRemainingText);
+                tracker.GoalRemainingText == "—", tracker.GoalRemainingText);
             Check("the goal's own card keeps its ring: it is a separate dismissal", gapGoal.ShowRing);
 
             // The dismissal is per item. Coffee is the item being logged into
@@ -6057,7 +6057,7 @@ if (entry is not null)
             Check($"{goal.Label}: a second early it is still Not met", state.Text == "Not met");
             At(day.AddHours(14) + wait.Value);
             Check($"{goal.Label}: then Met again, with nothing more logged",
-                state.Text == "Met" && tracker.IsGoalReached && tracker.GoalRemainingText == "Met",
+                state.Text == "Met" && tracker.IsGoalReached && tracker.GoalRemainingText == "—",
                 $"{tracker.ProjectionText} {state.Text}");
 
             tracker.UndoLastCommand.Execute(null);

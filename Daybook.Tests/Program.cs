@@ -3307,20 +3307,24 @@ if (!OperatingSystem.IsWindows())
     Check("one gone by can still be met today",
         Ask(noon, false, [], [List(Every(60, nine), [null])]).Outlook == GoalOutlook.NeedsChecklist);
     var twoHours = new CardGoal { Measure = "sinceLast", Compare = "atLeast", Target = 120 };
-    Check("a wait is not promised past the end of the interval",
-        Ask(noon, false, [twoHours], [List(Every(300, nine), nine)], At(eleven)).Remaining == TimeSpan.FromHours(1)
-        && Ask(noon, false, [twoHours], [List(Every(210, nine), nine)], At(eleven)).Remaining is null);
+    Check("a wait is still counted down when the interval's ticks will clear before it is over",
+        Ask(noon, false, [twoHours], [List(Every(210, nine), nine)], At(eleven)) is { Outlook: GoalOutlook.Waiting } waiting
+        && waiting.Remaining == TimeSpan.FromHours(1));
 
     // With a wait, which may run past midnight.
     var gap = new CardGoal { Measure = "sinceLast", Compare = "atLeast", Target = 180 };
     var late = When(2026, 4, 15, 22, 0);
     Check("a finished checklist leaves the wait as it was",
         Ask(noon, false, [gap], [full], At(noon)).Remaining == TimeSpan.FromHours(3));
-    Check("an unfinished one leaves nothing to wait for",
-        Ask(noon, false, [gap], [partial], At(noon)) is { Remaining: null, Outlook: GoalOutlook.NeedsChecklist });
-    Check("a routine's ticks are not carried past midnight to meet a wait",
-        Ask(late, false, [gap], [full], At(late)) is { Remaining: null, Outlook: GoalOutlook.NotToday });
-    Check("a to-do's are", Ask(late, false, [gap], [Todo(Today(), ten)], At(late)).Remaining == TimeSpan.FromHours(3));
+    Check("and so does an unfinished one: the time comes first",
+        Ask(noon, false, [gap], [partial], At(noon)) is { Outlook: GoalOutlook.Waiting } first && first.Remaining == TimeSpan.FromHours(3));
+    Check("even one that was missed",
+        Ask(noon, false, [gap], [List(By(9), [null])], At(noon)).Remaining == TimeSpan.FromHours(3));
+    Check("once the time is up, the checklist is what is left",
+        Ask(noon.AddHours(3), false, [gap], [partial], At(noon)) is { Remaining: null, Outlook: GoalOutlook.NeedsChecklist });
+    Check("a wait past midnight is counted down though the routine will clear",
+        Ask(late, false, [gap], [full], At(late)).Remaining == TimeSpan.FromHours(3));
+    Check("and a to-do changes nothing either", Ask(late, false, [gap], [Todo(Today(), ten)], At(late)).Remaining == TimeSpan.FromHours(3));
 
     var hidden = new TrackerItem { Checklists = [partial], HiddenCards = [partial.CardKey] };
     Check("a hidden checklist still counts", GoalEvaluator.Evaluate(hidden, [], noon).Count == 1);
