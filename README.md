@@ -304,6 +304,11 @@ dotnet run --project Daybook.UiTests   # drives the real UI headlessly
 Both exit non-zero on failure. The UI harness writes a PNG of every screen to
 `Daybook.UiTests/bin/Debug/net10.0/shots/`, clearing the previous run first.
 
+The UI harness can be split to finish sooner. Build once, then run these at the
+same time, each with `dotnet run --no-build --project Daybook.UiTests --` in
+front: `--screens`, `--security-1`, `--security-2` and `--security-3`. With no
+switch it runs everything.
+
 ## Releasing
 
 1. Bump `<Version>` in `Daybook/Daybook.csproj`.
