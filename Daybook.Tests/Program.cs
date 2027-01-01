@@ -3089,6 +3089,42 @@ if (!OperatingSystem.IsWindows())
     var elevenPm = When(2026, 4, 15, 23, 0);
     Check("all: today's goals are not carried past midnight to meet an interval",
         Ask(Today(elevenPm), elevenPm, false, atMost8, threeHours).Outlook == GoalOutlook.NotToday);
+    Check("ruled out, the timer still says what is left of it, apart from the wait",
+        Ask(Today(elevenPm), elevenPm, false, atMost8, threeHours)
+            is { Remaining: null, WaitAnyway: { TotalHours: 3 } });
+    Check("with no timer running, a broken daily limit waits for midnight",
+        Ask(nine, twoPm, false, atLeast2, atMost8)
+            is { Remaining: null, WaitAnyway: { TotalHours: 10 }, OutOfReach: [{ Key: "total:today" }] });
+    Check("so does an exact total gone past",
+        Ask(nine, twoPm, false, Goal("total:today", "exactly", 8)).WaitAnyway == TimeSpan.FromHours(10));
+    Check("a timer already up does not hide that wait",
+        Ask(nine, When(2026, 4, 15, 18, 0), false, atMost8, threeHours).WaitAnyway == TimeSpan.FromHours(6));
+    // As if today went on. 8.11 falls to 8 by midnight and below it once the
+    // usual hours come round again, here from 8am: not back up to a fresh 14.
+    var eight = Today(Enumerable.Range(0, 8).Select(i => twoPm.AddMinutes(-i)).ToArray());
+    var under8 = Goal("midnight:usual", "under", 8);
+    bool About(TimeSpan? got, DateTimeOffset from, DateTimeOffset expected) =>
+        got is { } g && from + g > expected && from + g < expected.AddMinutes(1);
+    var late = When(2026, 4, 15, 20, 50);
+    var eightWait = Ask(eight, late, false, under8).WaitAnyway;
+    Check("a forecast stuck at its limit is followed past midnight",
+        About(eightWait, late, When(2026, 4, 16, 8, 0)), eightWait?.ToString());
+    var nineWait = Ask(nine, late, false, under8).WaitAnyway;
+    Check("one more logged is one more usual hour to wait",
+        About(nineWait, late, When(2026, 4, 16, 9, 0)), nineWait?.ToString());
+    Check("and it is the same moment whenever it is asked",
+        twoPm + Ask(nine, twoPm, false, under8).WaitAnyway == late + nineWait);
+    Check("all: a total's midnight and a forecast wait for the later",
+        Ask(nine, late, false, under8, atMost8).WaitAnyway == nineWait);
+    var paceWait = Ask(nine, late, false, Goal("midnight:pace", "under", 8)).WaitAnyway;
+    Check("the pace forecast is followed past midnight too",
+        paceWait > When(2026, 4, 16, 8, 0) - late && paceWait < TimeSpan.FromDays(1), paceWait?.ToString());
+    Check("any: the first of them to have room",
+        Ask(nine, twoPm, true, Goal("midnight:usual", "under", 8), atMost8).WaitAnyway == TimeSpan.FromHours(10));
+    Check("a limit that can never hold promises no wait, and ends",
+        Ask(nine, twoPm, false, Goal("total:today", "under", 0)) is { WaitAnyway: null, OutOfReach.Count: 1 });
+    Check("nor does a rolling one, which has no moment it starts over",
+        Ask(nine, twoPm, false, Goal("total:7", "atMost", 1)) is { WaitAnyway: null, OutOfReach.Count: 1 });
 
     // At least 10 holds now but will have lapsed before three hours are up.
     var lapsing = Today(twoPm, twoPm, twoPm);

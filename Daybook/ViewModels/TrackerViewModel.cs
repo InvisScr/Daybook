@@ -1451,6 +1451,12 @@ public partial class TrackerViewModel : ViewModelBase
     [ObservableProperty] private string _goalRemainingText = "No goals";
 
     /// <summary>
+    /// The line above "Not today": how long to wait, past midnight if need be,
+    /// or the goal in the way when waiting is not the answer. Empty whenever the card has nothing to add.
+    /// </summary>
+    [ObservableProperty] private string _goalOutOfReachText = "";
+
+    /// <summary>
     /// Where today's total is heading by midnight. See
     /// <see cref="TrackerStats.ProjectedByMidnight"/> for why it is not a
     /// straight line.
@@ -1913,6 +1919,12 @@ public partial class TrackerViewModel : ViewModelBase
             GoalOutlook.NeedsChecklist => "Checklist",
             _ => "Log more",
         };
+        GoalOutOfReachText = goals.Outlook != GoalOutlook.NotToday ? ""
+            : goals.WaitAnyway is { } left ? Describe(left)
+            // A goal hidden on its own card is not spelled out on this one.
+            : Goals.Where(g => goals.OutOfReach.Contains(g.Measure) && g.ShowsGoalText).Select(g => g.LineText)
+                .Concat(Checklists.Where(l => l.IsOn && l.IsMissed && l.ShowsGoalText).Select(l => l.LineText))
+                .FirstOrDefault() ?? "";
 
         // Here rather than in RefreshStats: the projection moves with the time
         // of day as well as with what is logged.

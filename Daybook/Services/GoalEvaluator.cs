@@ -46,6 +46,17 @@ public sealed record GoalSummary(IReadOnlyList<GoalResult> Goals,
 {
     public int Count => Goals.Count + Checklists.Count;
     public bool Satisfied => Outlook == GoalOutlook.Satisfied;
+
+    /// <summary>
+    /// When today is ruled out, how long to wait all the same: what is left of
+    /// the time-since-last goal while it runs, and otherwise until midnight clears
+    /// a total, or a forecast has fallen far enough were today to go on. Null when waiting is not the answer.
+    /// Apart from <see cref="Remaining"/>, which promises today's goals.
+    /// </summary>
+    public TimeSpan? WaitAnyway { get; init; }
+
+    /// <summary>When today is ruled out, the numbers that rule it out. Missed checklists say so themselves.</summary>
+    public IReadOnlyList<GoalMeasure> OutOfReach { get; init; } = [];
 }
 
 /// <summary>
@@ -58,6 +69,9 @@ public sealed record GoalSummary(IReadOnlyList<GoalResult> Goals,
 /// </summary>
 public static class GoalEvaluator
 {
+    /// <summary>How far past today a forecast is followed before giving up on it.</summary>
+    private const int LongestForecastWaitDays = 31;
+
     /// <summary>The totals and averages an item's goals are about, as they stand.</summary>
     public static IReadOnlyDictionary<string, double> Capture(
         TrackerItem item, IReadOnlyList<TrackerLog> logs, DateTimeOffset now)
@@ -122,10 +136,21 @@ public static class GoalEvaluator
         var logging = unmet.Exists(LoggingHelps);
         var possible = any
             ? logging || unfinished.Exists(r => !r.State.Missed)
-            : unmet.TrueForAll(g => LoggingHelps(g) || FirstHolds(g) is { } at && at.Date == now.Date)
+            : unmet.TrueForAll(Reachable)
               && unfinished.TrueForAll(r => !r.State.Missed);
-        var outlook = !possible ? GoalOutlook.NotToday
-            : logging || unfinished.Count == 0 ? GoalOutlook.NeedsEntries : GoalOutlook.NeedsChecklist;
+        if (!possible)
+        {
+            var timer = unmet.Where(g => g.Measure.Kind == GoalMeasureKind.SinceLast)
+                .Select(FirstHolds).FirstOrDefault() - now;
+            var blocking = unmet.Where(g => !Reachable(g)).ToList();
+            return new(results, listed, met, GoalOutlook.NotToday, false, null)
+            {
+                WaitAnyway = timer ?? WaitPastMidnight(blocking),
+                OutOfReach = blocking.Select(g => g.Measure).ToList(),
+            };
+        }
+
+        var outlook = logging || unfinished.Count == 0 ? GoalOutlook.NeedsEntries : GoalOutlook.NeedsChecklist;
         return new(results, listed, met, outlook, false, null);
 
         bool HoldsAt((CardGoal Goal, GoalMeasure Measure) g, DateTimeOffset at)
@@ -173,6 +198,50 @@ public static class GoalEvaluator
             }
             return now.AddSeconds(high);
         }
+
+        // A limit about a single day. Rolling windows and
+        // averages let go of old entries gradually instead, at no one moment.
+        bool StartsOver((CardGoal Goal, GoalMeasure Measure) g) =>
+            g.Goal.Comparison != GoalComparison.AtLeast
+            && (g.Measure.Kind == GoalMeasureKind.Midnight
+                || g.Measure.Kind == GoalMeasureKind.Total && g.Measure.Window.Kind == StatWindowKind.Today);
+
+        TimeSpan? WaitPastMidnight(IReadOnlyList<(CardGoal Goal, GoalMeasure Measure)> blocking)
+        {
+            if (blocking.Count == 0 || !blocking.All(StartsOver)) return null;
+            var waits = blocking.Select(RoomIn).ToList();
+            return any ? waits.Min() : waits.Contains(null) ? null : waits.Max();
+        }
+
+        // A total is cleared by midnight. A forecast is followed as though today
+        // went on: what is logged stays, and it keeps falling at the usual rate.
+        // Starting it afresh would jump it back up to a whole usual day, which
+        // is not the number on the card that is being waited for.
+        TimeSpan? RoomIn((CardGoal Goal, GoalMeasure Measure) g)
+        {
+            var comparison = g.Goal.Comparison == GoalComparison.Exactly ? GoalComparison.AtMost : g.Goal.Comparison;
+            var target = Round(g.Goal.Target!.Value, TrackerStats.TotalDecimals);
+            if (!Compare(0, target, comparison)) return null;
+            if (g.Measure.Kind == GoalMeasureKind.Total) return TimeSpan.FromDays(1) - now.TimeOfDay;
+
+            bool Holds(int seconds) =>
+                profile?.At(now.TimeOfDay + TimeSpan.FromSeconds(seconds), g.Measure.Method) is { } number
+                && Compare(Round(number, TrackerStats.TotalDecimals), target, comparison);
+
+            var low = 0;
+            var high = (int)TimeSpan.FromDays(LongestForecastWaitDays).TotalSeconds;
+            if (!Holds(high)) return null;
+            while (high - low > 1)
+            {
+                var middle = (low + high) / 2;
+                if (Holds(middle)) high = middle;
+                else low = middle;
+            }
+            return TimeSpan.FromSeconds(high);
+        }
+
+        bool Reachable((CardGoal Goal, GoalMeasure Measure) g) =>
+            LoggingHelps(g) || FirstHolds(g) is { } at && at.Date == now.Date;
 
         bool LoggingHelps((CardGoal Goal, GoalMeasure Measure) g) =>
             g.Measure.Kind == GoalMeasureKind.SinceLast

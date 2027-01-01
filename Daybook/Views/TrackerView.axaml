@@ -688,7 +688,13 @@
                             </Border.ContextFlyout>
                             <StackPanel Spacing="4">
                                 <TextBlock Classes="statLabel" Text="Goal remaining" />
-                                <TextBlock Classes="stat" Text="{Binding GoalRemainingText}" />
+                                <!-- Above "Not today". Full size unless the goal
+                                     is too long for the card, which would clip it. -->
+                                <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Center"
+                                         IsVisible="{Binding GoalOutOfReachText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                                    <TextBlock Name="GoalOutOfReach" Classes="stat" Text="{Binding GoalOutOfReachText}" />
+                                </Viewbox>
+                                <TextBlock Name="GoalRemaining" Classes="stat" Text="{Binding GoalRemainingText}" />
                             </StackPanel>
                         </Border>
 

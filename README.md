@@ -93,7 +93,12 @@ pushes the forecast to 9, and is met again once enough of the day has passed. Th
 **All goals** card says how many are met, and whether all or any one is enough;
 **Goal remaining** counts down to when the numbers will be met by waiting, then
 says **Checklist** if one is left to finish, and **—** once nothing is. It says
-**Log more** when entries are needed. The tray menu shows the same countdown.
+**Log more** when entries are needed, and **Not today** when the goals can no
+longer be met today. Above that is how long to wait anyway: the time since the
+last entry first, then midnight for a limit on today's total, or for a forecast,
+when it would drop far enough if today carried on past midnight. If waiting is
+not the answer, it names the goal in the way. The tray menu shows the countdown
+for today only.
 Only a goal's **On** switch decides whether it counts. Hiding its card does not,
 and the list of goals never shows a current number, so you can keep a goal
 without watching the figure.

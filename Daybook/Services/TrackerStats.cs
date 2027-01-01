@@ -550,6 +550,10 @@ internal sealed class DayProfile(double today, double usualDay, double[] hours)
     }
 
     /// <summary>The projection as it would read at <paramref name="into"/> today, with nothing more logged.</summary>
+    /// <remarks>
+    /// Past 24 hours it carries on as if the day had not ended: the usual hours
+    /// come round again and take it below what is logged.
+    /// </remarks>
     public double? At(TimeSpan into, ProjectionMethod method)
     {
         if (usualDay <= 0) return Finite(today);
@@ -561,8 +565,9 @@ internal sealed class DayProfile(double today, double usualDay, double[] hours)
         // current hour by how far into it we are so the figure moves smoothly
         // instead of jumping on the hour.
         var before = 0.0;
-        for (var h = 0; h < into.Hours; h++) before += hours[h];
-        before += hours[into.Hours] * (into.TotalHours - into.Hours);
+        var whole = (int)into.TotalHours;
+        for (var h = 0; h < whole; h++) before += hours[h % 24];
+        before += hours[whole % 24] * (into.TotalHours - whole);
 
         var usualSoFar = usualDay * before / shaped;
         var usualRest = usualDay - usualSoFar;

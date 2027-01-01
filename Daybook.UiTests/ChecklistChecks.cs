@@ -258,13 +258,50 @@ internal static class ChecklistChecks
             State().Text == "Missed" && Same(State().Foreground, "AppDanger")
             && Part<Border>(card, "OverPulse") is { IsVisible: true } over && Same(over.BorderBrush, "AppDanger")
             && !Part<Border>(card, "LatePulse").IsVisible && tracker.GoalRemainingText == "Not today");
+
+        // "Not today" keeps what it is about above it: the goal, or time still running.
+        var reach = window.GetVisualDescendants().OfType<TextBlock>().First(t => t.Name == "GoalOutOfReach");
+        var notToday = window.GetVisualDescendants().OfType<TextBlock>().First(t => t.Name == "GoalRemaining");
+        double Top(Visual v) => v.TranslatePoint(default, window)!.Value.Y;
+        Check("the goal is above Not today, in the same type",
+            reach.IsEffectivelyVisible && reach.Text == "By 9:00 AM" && Top(reach) < Top(notToday)
+            && reach.FontSize == notToday.FontSize && reach.FontWeight == notToday.FontWeight
+            && Equals(reach.Foreground, notToday.Foreground), reach.Text);
+        var goalCard = notToday.GetVisualAncestors().OfType<Border>().First(b => b.Classes.Contains("stat"));
+        Check("and both lines fit the card",
+            Top(notToday) + notToday.Bounds.Height <= Top(goalCard) + goalCard.Bounds.Height - goalCard.Padding.Bottom);
+        capture(window, "goal-not-today");
+        morning.Switch = null;
+        Pump();
+        Check("a goal hidden on its card is not given away here",
+            !reach.IsEffectivelyVisible && tracker.GoalRemainingText == "Not today", reach.Text);
+        morning.Switch = true;
+        // A broken limit, since a missed checklist alone leaves a timer its countdown.
+        var usual = tracker.TotalGoal.Comparison;
+        tracker.TotalGoal.Comparison = tracker.TotalGoal.Comparisons.First(c => c.Comparison == GoalComparison.AtMost);
+        tracker.TotalGoal.Target = 1;
+        tracker.SinceLastGoal.Hours = 2;
+        tracker.LogEntry(2);
+        At(noon.AddMinutes(30));
+        Check("time still running comes first",
+            reach.Text == "1h 30m 0s" && tracker.GoalRemainingText == "Not today", $"{reach.Text} / {tracker.GoalRemainingText}");
+        capture(window, "goal-not-today-timer");
+        tracker.SinceLastGoal.Hours = 0;
+        Pump();
+        Check("without it, the wait until the broken limit starts over", reach.Text == "11h 30m 0s", reach.Text);
+        tracker.TotalGoal.Target = null;
+        tracker.TotalGoal.Comparison = usual;
+        tracker.UndoLastCommand.Execute(null);
+        At(noon);
+        Check("and the goal is back without it", reach.Text == "By 9:00 AM", reach.Text);
         Part<CheckBox>(editor, "LateBox").IsChecked = true;
         Pump();
         Check("where late counts: late, in the warning colour, and still possible",
             State().Text == "Late" && Same(State().Foreground, "AppWarn")
             && Part<Border>(card, "LatePulse") is { IsVisible: true } late && Same(late.BorderBrush, "AppWarn")
             && Same(Part<Border>(card, "LateHalo").BorderBrush, "AppWarn")
-            && !Part<Border>(card, "OverPulse").IsVisible && tracker.GoalRemainingText == "Checklist");
+            && !Part<Border>(card, "OverPulse").IsVisible && tracker.GoalRemainingText == "Checklist"
+            && !reach.IsEffectivelyVisible);
         goalFlyout.Hide();
         capture(window, "checklist-late");
         morning.AcknowledgeCommand.Execute(null);

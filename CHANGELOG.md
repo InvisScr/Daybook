@@ -22,6 +22,8 @@ Each release's section below becomes its notes on GitHub.
   toward your goals: today, by a set time, or before the next few logs. A
   Routine can also repeat at intervals, and each line counts how often it was
   met, late and not met.
+- When the goals cannot be met today, **Goal remaining** shows how long to wait
+  anyway, past midnight if need be, above "Not today".
 - **Goals can be hidden on their card.** A goal's On box has a middle setting,
   **On (hidden)**: it still counts and pulses, but the card shows only
   whether it is met. A goal that is off shows just "Off".
