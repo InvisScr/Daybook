@@ -24,6 +24,26 @@ public partial class TrackerViewModel
     /// </summary>
     internal bool Owns(ChecklistViewModel list) => !_session.Closed && Checklists.Contains(list);
 
+    // ---- Cards in windows of their own ----
+
+    /// <summary>Raised with a card's key when it is asked for in its own window.</summary>
+    internal event System.Action<string>? CardWindowRequested;
+
+    internal void OpenCardWindow(string key)
+    {
+        if (!_session.Closed) CardWindowRequested?.Invoke(key);
+    }
+
+    internal bool IsClosed => _session.Closed;
+
+    /// <summary>Whether the card can be drawn now: a checklist only while its item is the active one.</summary>
+    internal bool IsCardAvailable(string key) =>
+        CardCatalogue.Any(c => c.Key == key) || Checklists.Any(c => c.CardKey == key);
+
+    /// <summary>Whether the card exists at all, whichever item it is on.</summary>
+    internal bool HasCard(string key) =>
+        IsCardAvailable(key) || _data.Items.Any(i => i.Checklists?.Exists(c => c.CardKey == key) == true);
+
     internal void Tell(string message) => Report(message);
 
     private void LoadChecklists(TrackerItem item)

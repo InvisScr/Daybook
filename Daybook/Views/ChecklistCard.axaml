@@ -24,6 +24,7 @@
                               Command="{Binding AcknowledgeCommand}"
                               IsEnabled="{Binding CanAcknowledge}"
                               ToolTip.Tip="Stop this card pulsing until its goal changes, or until tomorrow" />
+                    <MenuItem Name="ContextWindowItem" Header="Open in its own window" Click="OnOpenWindow" />
                 </MenuFlyout>
             </Border.ContextFlyout>
 
@@ -44,6 +45,7 @@
                                           IsVisible="{Binding IsByInterval}" />
                                 <MenuItem Header="Acknowledge" Command="{Binding AcknowledgeCommand}"
                                           IsEnabled="{Binding CanAcknowledge}" />
+                                <MenuItem Name="MenuWindowItem" Header="Open in its own window" Click="OnOpenWindow" />
                                 <Separator />
                                 <MenuItem Header="Delete checklist…" Command="{Binding DeleteCommand}" />
                             </MenuFlyout>

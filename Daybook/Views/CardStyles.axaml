@@ -1,0 +1,159 @@
+<!-- How a card looks, wherever it is drawn: on the tracker page or in a window
+     of its own. -->
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- The big number on a stat card. -->
+    <Style Selector="TextBlock.stat">
+        <Setter Property="FontSize" Value="24" />
+        <Setter Property="FontWeight" Value="Bold" />
+        <Setter Property="Foreground" Value="{DynamicResource AppAccent}" />
+        <Setter Property="HorizontalAlignment" Value="Center" />
+    </Style>
+
+    <Style Selector="TextBlock.statLabel">
+        <Setter Property="Foreground" Value="{DynamicResource AppTextMuted}" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="HorizontalAlignment" Value="Center" />
+    </Style>
+
+    <!-- Every stat card is exactly this size, and the size lives here
+         rather than on the panel's ItemWidth/ItemHeight. A WrapPanel with
+         uniform item sizing lays out a slot for a child whose IsVisible is
+         false as readily as for a visible one, so switching a card off left
+         a card-shaped hole in the middle of the panel. Sized here, a hidden
+         card measures to nothing and the rest close up over it. -->
+    <Style Selector="Border.stat">
+        <!-- Tall enough for the fullest card: a drop-down, the number, its
+             goal, and whether the goal is met. The card clips rather than
+             growing, so anything taller loses its last line silently. Every
+             card takes this height, or the rows would be uneven. -->
+        <Setter Property="Width" Value="192" />
+        <Setter Property="Height" Value="132" />
+        <Setter Property="Padding" Value="14,12" />
+    </Style>
+
+    <!-- The goal card once the interval has elapsed.
+         A ring drawn over the card, pulsing between faint and full.
+
+         Opacity on a separate overlay rather than an animated box-shadow,
+         which is what the original did: a shadow has to be re-rasterised
+         every frame, while an opacity change on a plain border is a
+         composited property the GPU handles. The card's own contents keep a
+         flat opacity, so the number stays readable throughout the pulse
+         instead of fading with the ring. -->
+    <Style Selector="Border.goalPulse">
+        <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}" />
+        <Setter Property="BorderThickness" Value="2" />
+        <Setter Property="CornerRadius" Value="10" />
+        <!-- Purely decorative, so it must not swallow clicks meant for the
+             card underneath it. -->
+        <Setter Property="IsHitTestVisible" Value="False" />
+        <Style.Animations>
+            <Animation Duration="0:0:1.4" IterationCount="INFINITE"
+                       PlaybackDirection="Alternate" Easing="SineEaseInOut">
+                <KeyFrame Cue="0%">
+                    <Setter Property="Opacity" Value="0.2" />
+                </KeyFrame>
+                <KeyFrame Cue="100%">
+                    <Setter Property="Opacity" Value="1" />
+                </KeyFrame>
+            </Animation>
+        </Style.Animations>
+    </Style>
+
+    <!-- A second, wider ring on a slower cycle, so the pulse reads as
+         something spreading outward rather than a border blinking. -->
+    <Style Selector="Border.goalHalo">
+        <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}" />
+        <Setter Property="BorderThickness" Value="2" />
+        <Setter Property="CornerRadius" Value="14" />
+        <Setter Property="Margin" Value="-5" />
+        <Setter Property="IsHitTestVisible" Value="False" />
+        <Style.Animations>
+            <Animation Duration="0:0:1.4" IterationCount="INFINITE"
+                       Easing="SineEaseOut">
+                <KeyFrame Cue="0%">
+                    <Setter Property="Opacity" Value="0.55" />
+                    <Setter Property="Margin" Value="0" />
+                </KeyFrame>
+                <KeyFrame Cue="100%">
+                    <Setter Property="Opacity" Value="0" />
+                    <Setter Property="Margin" Value="-9" />
+                </KeyFrame>
+            </Animation>
+        </Style.Animations>
+    </Style>
+
+    <!-- The same two rings in the warning colour, for a limit that has been
+         gone past. Only the brush changes: a breach should read as the same
+         kind of event as an achievement — something that just happened and
+         wants looking at — rather than as a quieter class of thing.
+
+         These must come *after* the two styles above, not beside them. Both
+         set BorderBrush, and the last matching style wins, so placing the
+         halo override before Border.goalHalo left it painting the accent
+         colour while the pulse inside it went red. -->
+    <Style Selector="Border.goalPulse.danger">
+        <Setter Property="BorderBrush" Value="{DynamicResource AppDanger}" />
+    </Style>
+
+    <Style Selector="Border.goalHalo.danger">
+        <Setter Property="BorderBrush" Value="{DynamicResource AppDanger}" />
+    </Style>
+
+    <!-- In the theme's warning colour for a checklist past its deadline that
+         can still be finished: not over, so not red. -->
+    <Style Selector="Border.goalPulse.warn">
+        <Setter Property="BorderBrush" Value="{DynamicResource AppWarn}" />
+    </Style>
+
+    <Style Selector="Border.goalHalo.warn">
+        <Setter Property="BorderBrush" Value="{DynamicResource AppWarn}" />
+    </Style>
+
+    <!-- And in the theme's "good" colour, for the goal-met card. Same
+         rings, same timing, so it reads as the same event as the countdown
+         reaching zero; only the brush says it is the good kind. After the
+         base styles for the same reason as the danger pair. -->
+    <Style Selector="Border.goalPulse.good">
+        <Setter Property="BorderBrush" Value="{DynamicResource AppGood}" />
+    </Style>
+
+    <Style Selector="Border.goalHalo.good">
+        <Setter Property="BorderBrush" Value="{DynamicResource AppGood}" />
+    </Style>
+
+    <!-- The goal-met card's answer takes the same colour once it is yes. -->
+    <Style Selector="TextBlock.stat.met">
+        <Setter Property="Foreground" Value="{DynamicResource AppGood}" />
+    </Style>
+
+    <!-- Whether a goal is met, in words. Over is only ever a limit that was
+         passed; a goal simply not reached yet stays quiet. -->
+    <Style Selector="TextBlock.goalState">
+        <Setter Property="Foreground" Value="{DynamicResource AppTextMuted}" />
+    </Style>
+    <Style Selector="TextBlock.goalState.met">
+        <Setter Property="Foreground" Value="{DynamicResource AppGood}" />
+    </Style>
+    <Style Selector="TextBlock.goalState.late">
+        <Setter Property="Foreground" Value="{DynamicResource AppWarn}" />
+    </Style>
+    <Style Selector="TextBlock.goalState.over">
+        <Setter Property="Foreground" Value="{DynamicResource AppDanger}" />
+    </Style>
+
+    <!-- Fields edited in place, so they read as text until you click into
+         them. This has to target the template's Border: FluentTheme draws
+         the TextBox chrome there and ignores Background and BorderThickness
+         set on the control itself.
+
+         Scoped to :not(:focus) deliberately. These styles are applied after
+         the application's, so an unscoped selector would also beat
+         "TextBox:focus /template/ Border" and the field would give no sign
+         it had been clicked into. -->
+    <Style Selector="TextBox.inline:not(:focus) /template/ Border">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+    </Style>
+</Styles>

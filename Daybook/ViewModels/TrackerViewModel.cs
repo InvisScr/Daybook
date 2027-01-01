@@ -574,6 +574,7 @@ public partial class TrackerViewModel : ViewModelBase
 
     /// <summary>Where this tracker lives, so the shell can remember which one was open.</summary>
     public string FilePath => _path;
+    internal string FileId => _file.Id;
     internal string? Revision => _file.Fingerprint;
 
     public bool IsProtected => _file.Protection is not null;
@@ -713,16 +714,44 @@ public partial class TrackerViewModel : ViewModelBase
     public void Activate()
     {
         if (_session.Closed) return;
-        RollOverIfDayChanged();
+        _pageShown = true;
         TickElapsed();
         _liveTimer.Start();
     }
 
+    private bool _pageShown;
+    private int _windowsShown;
+
+    /// <summary>A card in its own window needs the tick with the page out of sight, or never shown.</summary>
+    internal void HoldTick()
+    {
+        if (_session.Closed) return;
+        _windowsShown++;
+        TickElapsed();
+        _liveTimer.Start();
+    }
+
+    internal void ReleaseTick()
+    {
+        _windowsShown--;
+        StopTickIfUnseen();
+    }
+
+    private void StopTickIfUnseen()
+    {
+        if (!_pageShown && _windowsShown <= 0) _liveTimer.Stop();
+    }
+
     /// <summary>
     /// Called by the view when it goes away. Stops the tick — the tracker keeps
-    /// its data and its day timer, but costs nothing per second while hidden.
+    /// its data and its day timer, but costs nothing per second while hidden,
+    /// unless a card is still on screen in a window of its own.
     /// </summary>
-    public void Deactivate() => _liveTimer.Stop();
+    public void Deactivate()
+    {
+        _pageShown = false;
+        StopTickIfUnseen();
+    }
 
     // Hiding a window can fire LostFocus before Closing. Remember that row's
     // outcome even if the close handler finds no further draft to collect.

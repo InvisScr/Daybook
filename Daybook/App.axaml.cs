@@ -86,6 +86,7 @@ public partial class App : Application
             window.Closing += (_, _) => viewModel.SaveWindowPlacement(window);
 
             desktop.MainWindow = window;
+            _ = new CardWindows(viewModel, window);
 
             // After the native window exists, so a protected folder or tracker
             // can safely put its unlock dialog on screen during restoration.

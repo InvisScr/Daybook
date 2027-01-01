@@ -1,0 +1,32 @@
+<!-- A second copy of one card, in a window of its own. The card on the tracker
+     page stays where it is; both show and change the same thing.
+
+     The title is only "Daybook", like the main window's: other programs can
+     read titles. Which item the card is about is said inside instead. -->
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Daybook.ViewModels"
+        x:Class="Daybook.Views.CardWindow"
+        x:DataType="vm:TrackerViewModel"
+        Icon="/Assets/daybook.ico"
+        Width="240" Height="190"
+        MinWidth="160" MinHeight="130"
+        Background="{DynamicResource AppBackground}"
+        Title="Daybook">
+    <Window.Styles>
+        <StyleInclude Source="/Views/CardStyles.axaml" />
+    </Window.Styles>
+
+    <Grid Name="Surface" Focusable="True" Background="Transparent" RowDefinitions="Auto,*">
+        <Grid ColumnDefinitions="*,Auto" Margin="12,6,12,0">
+            <TextBlock Name="ItemName" Classes="muted" Text="{Binding ActiveItem.Name}"
+                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+            <!-- A warning is only ever written out in the main window, which may
+                 be in the tray while this is what is being used. -->
+            <Button Grid.Column="1" Name="WarningButton" Classes="flat" Content="⚠ See Daybook"
+                    Padding="6,0" FontSize="12" IsVisible="False" Click="OnWarningClicked" />
+        </Grid>
+        <!-- The margin is what the pulse spreads into. -->
+        <Panel Grid.Row="1" Name="CardHolder" Margin="12,6,12,12" />
+    </Grid>
+</Window>

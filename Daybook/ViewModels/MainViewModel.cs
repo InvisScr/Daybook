@@ -389,9 +389,11 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
     /// </summary>
     private void OnFileDeleted(string path, string fileId)
     {
-        if (AppPaths.SamePath(System.IO.Path.GetDirectoryName(path)!, _paths.DataDirectory)
-            && RollbackGuard.ForgetAt(_settings.Current, path, fileId))
-            _settings.Save();
+        if (!AppPaths.SamePath(System.IO.Path.GetDirectoryName(path)!, _paths.DataDirectory)) return;
+        var changed = RollbackGuard.ForgetAt(_settings.Current, path, fileId);
+        foreach (var key in Settings.CardWindows.Keys.Where(k => k.StartsWith(fileId + "/", StringComparison.Ordinal)).ToList())
+            changed |= Settings.CardWindows.Remove(key);
+        if (changed) _settings.Save();
     }
 
     /// <summary>
@@ -1707,6 +1709,12 @@ public partial class MainViewModel : ViewModelBase, IDialogHost
         if (_sessionDecisionStarted) return;
         WindowPlacementService.Capture(window, _settings.Current.Window, asState);
         SaveProfile();
+    }
+
+    /// <summary>Records which cards have windows. On the way out, the session's own save does it.</summary>
+    internal void SaveCardWindows()
+    {
+        if (!_exitCommitted) SaveProfile();
     }
 
     private AppMode? _unsavedSessionMode;

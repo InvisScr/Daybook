@@ -18,7 +18,23 @@ public partial class ChecklistCard : UserControl
     public static Avalonia.Data.Converters.FuncValueConverter<bool, string> CountsTip { get; } =
         new(late => late ? "Times met / late / not met" : "Times met / not met");
 
-    public ChecklistCard() => InitializeComponent();
+    public ChecklistCard()
+    {
+        InitializeComponent();
+        if (CardFrame.ContextFlyout is MenuFlyout context) context.Opening += (_, _) => OfferWindow(ContextWindowItem);
+        if (MenuButton.Flyout is MenuFlyout menu) menu.Opening += (_, _) => OfferWindow(MenuWindowItem);
+    }
+
+    /// <summary>Takes whatever room there is rather than the size a card has on the page.</summary>
+    internal bool FillsSpace
+    {
+        set => (CardFrame.Width, CardFrame.Height) = value ? (double.NaN, double.NaN) : (288, 336);
+    }
+
+    /// <summary>Not offered from the copy itself.</summary>
+    private void OfferWindow(MenuItem item) => item.IsVisible = TopLevel.GetTopLevel(this) is not CardWindow;
+
+    private void OnOpenWindow(object? sender, RoutedEventArgs e) => Model?.OpenWindow();
 
     private ChecklistViewModel? Model => DataContext as ChecklistViewModel;
 
@@ -30,7 +46,7 @@ public partial class ChecklistCard : UserControl
         NameBox.SelectAll();
     }
 
-    private void Leave() => this.FindAncestorOfType<TrackerView>()?.DismissFieldFocus();
+    private void Leave() => this.FindAncestorOfType<IFieldHost>()?.DismissFieldFocus();
 
     private void OnNameLostFocus(object? sender, RoutedEventArgs e) => Model?.CommitName();
 

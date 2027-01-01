@@ -121,6 +121,11 @@ public sealed partial class ChecklistViewModel : ViewModelBase, IGoalRings
     public bool IsShown => _owner.IsCardShown(CardKey);
     public bool IsCardHidden => !IsShown;
 
+    internal void OpenWindow()
+    {
+        if (_owner.Owns(this)) _owner.OpenCardWindow(CardKey);
+    }
+
     private ChecklistState _state = new(0, 0, true, false, false, false, null);
 
     /// <summary>"Routine · 3 of 5". For the card alone: a hidden list's progress is not repeated elsewhere.</summary>

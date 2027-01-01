@@ -30,14 +30,17 @@ Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", Path.Combine(dataHome, "co
 // The two halves share nothing, so they can run side by side in two processes:
 // "--screens" for everything in this file, "--security" for the *Checks files,
 // or "--security-1" to "--security-3" for a third of those. "--checklists" is
-// just the checklist cards. With none of them, everything runs, one after the other.
+// just the checklist cards, and "--card-windows" the cards in windows of their
+// own. With none of them, everything runs, one after the other.
 var screensOnly = args.Contains("--screens");
 var securityPart = Enumerable.Range(1, 3).FirstOrDefault(n => args.Contains($"--security-{n}"));
 var securityOnly = securityPart > 0 || args.Contains("--security");
 
 var checklistsOnly = args.Contains("--checklists");
+var cardWindowsOnly = args.Contains("--card-windows");
 
 var outDir = Path.Combine(AppContext.BaseDirectory, checklistsOnly ? "shots-checklists"
+    : cardWindowsOnly ? "shots-card-windows"
     : securityOnly ? $"shots-security-{securityPart}" : "shots");
 Directory.CreateDirectory(outDir);
 
@@ -78,6 +81,12 @@ if (securityOnly)
 if (checklistsOnly)
 {
     ChecklistChecks.Run(dataHome, Check, Capture);
+    return Report();
+}
+
+if (cardWindowsOnly)
+{
+    CardWindowChecks.Run(dataHome, Check, Capture);
     return Report();
 }
 
@@ -10252,6 +10261,7 @@ if (entry is not null)
         reread.Current.IdleLockMinutes == 7, $"{reread.Current.IdleLockMinutes}");
 }
 
+if (!screensOnly) CardWindowChecks.Run(dataHome, Check, Capture);
 if (!screensOnly) ChecklistChecks.Run(dataHome, Check, Capture);
 if (!screensOnly) SecurityChecks.Run(dataHome, (label, passed) => Check(label, passed));
 

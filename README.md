@@ -129,6 +129,13 @@ turned on, and the ticks clear each time a new interval begins:
   them, and turning it on again starts a new one.
 - **⋯ → Reset interval** begins again from now, with the counts at zero.
 
+Right-click any stat card or checklist and choose **Open in its own window** for a
+live copy of it that you can put anywhere and resize. The original stays on the
+tracker. A stat card's copy follows whichever item is selected; a checklist's is
+there while its own item is. The copies stay up when Daybook is in the tray or on
+Notes or Alarms, close when the tracker is closed or locks, and come back where
+you left them the next time it is opened.
+
 The Tracker rail button opens a list of trackers, the way Notes opens a list of
 folders: one tracker per thing you are keeping count of, each with its own
 items, history and — like a folder — its own optional password. Trackers are

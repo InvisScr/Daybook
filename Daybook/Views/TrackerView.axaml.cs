@@ -21,7 +21,7 @@ namespace Daybook.Views;
 /// writing edited text back when a field is left rather than on every
 /// keystroke, and dragging the weekday strip and settling it on whole days.
 /// </summary>
-public partial class TrackerView : UserControl
+public partial class TrackerView : UserControl, IFieldHost
 {
     /// <summary>
     /// What an in-place field held when it was focused, so Escape can put it
@@ -269,7 +269,7 @@ public partial class TrackerView : UserControl
     /// Moves focus to the page itself, which raises LostFocus on whatever field
     /// had it and so commits the edit.
     /// </summary>
-    internal void DismissFieldFocus()
+    public void DismissFieldFocus()
     {
         if (TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() is not TextBox) return;
 
@@ -353,9 +353,6 @@ public partial class TrackerView : UserControl
     /// <summary>Commits the tracker title when the box is left.</summary>
     private void OnTitleLostFocus(object? sender, RoutedEventArgs e) => Model?.CommitTitle();
 
-    /// <summary>Lists the goals that are set, as they stand when the list opens.</summary>
-    private void OnGoalListOpening(object? sender, EventArgs e) => Model?.RefreshGoalList();
-
     /// <summary>
     /// Adds a checklist, then closes the list of cards and puts the new one's
     /// name under the cursor: it appears further down the page, behind the popup.
@@ -372,9 +369,6 @@ public partial class TrackerView : UserControl
     /// <summary>Settles an emptied amount box back to one once it is left.</summary>
     private void OnEntryAmountLostFocus(object? sender, RoutedEventArgs e) =>
         Model?.CommitEntryAmount();
-
-    /// <summary>Commits the unit when its box is left.</summary>
-    private void OnUnitLostFocus(object? sender, RoutedEventArgs e) => Model?.CommitUnit();
 
     /// <summary>
     /// Commits one entry's amount when its box is left. As with a remark, the

@@ -158,4 +158,12 @@ public sealed class AppSettings
     public const double MaxDocumentListWidth = 600;
 
     [JsonPropertyName("window")] public WindowPlacement Window { get; set; } = new();
+
+    /// <summary>
+    /// Cards open in windows of their own, and where each one is. Keyed
+    /// "file id/card key": ids only, never what a tracker or checklist is
+    /// called, because this file is not encrypted.
+    /// </summary>
+    [JsonPropertyName("cardWindows")]
+    public Dictionary<string, WindowPlacement> CardWindows { get; set; } = new();
 }

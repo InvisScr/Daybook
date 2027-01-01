@@ -1,0 +1,299 @@
+<!-- One stat card, chosen by Key. The tracker page lays all of them out, and a
+     window of its own shows a second copy of one; both are this control.
+
+     Templates rather than nine panels switched on and off, so only the card
+     that is asked for is ever built. -->
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Daybook.ViewModels"
+             xmlns:views="using:Daybook.Views"
+             x:Class="Daybook.Views.StatCard"
+             x:DataType="vm:TrackerViewModel"
+             ClipToBounds="False">
+    <UserControl.Resources>
+        <DataTemplate x:Key="total" x:DataType="vm:TrackerViewModel">
+            <Panel>
+                <Border Classes="card stat">
+                    <Border.ContextFlyout>
+                        <MenuFlyout>
+                            <MenuItem Header="Acknowledge"
+                                      Command="{Binding TotalGoal.AcknowledgeCommand}"
+                                      IsEnabled="{Binding TotalGoal.CanAcknowledge}"
+                                      ToolTip.Tip="Stop this card pulsing until its goal changes, or until tomorrow" />
+                        </MenuFlyout>
+                    </Border.ContextFlyout>
+                    <StackPanel Spacing="4">
+                        <ComboBox ItemsSource="{Binding CountWindows}"
+                                  SelectedItem="{Binding CountWindow, Mode=TwoWay}"
+                                  HorizontalAlignment="Stretch" />
+                        <TextBlock Classes="stat" Text="{Binding CountText}" />
+                        <views:GoalLine DataContext="{Binding TotalGoal}" />
+                    </StackPanel>
+                </Border>
+                <views:GoalRings DataContext="{Binding TotalGoal}" />
+            </Panel>
+        </DataTemplate>
+
+        <DataTemplate x:Key="windowAverage" x:DataType="vm:TrackerViewModel">
+            <Panel>
+                <Border Classes="card stat">
+                    <Border.ContextFlyout>
+                        <MenuFlyout>
+                            <MenuItem Header="Acknowledge"
+                                      Command="{Binding WindowAverageGoal.AcknowledgeCommand}"
+                                      IsEnabled="{Binding WindowAverageGoal.CanAcknowledge}"
+                                      ToolTip.Tip="Stop this card pulsing until its goal changes, or until tomorrow" />
+                        </MenuFlyout>
+                    </Border.ContextFlyout>
+                    <StackPanel Spacing="4">
+                        <ComboBox ItemsSource="{Binding AverageWindows}"
+                                  SelectedItem="{Binding AverageWindow, Mode=TwoWay}"
+                                  HorizontalAlignment="Stretch" />
+                        <TextBlock Classes="stat" Text="{Binding WindowAverageText}" />
+                        <views:GoalLine DataContext="{Binding WindowAverageGoal}" />
+                    </StackPanel>
+                </Border>
+                <views:GoalRings DataContext="{Binding WindowAverageGoal}" />
+            </Panel>
+        </DataTemplate>
+
+        <DataTemplate x:Key="monthAverage" x:DataType="vm:TrackerViewModel">
+            <Panel>
+                <Border Classes="card stat">
+                    <Border.ContextFlyout>
+                        <MenuFlyout>
+                            <MenuItem Header="Acknowledge"
+                                      Command="{Binding MonthAverageGoal.AcknowledgeCommand}"
+                                      IsEnabled="{Binding MonthAverageGoal.CanAcknowledge}"
+                                      ToolTip.Tip="Stop this card pulsing until its goal changes, or until tomorrow" />
+                        </MenuFlyout>
+                    </Border.ContextFlyout>
+                    <StackPanel Spacing="4">
+                        <TextBlock Classes="statLabel" Text="30-day average" />
+                        <TextBlock Classes="stat" Text="{Binding MonthAverageText}" />
+                        <views:GoalLine DataContext="{Binding MonthAverageGoal}" />
+                    </StackPanel>
+                </Border>
+                <views:GoalRings DataContext="{Binding MonthAverageGoal}" />
+            </Panel>
+        </DataTemplate>
+
+        <DataTemplate x:Key="overallAverage" x:DataType="vm:TrackerViewModel">
+            <Panel>
+                <Border Classes="card stat">
+                    <Border.ContextFlyout>
+                        <MenuFlyout>
+                            <MenuItem Header="Acknowledge"
+                                      Command="{Binding OverallAverageGoal.AcknowledgeCommand}"
+                                      IsEnabled="{Binding OverallAverageGoal.CanAcknowledge}"
+                                      ToolTip.Tip="Stop this card pulsing until its goal changes, or until tomorrow" />
+                        </MenuFlyout>
+                    </Border.ContextFlyout>
+                    <StackPanel Spacing="4">
+                        <TextBlock Classes="statLabel" Text="All-time average" />
+                        <TextBlock Classes="stat" Text="{Binding OverallAverageText}" />
+                        <views:GoalLine DataContext="{Binding OverallAverageGoal}" />
+                    </StackPanel>
+                </Border>
+                <views:GoalRings DataContext="{Binding OverallAverageGoal}" />
+            </Panel>
+        </DataTemplate>
+
+        <DataTemplate x:Key="sinceLast" x:DataType="vm:TrackerViewModel">
+            <Panel>
+                <Border Classes="card stat">
+                    <Border.ContextFlyout>
+                        <MenuFlyout>
+                            <MenuItem Header="Acknowledge"
+                                      Command="{Binding SinceLastGoal.AcknowledgeCommand}"
+                                      IsEnabled="{Binding SinceLastGoal.CanAcknowledge}"
+                                      ToolTip.Tip="Stop this card pulsing until its goal changes, or until tomorrow" />
+                        </MenuFlyout>
+                    </Border.ContextFlyout>
+                    <StackPanel Spacing="4">
+                        <TextBlock Classes="statLabel" Text="Time since last" />
+                        <TextBlock Classes="stat" Text="{Binding SinceLastText}" />
+                        <views:GoalLine DataContext="{Binding SinceLastGoal}" />
+                    </StackPanel>
+                </Border>
+                <views:GoalRings DataContext="{Binding SinceLastGoal}" />
+            </Panel>
+        </DataTemplate>
+
+        <!-- The wait until the goals are met, when waiting is all
+             it takes. Rings with the summary beside it: they are
+             two views of one answer. -->
+        <DataTemplate x:Key="goal" x:DataType="vm:TrackerViewModel">
+            <Panel>
+                <Border Classes="card stat">
+                    <!-- Right-click to stop the pulse for now. On the
+                         card itself, not on the rings: those are
+                         IsHitTestVisible="False" so a click passes
+                         straight through them to here. -->
+                    <Border.ContextFlyout>
+                        <MenuFlyout>
+                            <MenuItem Name="AcknowledgeGoalItem"
+                                      Header="Acknowledge"
+                                      Command="{Binding AcknowledgeGoalCommand}"
+                                      IsEnabled="{Binding ShowGoalRing}"
+                                      ToolTip.Tip="Stop this card pulsing until the goals are next met" />
+                        </MenuFlyout>
+                    </Border.ContextFlyout>
+                    <StackPanel Spacing="4">
+                        <TextBlock Classes="statLabel" Text="Goal remaining" />
+                        <!-- Above "Not today". Full size unless the goal
+                             is too long for the card, which would clip it. -->
+                        <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Center"
+                                 IsVisible="{Binding GoalOutOfReachText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                            <TextBlock Name="GoalOutOfReach" Classes="stat" Text="{Binding GoalOutOfReachText}" />
+                        </Viewbox>
+                        <TextBlock Name="GoalRemaining" Classes="stat" Text="{Binding GoalRemainingText}" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Bound to what should be drawn rather than to
+                     the answer itself: an acknowledgement silences the
+                     animation without pretending the goals are unmet. -->
+                <Border Name="GoalHalo" Classes="goalHalo"
+                        IsVisible="{Binding ShowGoalRing}" />
+                <Border Name="GoalPulse" Classes="goalPulse"
+                        IsVisible="{Binding ShowGoalRing}" />
+            </Panel>
+        </DataTemplate>
+
+        <!-- Every goal that is on, taken together. The caption is
+             the way in to the list, which is where a goal whose
+             card is hidden can still be found and changed. It has an
+             Acknowledge of its own as well as the countdown's,
+             because either card may be the hidden one. -->
+        <DataTemplate x:Key="goalMet" x:DataType="vm:TrackerViewModel">
+            <Panel>
+                <Border Name="GoalSummaryCard" Classes="card stat">
+                    <Border.ContextFlyout>
+                        <MenuFlyout>
+                            <MenuItem Name="AcknowledgeGoalMetItem"
+                                      Header="Acknowledge"
+                                      Command="{Binding AcknowledgeGoalCommand}"
+                                      IsEnabled="{Binding ShowGoalRing}"
+                                      ToolTip.Tip="Stop this card pulsing until the goals are next met" />
+                        </MenuFlyout>
+                    </Border.ContextFlyout>
+                    <StackPanel Spacing="4">
+                        <Button Name="GoalSummaryButton" Classes="flat" Padding="6,1"
+                                HorizontalAlignment="Center"
+                                ToolTip.Tip="See every goal, and choose whether all or any are needed">
+                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                <TextBlock Classes="statLabel" Text="{Binding GoalMatch.Label}" />
+                                <TextBlock Classes="statLabel" Text="▾" />
+                            </StackPanel>
+                            <Button.Flyout>
+                                <Flyout Placement="Bottom" Opening="OnGoalListOpening">
+                                    <StackPanel Spacing="10" Margin="4" MinWidth="290">
+                                        <StackPanel Orientation="Horizontal" Spacing="12">
+                                            <ComboBox Name="GoalMatchBox" Width="130"
+                                                      ItemsSource="{Binding GoalMatchChoices}"
+                                                      SelectedItem="{Binding GoalMatch, Mode=TwoWay}"
+                                                      ToolTip.Tip="Whether every goal has to be met, or any one of them" />
+                                            <CheckBox Name="SummaryPulseBox" Content="Pulse when met"
+                                                      IsChecked="{Binding SummaryPulses, Mode=TwoWay}" />
+                                        </StackPanel>
+                                        <TextBlock Classes="muted" TextWrapping="Wrap" MaxWidth="280"
+                                                   Text="No goals yet. Click “Set goal” on any card."
+                                                   IsVisible="{Binding !HasListedGoals}" />
+                                        <ScrollViewer MaxHeight="380">
+                                            <StackPanel>
+                                            <ItemsControl Name="GoalList" ItemsSource="{Binding Goals}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate x:DataType="vm:GoalViewModel">
+                                                        <Border IsVisible="{Binding IsListed}"
+                                                                BorderBrush="{DynamicResource AppBorder}"
+                                                                BorderThickness="0,1,0,0" Padding="0,8,12,4">
+                                                            <views:GoalEditor />
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                            <ItemsControl Name="ChecklistGoalList" ItemsSource="{Binding Checklists}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate x:DataType="vm:ChecklistViewModel">
+                                                        <Border IsVisible="{Binding IsListed}"
+                                                                BorderBrush="{DynamicResource AppBorder}"
+                                                                BorderThickness="0,1,0,0" Padding="0,8,12,4">
+                                                            <views:ChecklistGoalEditor />
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                            </StackPanel>
+                                        </ScrollViewer>
+                                    </StackPanel>
+                                </Flyout>
+                            </Button.Flyout>
+                        </Button>
+                        <TextBlock Name="GoalSummaryText" Classes="stat"
+                                   Classes.met="{Binding IsGoalReached}"
+                                   Text="{Binding GoalMetText}" />
+                        <TextBlock Classes="statLabel goalState"
+                                   Classes.met="{Binding IsGoalReached}"
+                                   Text="{Binding GoalStateText}" />
+                    </StackPanel>
+                </Border>
+
+                <Border Name="GoalMetHalo" Classes="goalHalo good"
+                        IsVisible="{Binding ShowGoalRing}" />
+                <Border Name="GoalMetPulse" Classes="goalPulse good"
+                        IsVisible="{Binding ShowGoalRing}" />
+            </Panel>
+        </DataTemplate>
+
+        <DataTemplate x:Key="projection" x:DataType="vm:TrackerViewModel">
+            <Panel>
+                <Border Name="ProjectionCard" Classes="card stat"
+                        ToolTip.Tip="Today so far, plus what you usually log between now and midnight. Pace scales that by how today is going; usual leaves it as it is.">
+                    <Border.ContextFlyout>
+                        <MenuFlyout>
+                            <MenuItem Header="Acknowledge"
+                                      Command="{Binding ProjectionGoal.AcknowledgeCommand}"
+                                      IsEnabled="{Binding ProjectionGoal.CanAcknowledge}"
+                                      ToolTip.Tip="Stop this card pulsing until its goal changes, or until tomorrow" />
+                        </MenuFlyout>
+                    </Border.ContextFlyout>
+                    <StackPanel Spacing="4">
+                        <ComboBox Name="ProjectionMethodBox"
+                                  ItemsSource="{Binding ProjectionChoices}"
+                                  SelectedItem="{Binding ProjectionChoice, Mode=TwoWay}"
+                                  HorizontalAlignment="Stretch" />
+                        <TextBlock Classes="stat" Text="{Binding ProjectionText}" />
+                        <views:GoalLine DataContext="{Binding ProjectionGoal}" />
+                    </StackPanel>
+                </Border>
+                <views:GoalRings DataContext="{Binding ProjectionGoal}" />
+            </Panel>
+        </DataTemplate>
+
+        <!-- What this item is measured in. Edited in place on a card
+             of its own, rather than behind a dialog: it is the
+             switch that turns amounts on, and a setting nobody can
+             find is a feature nobody uses. -->
+        <DataTemplate x:Key="unit" x:DataType="vm:TrackerViewModel">
+            <Border Classes="card stat">
+                <StackPanel Spacing="4">
+                    <TextBlock Classes="statLabel" Text="Unit" />
+                    <!-- Centred to match the eight cards around it,
+                         whose values all sit centred under their
+                         captions. Left-aligned, this one read as
+                         misaligned rather than as a different kind of
+                         card. -->
+                    <TextBox Name="UnitBox" Classes="inline"
+                             Text="{Binding Unit, Mode=TwoWay}"
+                             PlaceholderText="e.g. L, km, mg"
+                             MaxLength="16"
+                             TextAlignment="Center"
+                             LostFocus="OnUnitLostFocus"
+                             KeyDown="OnUnitKeyDown"
+                             HorizontalAlignment="Stretch" />
+                </StackPanel>
+            </Border>
+        </DataTemplate>
+    </UserControl.Resources>
+</UserControl>

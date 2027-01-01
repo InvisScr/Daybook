@@ -22,12 +22,12 @@ public static class WindowPlacementService
     /// <summary>How much of the window must land on a screen for the position to be reusable.</summary>
     private const int MinVisiblePixels = 80;
 
-    public static void Restore(Window window, WindowPlacement placement)
+    public static void Restore(Window window, WindowPlacement placement, int minWidth = 320, int minHeight = 240)
     {
         if (!placement.IsValid) return;
 
         var rect = new PixelRect(placement.X, placement.Y,
-            Math.Max(placement.Width, 320), Math.Max(placement.Height, 240));
+            Math.Max(placement.Width, minWidth), Math.Max(placement.Height, minHeight));
 
         if (!IsReachable(window, rect))
             return; // Leave Avalonia's default centring in place.
@@ -67,7 +67,8 @@ public static class WindowPlacementService
     /// about it, but its position and size are still the ones it had a moment
     /// ago in that earlier state — and those are what it should come back to.
     /// </param>
-    public static void Capture(Window window, WindowPlacement placement, WindowState? asState = null)
+    public static void Capture(Window window, WindowPlacement placement, WindowState? asState = null,
+        int minWidth = 320, int minHeight = 240)
     {
         // A window that is no longer on screen has no placement worth recording.
         // Once it is hidden or destroyed the platform reports an origin of 0,0
@@ -96,7 +97,7 @@ public static class WindowPlacementService
         // height on each launch until it had visibly shrunk.
         placement.Width = (int)Math.Round(window.Width);
         placement.Height = (int)Math.Round(window.Height);
-        placement.IsValid = placement.Width >= 320 && placement.Height >= 240;
+        placement.IsValid = placement.Width >= minWidth && placement.Height >= minHeight;
     }
 
     /// <summary>

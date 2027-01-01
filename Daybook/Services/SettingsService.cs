@@ -206,7 +206,7 @@ public sealed class SettingsService
 
     private static object? Value(object? value) => value switch
     {
-        WindowPlacement => JsonSerializer.Serialize(value),
+        WindowPlacement or Dictionary<string, WindowPlacement> => JsonSerializer.Serialize(value),
         _ => value
     };
 
@@ -243,6 +243,7 @@ public sealed class SettingsService
         disk.IdleLockMinutes = Math.Clamp(disk.IdleLockMinutes, 0, 24 * 60);
         disk.BackupVersions = Math.Clamp(disk.BackupVersions, 0, 100);
         disk.Window ??= new();
+        NormalizeCardWindows(disk);
         disk.CustomThemes ??= new();
         var themesChanged = MergeThemes(disk);
         var changed = themesChanged;
@@ -716,6 +717,13 @@ public sealed class SettingsService
             Current.Theme = ThemeManager.Default.Key;
     }
 
+    private static void NormalizeCardWindows(AppSettings profile)
+    {
+        profile.CardWindows ??= new();
+        foreach (var (key, placement) in profile.CardWindows.ToList())
+            if (placement is null) profile.CardWindows[key] = new WindowPlacement();
+    }
+
     /// <summary>Clamps values a hand-edited or older settings file might get wrong.</summary>
     private void Normalize()
     {
@@ -757,6 +765,7 @@ public sealed class SettingsService
         if (Current.LastTrackerIndex < -1) Current.LastTrackerIndex = -1;
 
         Current.Window ??= new WindowPlacement();
+        NormalizeCardWindows(Current);
 
         // A zero-sized window would be unrecoverable without editing the file.
         if (Current.Window.IsValid && (Current.Window.Width < 320 || Current.Window.Height < 240))
